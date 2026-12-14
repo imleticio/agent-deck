@@ -29,8 +29,8 @@ impl std::fmt::Display for ShellError {
 }
 
 pub struct Pty {
-    // Kept alive: dropping the master closes the PTY. T3 resizes through it.
-    _master: Box<dyn MasterPty + Send>,
+    // Dropping the master closes the PTY.
+    master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
 }
@@ -102,10 +102,22 @@ impl Pty {
             .map_err(|e| fail(os_reason(&e)))?;
 
         Ok(Pty {
-            _master: pair.master,
+            master: pair.master,
             writer,
             child,
         })
+    }
+
+    /// Sets the kernel's window size; the shell gets SIGWINCH (S5).
+    pub fn resize(&self, cols: u16, rows: u16, pixel_width: u16, pixel_height: u16) -> io::Result<()> {
+        self.master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width,
+                pixel_height,
+            })
+            .map_err(|e| io::Error::other(format!("{e:#}")))
     }
 
     /// Sends bytes to the shell (keyboard input, terminal replies).

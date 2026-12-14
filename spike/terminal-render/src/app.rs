@@ -1,38 +1,83 @@
 //! The iced application: owns the session on the UI thread, receives PTY
-//! output as messages, sends keys to the shell and redraws the grid.
+//! output as messages, sends keys to the shell, follows the window size and
+//! scale factor, scrolls with the wheel and redraws the grid.
 
 use std::sync::Arc;
 
+use ghostty_vt::terminal::ScrollViewport;
 use iced::futures::channel::mpsc;
-use iced::keyboard;
+use iced::mouse::{self, ScrollDelta};
 use iced::widget::shader;
-use iced::{Element, Fill, Size, Subscription, Task};
+use iced::{Element, Event, Fill, Size, Subscription, Task, event, keyboard, window};
 
 use crate::pty::{PtyEvent, user_shell};
-use crate::render::{Fonts, TermView};
+use crate::render::{CellSize, Fonts, TermView};
 use crate::session::Session;
 use crate::term::Grid;
 
-/// Fixed grid until resize lands (T3).
+/// Grid of the first window, until the window reports its real size.
 pub const COLS: u16 = 80;
 pub const ROWS: u16 = 24;
+
+/// Rows per mouse wheel notch, Ghostty's default for discrete scrolling.
+const WHEEL_ROWS_PER_NOTCH: f32 = 3.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Pty(PtyEvent),
     Key(keyboard::Event),
+    Window(window::Id, window::Event),
+    ScaleFactor(f32),
+    Wheel(ScrollDelta),
 }
 
 pub struct App {
     session: Session,
     frame: Arc<Grid>,
     fonts: Fonts,
+    /// Window inner size in logical points.
+    window: Size,
+    scale: f32,
+    /// Cell size in physical pixels at `scale`.
+    cell: CellSize,
+    grid: (u16, u16),
+    wheel: Wheel,
 }
 
-/// Window size that fits the fixed grid at scale 1.
+/// Window size that fits the first grid at scale 1.
 pub fn window_size(fonts: &Fonts) -> Size {
     let cell = fonts.cell(1.0);
     Size::new(COLS as f32 * cell.width, ROWS as f32 * cell.height)
+}
+
+/// Columns and rows that fit a window of `window` logical points at
+/// `scale`, with `cell` measured in physical pixels at that scale (S5, S9).
+/// Partial cells do not count; the grid is at least 1×1.
+pub fn grid_size(window: Size, scale: f32, cell: CellSize) -> (u16, u16) {
+    let fit = |points: f32, cell: f32| ((points * scale / cell).floor() as u16).max(1);
+    (fit(window.width, cell.width), fit(window.height, cell.height))
+}
+
+/// Turns wheel and trackpad deltas into viewport rows (S8). Trackpad
+/// pixels accumulate until they make a whole row.
+#[derive(Debug, Default)]
+pub struct Wheel {
+    /// Physical pixels scrolled that did not make a whole row yet.
+    pending: f32,
+}
+
+impl Wheel {
+    /// The viewport delta for `delta` with rows `cell_height` physical
+    /// pixels tall: negative moves up into the scrollback.
+    pub fn lines(&mut self, delta: ScrollDelta, cell_height: f32) -> isize {
+        self.pending += match delta {
+            ScrollDelta::Lines { y, .. } => y * WHEEL_ROWS_PER_NOTCH * cell_height,
+            ScrollDelta::Pixels { y, .. } => y,
+        };
+        let rows = (self.pending / cell_height).trunc();
+        self.pending -= rows * cell_height;
+        -(rows as isize)
+    }
 }
 
 impl App {
@@ -47,7 +92,12 @@ impl App {
         let app = App {
             session,
             frame,
+            window: window_size(&fonts),
+            scale: 1.0,
+            cell: fonts.cell(1.0),
             fonts,
+            grid: (COLS, ROWS),
+            wheel: Wheel::default(),
         };
         (app, Task::run(rx, Message::Pty))
     }
@@ -56,13 +106,59 @@ impl App {
         match message {
             Message::Pty(PtyEvent::Output(bytes)) => {
                 self.session.on_output(&bytes);
-                self.frame = Arc::new(self.session.grid().clone());
+                self.refresh();
             }
             // The shell exited: close like Ghostty does.
             Message::Pty(PtyEvent::Closed) => return iced::exit(),
-            Message::Key(event) => self.session.send_key(&event),
+            Message::Key(event) => {
+                self.session.send_key(&event);
+                self.refresh();
+            }
+            Message::Window(id, window::Event::Opened { size, .. }) => {
+                self.window = size;
+                self.relayout();
+                // The display's scale factor is not in the event.
+                return window::scale_factor(id).map(Message::ScaleFactor);
+            }
+            Message::Window(_, window::Event::Resized(size)) => {
+                self.window = size;
+                self.relayout();
+            }
+            // Moved to a display with another scale: re-measure (S9).
+            Message::Window(_, window::Event::Rescaled(scale)) | Message::ScaleFactor(scale) => {
+                if scale != self.scale {
+                    self.scale = scale;
+                    self.cell = self.fonts.cell(scale);
+                    self.relayout();
+                }
+            }
+            Message::Window(..) => {}
+            Message::Wheel(delta) => {
+                let rows = self.wheel.lines(delta, self.cell.height);
+                if rows != 0 {
+                    self.session.scroll(ScrollViewport::Delta(rows));
+                    self.refresh();
+                }
+            }
         }
         Task::none()
+    }
+
+    /// Resizes the session when the window fits another number of cells.
+    /// Resize events that keep the same grid cost nothing.
+    fn relayout(&mut self) {
+        let grid = grid_size(self.window, self.scale, self.cell);
+        if grid != self.grid {
+            self.grid = grid;
+            let (cols, rows) = grid;
+            let (w, h) = (self.cell.width.round() as u32, self.cell.height.round() as u32);
+            self.session.resize(cols, rows, w, h);
+            self.refresh();
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.frame = Arc::new(self.session.grid().clone());
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -76,6 +172,13 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().map(Message::Key)
+        Subscription::batch([
+            keyboard::listen().map(Message::Key),
+            window::events().map(|(id, event)| Message::Window(id, event)),
+            event::listen_with(|event, _status, _id| match event {
+                Event::Mouse(mouse::Event::WheelScrolled { delta }) => Some(Message::Wheel(delta)),
+                _ => None,
+            }),
+        ])
     }
 }

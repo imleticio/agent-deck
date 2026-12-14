@@ -4,6 +4,7 @@
 use crate::keys;
 use crate::pty::{Pty, PtyEvent};
 use crate::term::{Grid, Term};
+use ghostty_vt::terminal::ScrollViewport;
 
 pub struct Session {
     term: Term,
@@ -75,12 +76,34 @@ impl Session {
         self.term.encode_key(&self.key_event)
     }
 
-    /// Encodes a key event and sends it to the shell.
+    /// Encodes a key event and sends it to the shell. A key that sends
+    /// something brings the viewport back to the bottom, like Ghostty's
+    /// default `scroll-to-bottom = keystroke` (S8).
     pub fn send_key(&mut self, event: &iced::keyboard::Event) {
         let bytes = self.encode_key(event);
         if !bytes.is_empty() {
+            self.scroll(ScrollViewport::Bottom);
             self.input(&bytes);
         }
+    }
+
+    /// Resizes the emulator (reflow) and the PTY (S5). Cell sizes are in
+    /// physical pixels.
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_width: u32, cell_height: u32) {
+        // Only fails on allocation failure; the old size stays then.
+        let _ = self.term.resize(cols, rows, cell_width, cell_height);
+        if let Some(pty) = &self.pty {
+            let px = |cells: u16, cell: u32| (cells as u32 * cell).min(u16::MAX as u32) as u16;
+            // A failure means the shell is gone; the reader reports it.
+            let _ = pty.resize(cols, rows, px(cols, cell_width), px(rows, cell_height));
+        }
+        self.sync();
+    }
+
+    /// Moves the viewport through the scrollback (S8).
+    pub fn scroll(&mut self, scroll: ScrollViewport) {
+        self.term.scroll(scroll);
+        self.sync();
     }
 
     fn sync(&mut self) {

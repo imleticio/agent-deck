@@ -8,11 +8,17 @@ use ghostty_vt::key::{Encoder, Event as KeyEvent, OptionAsAlt};
 use ghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use ghostty_vt::screen::CellWide;
 use ghostty_vt::style::{RgbColor, Underline};
+use ghostty_vt::terminal::ScrollViewport;
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 
 /// Default colors until the Ghostty config loader (T4) provides them.
 pub const DEFAULT_FG: [u8; 3] = [0xbd, 0xbd, 0xbd];
 pub const DEFAULT_BG: [u8; 3] = [0x09, 0x09, 0x09];
+
+/// Scrollback line cap. libghostty prunes whole pages, so it keeps a bit
+/// less than the cap: 10,500 keeps >= 10,000 lines from 40 to 300 columns
+/// (measured; narrower grids lose more per page, ~9,400 at 20 columns).
+pub const SCROLLBACK_LINES: usize = 10_500;
 
 /// One visible row. `version` changes whenever the row is re-read, so the
 /// renderer only reshapes rows that changed.
@@ -71,11 +77,14 @@ pub struct Term {
 
 impl Term {
     pub fn new(cols: u16, rows: u16) -> Result<Term, ghostty_vt::Error> {
+        // Scrollback by lines, not bytes: the 10 MB byte default keeps only
+        // ~3,700 lines at 300 columns. No byte cap; the line cap bounds it.
         let mut terminal = Terminal::new(TerminalOptions {
             cols,
             rows,
-            ..Default::default()
+            max_scrollback: usize::MAX,
         })?;
+        terminal.set_scrollback_max_lines(Some(SCROLLBACK_LINES))?;
         let [r, g, b] = DEFAULT_FG;
         terminal.set_default_fg_color(Some(RgbColor { r, g, b }))?;
         let [r, g, b] = DEFAULT_BG;
@@ -102,6 +111,17 @@ impl Term {
         // Encoding only fails on allocation failure: send nothing then.
         let _ = self.encoder.encode_to_vec(event, &mut out);
         out
+    }
+
+    /// Resizes the grid; libghostty-vt reflows soft-wrapped lines of the
+    /// primary screen (S5). Cell sizes are in physical pixels.
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_width: u32, cell_height: u32) -> Result<(), ghostty_vt::Error> {
+        self.terminal.resize(cols, rows, cell_width, cell_height)
+    }
+
+    /// Moves the viewport through the scrollback (S8).
+    pub fn scroll(&mut self, scroll: ScrollViewport) {
+        self.terminal.scroll_viewport(scroll);
     }
 
     /// Parses shell output. Returns the bytes the terminal wants written
