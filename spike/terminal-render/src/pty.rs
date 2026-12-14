@@ -3,6 +3,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -13,6 +14,72 @@ pub enum PtyEvent {
     Output(Vec<u8>),
     /// The shell side closed (the shell exited).
     Closed,
+}
+
+/// Bytes the app feeds to the emulator per update (S11). Feeding 1 MiB
+/// takes ~1 ms; the grid sync after it ~0.4 ms. Bounded so a flood of
+/// output never blocks the UI thread: the window keeps moving and resizing.
+pub const OUTPUT_BUDGET: usize = 1 << 20;
+
+/// Hands PTY output from the reader thread to the UI thread (S11).
+///
+/// macOS PTY reads return ~1 KiB, so a 10 MB `cat` is ~13,000 reads; one
+/// message and one grid sync per read took 7.5 s (release). The reader
+/// appends here instead and wakes the app only when no wake-up is pending;
+/// the app drains up to [`OUTPUT_BUDGET`] per update and syncs once.
+#[derive(Clone, Default)]
+pub struct OutputQueue(Arc<Mutex<Pending>>);
+
+#[derive(Default)]
+struct Pending {
+    bytes: Vec<u8>,
+    closed: bool,
+    /// A wake-up was sent and the app has not drained the queue yet.
+    scheduled: bool,
+}
+
+/// What [`OutputQueue::take`] hands to the app.
+#[derive(Debug, Default)]
+pub struct Batch {
+    pub bytes: Vec<u8>,
+    /// Bytes remain: the app must take again (no new wake-up comes).
+    pub more: bool,
+    /// The shell closed and every byte before that was taken.
+    pub closed: bool,
+}
+
+impl OutputQueue {
+    /// Queues an event from the reader thread. Returns whether the app
+    /// must be woken; `false` while a wake-up is still pending.
+    pub fn push(&self, event: PtyEvent) -> bool {
+        let mut p = self.0.lock().unwrap();
+        match event {
+            PtyEvent::Output(bytes) => p.bytes.extend_from_slice(&bytes),
+            PtyEvent::Closed => p.closed = true,
+        }
+        !std::mem::replace(&mut p.scheduled, true)
+    }
+
+    /// Takes up to `max` bytes. When nothing remains, the next push wakes
+    /// the app again.
+    pub fn take(&self, max: usize) -> Batch {
+        let mut p = self.0.lock().unwrap();
+        let n = p.bytes.len().min(max);
+        let bytes = if n == p.bytes.len() {
+            std::mem::take(&mut p.bytes)
+        } else {
+            p.bytes.drain(..n).collect()
+        };
+        let more = !p.bytes.is_empty();
+        if !more {
+            p.scheduled = false;
+        }
+        Batch {
+            bytes,
+            more,
+            closed: !more && p.closed,
+        }
+    }
 }
 
 /// The shell could not be started. Shown on screen as is (S10).

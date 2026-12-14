@@ -11,7 +11,7 @@ use iced::widget::shader;
 use iced::{Element, Event, Fill, Size, Subscription, Task, event, keyboard, window};
 
 use crate::config::Config;
-use crate::pty::{PtyEvent, user_shell};
+use crate::pty::{OUTPUT_BUDGET, OutputQueue, user_shell};
 use crate::render::{CellSize, Fonts, TermView};
 use crate::session::Session;
 use crate::term::Grid;
@@ -20,12 +20,17 @@ use crate::term::Grid;
 pub const COLS: u16 = 80;
 pub const ROWS: u16 = 24;
 
+/// A command typed into the shell at startup, for scripted measurements
+/// (S11): `TERMINAL_RENDER_RUN='time cat /tmp/big.txt' cargo run --release`.
+pub const RUN_ENV: &str = "TERMINAL_RENDER_RUN";
+
 /// Rows per mouse wheel notch, Ghostty's default for discrete scrolling.
 const WHEEL_ROWS_PER_NOTCH: f32 = 3.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Pty(PtyEvent),
+    /// PTY output is waiting in the [`OutputQueue`].
+    Output,
     Key(keyboard::Event),
     Window(window::Id, window::Event),
     ScaleFactor(f32),
@@ -34,6 +39,7 @@ pub enum Message {
 
 pub struct App {
     session: Session,
+    output: OutputQueue,
     frame: Arc<Grid>,
     fonts: Fonts,
     /// Window inner size in logical points.
@@ -85,18 +91,27 @@ impl App {
     /// Starts the shell with the colors of `config`. Config warnings (S15)
     /// are written on screen, in yellow, above the shell's first prompt.
     pub fn boot(fonts: Fonts, config: Config) -> (App, Task<Message>) {
+        // One wake-up message per batch of output, not one per read (S11).
         let (tx, rx) = mpsc::unbounded();
+        let output = OutputQueue::default();
+        let queue = output.clone();
         let shell = user_shell();
         // macOS terminals (Ghostty included) start a login shell.
         let mut session = Session::start_with_config(&shell, &["-l"], COLS, ROWS, &config, move |event| {
-            let _ = tx.unbounded_send(event);
+            if queue.push(event) {
+                let _ = tx.unbounded_send(());
+            }
         });
         for warning in &config.warnings {
             session.on_output(format!("\x1b[33m{warning}\x1b[0m\r\n").as_bytes());
         }
+        if let Ok(command) = std::env::var(RUN_ENV) {
+            session.input(format!("{command}\r").as_bytes());
+        }
         let frame = Arc::new(session.grid().clone());
         let app = App {
             session,
+            output,
             frame,
             window: window_size(&fonts),
             scale: 1.0,
@@ -105,17 +120,27 @@ impl App {
             grid: (COLS, ROWS),
             wheel: Wheel::default(),
         };
-        (app, Task::run(rx, Message::Pty))
+        (app, Task::run(rx, |()| Message::Output))
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Pty(PtyEvent::Output(bytes)) => {
-                self.session.on_output(&bytes);
-                self.refresh();
+            Message::Output => {
+                let batch = self.output.take(OUTPUT_BUDGET);
+                if !batch.bytes.is_empty() {
+                    self.session.on_output(&batch.bytes);
+                    self.refresh();
+                }
+                // The shell exited: close like Ghostty does.
+                if batch.closed {
+                    return iced::exit();
+                }
+                // More than one budget is waiting: take the rest in the
+                // next update, after iced handles window events and draws.
+                if batch.more {
+                    return Task::done(Message::Output);
+                }
             }
-            // The shell exited: close like Ghostty does.
-            Message::Pty(PtyEvent::Closed) => return iced::exit(),
             Message::Key(event) => {
                 self.session.send_key(&event);
                 self.refresh();
