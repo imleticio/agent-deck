@@ -7,13 +7,15 @@
 use ghostty_vt::key::{Encoder, Event as KeyEvent, OptionAsAlt};
 use ghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use ghostty_vt::screen::CellWide;
-use ghostty_vt::style::{RgbColor, Underline};
+use ghostty_vt::style::{Palette, RgbColor, Underline};
 use ghostty_vt::terminal::ScrollViewport;
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 
-/// Default colors until the Ghostty config loader (T4) provides them.
-pub const DEFAULT_FG: [u8; 3] = [0xbd, 0xbd, 0xbd];
-pub const DEFAULT_BG: [u8; 3] = [0x09, 0x09, 0x09];
+use crate::config::{self, Config};
+
+/// Colors without config: Ghostty's defaults.
+pub const DEFAULT_FG: [u8; 3] = config::DEFAULT_FOREGROUND;
+pub const DEFAULT_BG: [u8; 3] = config::DEFAULT_BACKGROUND;
 
 /// Scrollback line cap. libghostty prunes whole pages, so it keeps a bit
 /// less than the cap: 10,500 keeps >= 10,000 lines from 40 to 300 columns
@@ -54,6 +56,8 @@ pub struct Grid {
     pub fg: [u8; 3],
     pub bg: [u8; 3],
     pub cursor_color: Option<[u8; 3]>,
+    /// `cursor-text`: the color of the text under the block cursor.
+    pub cursor_text: Option<[u8; 3]>,
 }
 
 impl Grid {
@@ -73,10 +77,18 @@ pub struct Term {
     cell_iter: CellIterator,
     next_version: u64,
     encoder: Encoder,
+    cursor_text: Option<[u8; 3]>,
 }
 
 impl Term {
+    /// A terminal with the default colors.
     pub fn new(cols: u16, rows: u16) -> Result<Term, ghostty_vt::Error> {
+        Term::with_config(cols, rows, &Config::default())
+    }
+
+    /// A terminal whose default colors and palette come from `config`
+    /// (S12), so OSC color resets go back to them.
+    pub fn with_config(cols: u16, rows: u16, config: &Config) -> Result<Term, ghostty_vt::Error> {
         // Scrollback by lines, not bytes: the 10 MB byte default keeps only
         // ~3,700 lines at 300 columns. No byte cap; the line cap bounds it.
         let mut terminal = Terminal::new(TerminalOptions {
@@ -85,10 +97,15 @@ impl Term {
             max_scrollback: usize::MAX,
         })?;
         terminal.set_scrollback_max_lines(Some(SCROLLBACK_LINES))?;
-        let [r, g, b] = DEFAULT_FG;
-        terminal.set_default_fg_color(Some(RgbColor { r, g, b }))?;
-        let [r, g, b] = DEFAULT_BG;
-        terminal.set_default_bg_color(Some(RgbColor { r, g, b }))?;
+        let color = |[r, g, b]: [u8; 3]| RgbColor { r, g, b };
+        terminal.set_default_fg_color(Some(color(config.foreground.value)))?;
+        terminal.set_default_bg_color(Some(color(config.background.value)))?;
+        terminal.set_default_cursor_color(config.cursor_color.value.map(color))?;
+        let mut palette = Palette::default();
+        for (out, entry) in palette.0.iter_mut().zip(&config.palette) {
+            *out = color(entry.value);
+        }
+        terminal.set_default_color_palette(Some(palette))?;
         Ok(Term {
             terminal,
             state: RenderState::new()?,
@@ -96,6 +113,7 @@ impl Term {
             cell_iter: CellIterator::new()?,
             next_version: 1,
             encoder: Encoder::new()?,
+            cursor_text: config.cursor_text.value,
         })
     }
 
@@ -158,6 +176,7 @@ impl Term {
         grid.bg = rgb(colors.background);
         let (default_fg, default_bg) = (grid.fg, grid.bg);
         grid.cursor_color = colors.cursor.map(rgb);
+        grid.cursor_text = self.cursor_text;
 
         let cursor = snapshot.cursor()?;
         grid.cursor = cursor

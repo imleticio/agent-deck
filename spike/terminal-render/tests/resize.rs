@@ -99,6 +99,7 @@ fn s9_cell_is_measured_in_physical_pixels_at_each_scale() {
     let two = fonts.cell(2.0);
     assert!(one.width > 0.0);
     assert!((two.width - 2.0 * one.width).abs() < 0.5, "{one:?} vs {two:?}");
-    assert_eq!(two.height, (14.0f32 * 1.2 * 2.0).round());
+    // The default font is 13 pt (S15).
+    assert_eq!(two.height, (13.0f32 * 1.2 * 2.0).round());
     assert!(two.baseline > one.baseline);
 }

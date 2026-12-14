@@ -1,6 +1,7 @@
 //! A shell session: the PTY, the emulator and the grid, without any GUI.
 //! The app drives it from the UI thread; tests drive it headless.
 
+use crate::config::Config;
 use crate::keys;
 use crate::pty::{Pty, PtyEvent};
 use crate::term::{Grid, Term};
@@ -27,7 +28,19 @@ impl Session {
         rows: u16,
         on_event: impl FnMut(PtyEvent) + Send + 'static,
     ) -> Session {
-        let term = Term::new(cols, rows).expect("libghostty-vt terminal");
+        Session::start_with_config(program, args, cols, rows, &Config::default(), on_event)
+    }
+
+    /// [`Session::start`] with the colors of `config` (S12).
+    pub fn start_with_config(
+        program: &str,
+        args: &[&str],
+        cols: u16,
+        rows: u16,
+        config: &Config,
+        on_event: impl FnMut(PtyEvent) + Send + 'static,
+    ) -> Session {
+        let term = Term::with_config(cols, rows, config).expect("libghostty-vt terminal");
         let mut session = Session {
             term,
             grid: Grid::default(),

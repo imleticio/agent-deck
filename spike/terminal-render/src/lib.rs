@@ -2,6 +2,7 @@
 //! custom wgpu cell renderer inside an iced window.
 
 pub mod app;
+pub mod config;
 pub mod keys;
 pub mod pty;
 pub mod render;

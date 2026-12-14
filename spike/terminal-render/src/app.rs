@@ -10,6 +10,7 @@ use iced::mouse::{self, ScrollDelta};
 use iced::widget::shader;
 use iced::{Element, Event, Fill, Size, Subscription, Task, event, keyboard, window};
 
+use crate::config::Config;
 use crate::pty::{PtyEvent, user_shell};
 use crate::render::{CellSize, Fonts, TermView};
 use crate::session::Session;
@@ -81,13 +82,18 @@ impl Wheel {
 }
 
 impl App {
-    pub fn boot(fonts: Fonts) -> (App, Task<Message>) {
+    /// Starts the shell with the colors of `config`. Config warnings (S15)
+    /// are written on screen, in yellow, above the shell's first prompt.
+    pub fn boot(fonts: Fonts, config: Config) -> (App, Task<Message>) {
         let (tx, rx) = mpsc::unbounded();
         let shell = user_shell();
         // macOS terminals (Ghostty included) start a login shell.
-        let session = Session::start(&shell, &["-l"], COLS, ROWS, move |event| {
+        let mut session = Session::start_with_config(&shell, &["-l"], COLS, ROWS, &config, move |event| {
             let _ = tx.unbounded_send(event);
         });
+        for warning in &config.warnings {
+            session.on_output(format!("\x1b[33m{warning}\x1b[0m\r\n").as_bytes());
+        }
         let frame = Arc::new(session.grid().clone());
         let app = App {
             session,

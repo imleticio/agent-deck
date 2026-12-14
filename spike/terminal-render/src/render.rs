@@ -14,7 +14,8 @@
 //! their `GridRow::version` changes.
 //!
 //! Per-cell style (S4): fg color and bold/italic go in the glyph attrs;
-//! backgrounds and underlines are quads.
+//! backgrounds and underlines are quads. The block cursor is an opaque quad
+//! in `cursor-color` with its cell's text in `cursor-text` (S12).
 
 use std::sync::{Arc, Mutex};
 
@@ -27,32 +28,42 @@ use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::{Rectangle, mouse};
 
+use crate::config::{DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE};
 use crate::term::{Grid, GridCell, GridRow};
 
-/// Font until the Ghostty config loader (T4) provides `font-family` and
-/// `font-size`. Sizes are in logical pixels.
-pub const FONT_FAMILY: &str = "Menlo";
-pub const FONT_SIZE: f32 = 14.0;
 pub const LINE_HEIGHT: f32 = 1.2;
 
-fn metrics(scale: f32) -> Metrics {
-    Metrics::new(FONT_SIZE * scale, (FONT_SIZE * LINE_HEIGHT * scale).round())
+/// The configured font: a family and a size in points.
+#[derive(Clone, Debug)]
+struct Face {
+    family: Arc<str>,
+    size: f32,
 }
 
-fn attrs() -> Attrs<'static> {
-    Attrs::new().family(Family::Name(FONT_FAMILY))
-}
+impl Face {
+    /// Points to physical pixels: macOS has 1 pt = 1 logical px, so
+    /// `size × scale`, rounded to the nearest whole pixel like Ghostty
+    /// (13.5 pt at 2x = 27 px).
+    fn metrics(&self, scale: f32) -> Metrics {
+        let px = (self.size * scale).round().max(1.0);
+        Metrics::new(px, (px * LINE_HEIGHT).round())
+    }
 
-fn cell_attrs(cell: &GridCell) -> Attrs<'static> {
-    let [r, g, b] = cell.fg;
-    let mut a = attrs().color(Color::rgb(r, g, b));
-    if cell.bold {
-        a = a.weight(Weight::BOLD);
+    fn attrs(&self) -> Attrs<'_> {
+        Attrs::new().family(Family::Name(&self.family))
     }
-    if cell.italic {
-        a = a.style(Style::Italic);
+
+    fn cell_attrs(&self, cell: &GridCell) -> Attrs<'_> {
+        let [r, g, b] = cell.fg;
+        let mut a = self.attrs().color(Color::rgb(r, g, b));
+        if cell.bold {
+            a = a.weight(Weight::BOLD);
+        }
+        if cell.italic {
+            a = a.style(Style::Italic);
+        }
+        a
     }
-    a
 }
 
 /// Cell size in pixels at a given scale.
@@ -69,6 +80,7 @@ pub struct CellSize {
 #[derive(Clone)]
 pub struct Fonts {
     system: Arc<Mutex<FontSystem>>,
+    face: Face,
 }
 
 impl std::fmt::Debug for Fonts {
@@ -78,23 +90,60 @@ impl std::fmt::Debug for Fonts {
 }
 
 impl Fonts {
-    pub fn load() -> Fonts {
+    /// The system fonts with `family` at `size` points (S12).
+    pub fn new(family: &str, size: f32) -> Fonts {
+        let system = FontSystem::new();
+        let family = resolve_family(&system, family).into();
         Fonts {
-            system: Arc::new(Mutex::new(FontSystem::new())),
+            system: Arc::new(Mutex::new(system)),
+            face: Face { family, size },
         }
+    }
+
+    /// The default font (S15).
+    pub fn load() -> Fonts {
+        Fonts::new(DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE)
+    }
+
+    /// The font family in use.
+    pub fn family(&self) -> &str {
+        &self.face.family
     }
 
     /// Cell size at `scale`: the advance of `M` and the line height.
     pub fn cell(&self, scale: f32) -> CellSize {
         let mut fs = self.system.lock().unwrap();
-        measure(&mut fs, scale)
+        measure(&mut fs, &self.face, scale)
     }
 }
 
-fn measure(fs: &mut FontSystem, scale: f32) -> CellSize {
-    let m = metrics(scale);
+/// The font family for a Ghostty `font-family`: a family name, or a full
+/// face name such as "JetBrainsMono NFM Regular", matched against the
+/// PostScript name ignoring spaces, dashes and case. A font that is not
+/// installed falls back to the default family, as Ghostty falls back to
+/// its default font.
+fn resolve_family(fs: &FontSystem, name: &str) -> String {
+    let db = fs.db();
+    let family = db
+        .faces()
+        .flat_map(|face| face.families.iter())
+        .find(|(family, _)| family.eq_ignore_ascii_case(name));
+    if let Some((family, _)) = family {
+        return family.clone();
+    }
+    let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let want = key(name);
+    db.faces()
+        .find(|face| key(&face.post_script_name) == want)
+        .and_then(|face| face.families.first())
+        .map(|(family, _)| family.clone())
+        .unwrap_or_else(|| DEFAULT_FONT_FAMILY.to_string())
+}
+
+fn measure(fs: &mut FontSystem, face: &Face, scale: f32) -> CellSize {
+    let m = face.metrics(scale);
     let mut buffer = Buffer::new(fs, m);
-    buffer.set_text(fs, "M", &attrs(), Shaping::Advanced, None);
+    buffer.set_text(fs, "M", &face.attrs(), Shaping::Advanced, None);
     buffer.shape_until_scroll(fs, false);
     let run = buffer.layout_runs().next();
     let width = run
@@ -147,6 +196,9 @@ struct Offscreen {
 
 struct RowCache {
     version: u64,
+    /// Column of the cursor when it was on this row: its cell is shaped
+    /// in the cursor text color.
+    cursor: Option<u16>,
     segments: Vec<Segment>,
 }
 
@@ -157,9 +209,9 @@ struct Segment {
 }
 
 /// Splits a row into segments and shapes them (see the module docs).
-fn shape_row(fs: &mut FontSystem, row: &GridRow, cell: CellSize, scale: f32) -> Vec<Segment> {
+fn shape_row(fs: &mut FontSystem, face: &Face, row: &GridRow, cell: CellSize, scale: f32) -> Vec<Segment> {
     let new_buffer = |fs: &mut FontSystem| {
-        let mut buffer = Buffer::new(fs, metrics(scale));
+        let mut buffer = Buffer::new(fs, face.metrics(scale));
         buffer.set_monospace_width(fs, Some(cell.width));
         buffer
     };
@@ -181,8 +233,8 @@ fn shape_row(fs: &mut FontSystem, row: &GridRow, cell: CellSize, scale: f32) -> 
                 continue;
             }
             let mut buffer = new_buffer(fs);
-            let spans = run.iter().map(|c| (c.text.as_str(), cell_attrs(c)));
-            buffer.set_rich_text(fs, spans, &attrs(), Shaping::Advanced, None);
+            let spans = run.iter().map(|c| (c.text.as_str(), face.cell_attrs(c)));
+            buffer.set_rich_text(fs, spans, &face.attrs(), Shaping::Advanced, None);
             buffer.shape_until_scroll(fs, false);
             segments.push(Segment {
                 left: start as f32 * cell.width,
@@ -191,7 +243,7 @@ fn shape_row(fs: &mut FontSystem, row: &GridRow, cell: CellSize, scale: f32) -> 
         } else {
             let cells = if c.wide { 2.0 } else { 1.0 };
             let mut buffer = new_buffer(fs);
-            buffer.set_text(fs, &c.text, &cell_attrs(c), Shaping::Advanced, None);
+            buffer.set_text(fs, &c.text, &face.cell_attrs(c), Shaping::Advanced, None);
             buffer.shape_until_scroll(fs, false);
             // Center a glyph narrower than its cells (CJK in PingFang).
             let w = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
@@ -537,26 +589,40 @@ impl shader::Primitive for TermPrimitive {
         let fs = &mut *fs;
         if p.scale != scale {
             p.scale = scale;
-            p.cell = measure(fs, scale);
+            p.cell = measure(fs, &self.fonts.face, scale);
             p.rows.clear();
         }
         let cell = p.cell;
         let grid = &self.grid;
 
-        // Reshape only the rows whose version changed.
+        // Reshape only the rows whose version or cursor column changed.
         p.rows.truncate(grid.rows.len());
         for (y, row) in grid.rows.iter().enumerate() {
             if y == p.rows.len() {
                 // No grid row has this version, so the first pass shapes it.
                 p.rows.push(RowCache {
                     version: u64::MAX,
+                    cursor: None,
                     segments: Vec::new(),
                 });
             }
+            let cursor = grid.cursor.filter(|&(_, cy)| cy as usize == y).map(|(x, _)| x);
             let cache = &mut p.rows[y];
-            if cache.version != row.version {
-                cache.segments = shape_row(fs, row, cell, scale);
+            if cache.version != row.version || cache.cursor != cursor {
+                let face = &self.fonts.face;
+                cache.segments = match cursor.filter(|&x| (x as usize) < row.cells.len()) {
+                    Some(x) => {
+                        // The text under the block cursor: `cursor-text`,
+                        // else the cell's background.
+                        let mut row = row.clone();
+                        let c = &mut row.cells[x as usize];
+                        c.fg = grid.cursor_text.unwrap_or(c.bg.unwrap_or(grid.bg));
+                        shape_row(fs, face, &row, cell, scale)
+                    }
+                    None => shape_row(fs, face, row, cell, scale),
+                };
                 cache.version = row.version;
+                cache.cursor = cursor;
             }
         }
 
@@ -617,7 +683,7 @@ impl shader::Primitive for TermPrimitive {
             let color = p.color(grid.cursor_color.unwrap_or(grid.fg));
             rects.push(Rect(
                 [x as f32 * cell.width, y as f32 * cell.height, cell.width, cell.height],
-                [color[0], color[1], color[2], 0.6],
+                color,
             ));
         }
         for (y, row) in grid.rows.iter().enumerate() {
