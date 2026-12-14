@@ -1,0 +1,224 @@
+name: Historia de usuario (HU)
+description: >-
+  Historia de usuario completa, sin ambigüedades y verificable, lista para que
+  un agente de código la implemente sin tener que hacer preguntas.
+title: "[HU] "
+labels: ["historia-de-usuario"]
+projects: ["imleticio/14"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Cómo escribir una HU que un agente pueda implementar sin preguntar
+
+        Esta plantilla la lee un **agente de código**. Todo lo que no esté escrito acá, el agente lo va a tener que adivinar o preguntar. Una buena HU es:
+
+        - **Independiente**: se puede implementar, probar y entregar sola. Si necesita otra HU primero, declarala en *Dependencias*.
+        - **Pequeña**: entra en un cambio revisable (idealmente unos pocos archivos y un par de días como máximo). Si tiene más de ~6 criterios de aceptación, probablemente sean dos HU.
+        - **Verificable**: cada criterio de aceptación describe algo **observable** (lo que se ve en la UI, lo que imprime un comando, un estado en disco o en el daemon) que un test puede comprobar desde la interfaz pública.
+        - **Concreta**: valores exactos, mensajes textuales entre comillas, teclas exactas, rutas exactas. Evitá palabras como "rápido", "intuitivo", "adecuado" o "etc." sin un número o un ejemplo.
+        - **Acotada**: lo que **no** se hace está escrito en *Fuera de alcance*, para que el agente no lo agregue "por las dudas".
+
+        > Regla práctica: si dos personas distintas leen la HU y construirían dos cosas diferentes, la HU todavía no está lista.
+
+  - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto / problema
+      description: |
+        ¿Por qué existe esta HU? Describí la situación actual y el dolor concreto que resuelve: qué pasa hoy, a quién le pasa, con qué frecuencia y qué costo tiene (tiempo perdido, errores, agentes bloqueados sin que nadie lo note).
+        El agente usa este contexto para tomar decisiones razonables en los detalles que los criterios no cubren, así que incluí también qué parte de agent-deck se ve afectada (GUI iced/wgpu, terminal libghostty-vt, daemon de PTYs, inbox, sidebar de worktrees, chat).
+      placeholder: |
+        Hoy tengo 5 agentes corriendo en distintos worktrees y la única forma de saber cuál está esperando una respuesta mía es recorrer las terminales una por una. Ayer un agente estuvo 40 minutos bloqueado en un prompt "¿Continuar? [y/N]" sin que lo viera.
+
+        El daemon ya mantiene los PTY vivos y sabe cuándo un proceso no produce salida, pero esa información no llega a la GUI. El inbox existe pero solo lista agentes por orden de creación, no por urgencia.
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        ### Historia
+
+        Usamos tres campos separados (en lugar de un único texto libre) para que cada parte sea obligatoria y el agente pueda leerlas sin interpretar el formato: **quién** la necesita, **qué** capacidad concreta pide y **para qué** valor. El "para" es lo que permite al agente elegir bien entre dos implementaciones posibles.
+
+  - type: input
+    id: como
+    attributes:
+      label: Como…
+      description: El rol o tipo de usuario que necesita esto. Sé específico (no "usuario", sino "desarrollador que supervisa varios agentes en paralelo").
+      placeholder: desarrollador que supervisa varios agentes en paralelo
+    validations:
+      required: true
+
+  - type: input
+    id: quiero
+    attributes:
+      label: Quiero…
+      description: La capacidad concreta, en una frase, desde el punto de vista del usuario (qué puede hacer o ver), no la solución técnica.
+      placeholder: ver en el inbox, primero y resaltados, los agentes que están esperando mi input
+    validations:
+      required: true
+
+  - type: input
+    id: para
+    attributes:
+      label: Para…
+      description: El beneficio o resultado que se obtiene. Debe explicar por qué importa, no repetir el "quiero".
+      placeholder: responderles en segundos y que ningún agente quede bloqueado sin que me entere
+    validations:
+      required: true
+
+  - type: textarea
+    id: criterios
+    attributes:
+      label: Criterios de aceptación
+      description: |
+        Numerados **CA1, CA2, …** y en formato **Dado / Cuando / Entonces**. Cada criterio:
+        - describe **un** comportamiento observable (UI, salida de un comando, estado del daemon o en disco), comprobable por un test desde la interfaz pública;
+        - usa valores, teclas y mensajes **exactos** (entre comillas cuando es texto literal);
+        - incluye también los casos de **error** y de **borde** (lista vacía, valores límite, proceso que muere, entrada inválida, daemon reiniciado), no solo el camino feliz.
+        El agente implementa y testea exactamente esta lista: lo que no esté acá no se considera parte de la HU.
+      placeholder: |
+        CA1 — Agente esperando input aparece primero
+        Dado que hay 3 agentes activos y el agente "api-refactor" muestra el prompt "¿Continuar? [y/N]" sin salida nueva durante 5 s
+        Cuando abro el inbox
+        Entonces "api-refactor" aparece en la primera posición con la etiqueta "Esperando input" y el ícono de alerta
+
+        CA2 — Orden por urgencia
+        Dado agentes en estados "Esperando input", "Error", "Trabajando" e "Inactivo"
+        Cuando se muestra el inbox
+        Entonces el orden es: Esperando input > Error > Trabajando > Inactivo, y dentro del mismo estado el que lleva más tiempo esperando va primero
+
+        CA3 — El agente deja de esperar
+        Dado que "api-refactor" está en "Esperando input"
+        Cuando escribo "y" y Enter en su terminal
+        Entonces en menos de 1 s pasa a "Trabajando" y se reordena en el inbox
+
+        CA4 — Inbox vacío (borde)
+        Dado que no hay agentes activos
+        Cuando abro el inbox
+        Entonces se muestra el texto "No hay agentes activos" y ningún elemento de lista
+
+        CA5 — Daemon no disponible (error)
+        Dado que el daemon no está corriendo
+        Cuando abro el inbox
+        Entonces se muestra "No se pudo conectar con el daemon" con un botón "Reintentar", y la GUI no se cierra
+    validations:
+      required: true
+
+  - type: textarea
+    id: ejemplos
+    attributes:
+      label: Ejemplos concretos
+      description: |
+        Casos reales con **entradas exactas** y **salidas esperadas textuales**: comandos que se ejecutan, teclas que se presionan, estado de la UI antes y después, mensajes tal como deben aparecer, archivos o eventos que se generan.
+        Estos ejemplos son los que el agente usa para escribir los tests y los que se verifican manualmente antes de cerrar la HU. Referenciá el CA que ilustra cada ejemplo.
+      placeholder: |
+        Ejemplo para CA1/CA2:
+        - Agentes: "api-refactor" (worktree feat/api, corriendo `claude`), "docs" (worktree main), "tests" (worktree fix/ci)
+        - En "api-refactor" el proceso imprime:  ¿Continuar? [y/N]  y no imprime nada más
+        - En "tests" el proceso termina con código de salida 1
+        - Inbox esperado (de arriba hacia abajo):
+          1. ⚠ api-refactor — Esperando input — hace 5 s
+          2. ✖ tests — Error (código 1)
+          3. ● docs — Trabajando
+
+        Ejemplo para CA5:
+        $ agent-deck daemon stop
+        → La GUI muestra: "No se pudo conectar con el daemon"  [Reintentar]
+    validations:
+      required: true
+
+  - type: textarea
+    id: fuera-de-alcance
+    attributes:
+      label: Fuera de alcance
+      description: |
+        Lo que esta HU explícitamente **no** hace, aunque parezca relacionado. Sirve para que el agente no agregue funcionalidades, opciones o configuraciones que nadie pidió. Si algo se va a hacer más adelante, indicá en qué HU o fase.
+      placeholder: |
+        - Notificaciones del sistema operativo (va en una HU aparte).
+        - Detección de "esperando input" por análisis con IA del contenido; solo se usa la heurística de prompt + inactividad.
+        - Configurar el umbral de 5 s desde la UI; queda fijo en esta HU.
+        - Cambios en el sidebar de worktrees.
+    validations:
+      required: true
+
+  - type: textarea
+    id: notas-tecnicas
+    attributes:
+      label: Notas técnicas (opcional)
+      description: |
+        Información que ahorra exploración al agente: crates y módulos involucrados, archivos a tocar, APIs o mensajes del daemon existentes, restricciones (no bloquear el hilo de render, sin dependencias nuevas, compatibilidad de protocolo), objetivos de rendimiento medibles (fps, latencia, memoria).
+        Son guías, no la especificación: si chocan con los criterios de aceptación, mandan los criterios.
+      placeholder: |
+        - El daemon ya emite eventos de salida por PTY; falta un evento `AgentStateChanged { id, state, since }`.
+        - Estado del inbox en el módulo de la GUI (iced); el orden se calcula en una función pura testeable.
+        - La heurística de "esperando input" vive en el daemon, no en la GUI, para que funcione con la GUI cerrada.
+        - No bloquear el hilo de render de wgpu; el reordenamiento debe tardar < 1 ms con 50 agentes.
+        - Sin dependencias nuevas.
+    validations:
+      required: false
+
+  - type: textarea
+    id: dependencias
+    attributes:
+      label: Dependencias (opcional)
+      description: |
+        Otras HU (`#n`), spikes o cambios que deben estar terminados antes de empezar esta, y por qué. Si no hay, dejalo vacío.
+      placeholder: |
+        - #12 Daemon con PTYs persistentes (necesario para conocer el estado del proceso).
+        - #8 Spike: detección de prompts interactivos en la salida de la terminal.
+    validations:
+      required: false
+
+  - type: textarea
+    id: riesgos
+    attributes:
+      label: Riesgos / preguntas abiertas (opcional)
+      description: |
+        Lo que todavía no se sabe o puede salir mal. Una pregunta abierta que afecte a un criterio de aceptación debe resolverse **antes** de asignar la HU al agente; si no, el agente va a tener que preguntar o adivinar.
+      placeholder: |
+        - Falsos positivos: un proceso que simplemente está callado (compilación larga) podría marcarse como "Esperando input".
+        - ¿Qué pasa con agentes cuyo prompt no termina en "?" ni en "[y/N]"?
+    validations:
+      required: false
+
+  - type: dropdown
+    id: fase
+    attributes:
+      label: Fase
+      description: Fase del proyecto a la que pertenece la HU. Refleja el campo "Fase" del GitHub Project; mantené ambos iguales.
+      options:
+        - Spike
+        - MVP
+        - Chat
+    validations:
+      required: true
+
+  - type: dropdown
+    id: prioridad
+    attributes:
+      label: Prioridad
+      description: Prioridad de la HU. Refleja el campo "Prioridad" del GitHub Project; mantené ambos iguales.
+      options:
+        - Alta
+        - Media
+        - Baja
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: definicion-de-terminado
+    attributes:
+      label: Definición de terminado
+      description: Condiciones que debe cumplir la entrega para cerrar esta HU. Al crear el issue, marcalas para confirmar que la HU se va a entregar con estos criterios.
+      options:
+        - label: Hay tests que cubren cada criterio de aceptación (CA1, CA2, …) a través de la interfaz pública, incluidos los casos de error y de borde.
+          required: true
+        - label: La ayuda, los mensajes y la documentación afectados están actualizados.
+          required: true
+        - label: No hay regresiones; la suite de tests existente pasa completa.
+          required: true
+        - label: Los ejemplos concretos fueron verificados manualmente y el resultado coincide textualmente con lo esperado.
+          required: true
