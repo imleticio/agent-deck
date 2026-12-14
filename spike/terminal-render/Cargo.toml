@@ -1,0 +1,21 @@
+[package]
+name = "terminal-render"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone throwaway spike (HU #1): an empty [workspace] keeps it out of any
+# parent workspace, with its own Cargo.lock.
+[workspace]
+
+[dependencies]
+# Pinned exactly: the libghostty-vt API is not stable yet (decision L4).
+# It links the official prebuilt libghostty-vt release, so no Zig is needed.
+ghostty-vt = "=0.9.0"
+portable-pty = "0.9.0"
+# "thread-pool" gives iced an executor for the PTY output stream.
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool"] }
+# Glyphs: cryoglyph is iced's fork of glyphon (cosmic-text + wgpu glyph atlas)
+# on wgpu 27, the wgpu iced 0.14 uses, so it can draw into our offscreen texture
+# with iced's device. glyphon 0.10+ is on wgpu 28+ and its types do not match.
+cryoglyph = "0.1.0"
