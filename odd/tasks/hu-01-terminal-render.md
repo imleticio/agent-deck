@@ -25,7 +25,7 @@ Each S# quotes the issue acceptance criterion verbatim.
 
 ## Tasks
 
-- [ ] T1 — S1, S2, S10: crate scaffold, PTY + libghostty-vt emulation, wgpu/iced cell renderer to an offscreen texture, basic text I/O, shell-start error. Route: gentle-ai-worker. Commit: —
+- [x] T1 — S1, S2, S10: crate scaffold, PTY + libghostty-vt emulation, wgpu/iced cell renderer to an offscreen texture, basic text I/O, shell-start error. Route: gentle-ai-worker. Commit: 380bb1f
 - [ ] T2 — S3, S4, S7: keyboard encoding via libghostty-vt encoder (Option as Alt), SGR colors/attributes (16/256/truecolor, bold/italic/underline), wide chars. Route: gentle-ai-worker. Commit: —
 - [ ] T3 — S5, S6, S8, S9: resize + reflow + PTY size, alternate screen, scrollback with wheel/trackpad, HiDPI. Route: gentle-ai-worker. Commit: —
 - [ ] T4 — S12–S15: Ghostty config loader (order + precedence), agent-deck overrides, `--print-config`, invalid/missing config. Route: gentle-ai-worker. Commit: —
@@ -37,3 +37,4 @@ Each S# quotes the issue acceptance criterion verbatim.
 - **L2** (decision, from user-approved HU update): Ghostty config is the base; `~/.config/agent-deck/config.toml` `[terminal]` only overrides keys. Shaders are HU #2, out of scope here.
 - **L3** (environment): rustc 1.98.1, macOS SDK 26.2, no `zig` installed; `$SHELL=/bin/zsh`.
 - **L4** (evidence, decision): `libghostty-vt` 0.2.2 (`libghostty-vt-sys`) builds Ghostty from source with `zig` → fails here. `ghostty-vt` 0.9.0+ghostty-vt.1.0.1 builds without Zig: `ghostty-vt-sys` downloads the pinned official prebuilt release and checks its sha256 (`cargo build` OK in /tmp/agent-deck-probe). Use `ghostty-vt` 0.9.0, pinned exactly (`=0.9.0`). The two crates cannot coexist (both `links = "ghostty-vt"`).
+- **L5** (evidence, T1): `cargo test` 5/5 headless tests pass (S1 prompt < 1 s + cursor, S2 `echo hola`, S10 exact error); release binary launches 3 s without panic, also with `SHELL=/no/existe`. Visual check of the window still manual. glyphon 0.10 needs wgpu 28 vs iced 0.14 on wgpu 27 → uses `cryoglyph` (iced's glyphon fork). Slice: T1 commit is ~1,223 authored lines (one unit; over the ~400 guideline because the wgpu renderer setup is indivisible). Native assess: medium, review not due. Risk: none (throwaway spike, no existing code touched; note `ghostty-vt-sys` downloads a pinned sha256-checked prebuilt at build time).

@@ -6,22 +6,28 @@
 //! shaders.
 //!
 //! Glyphs: cryoglyph, iced's glyphon fork on iced's wgpu (cosmic-text shaping
-//! + a wgpu glyph atlas). One
-//! cosmic-text buffer per row with `monospace_width` set to the cell width,
-//! so every glyph lands on the cell grid. Rows are only reshaped when their
-//! `GridRow::version` changes.
+//! + a wgpu glyph atlas). Each row is split into segments: runs of ASCII
+//! cells share one cosmic-text buffer (`monospace_width` = cell width, one
+//! span per style), and every other cell (accents, CJK, emoji) gets its own
+//! buffer placed at its cell, so fallback fonts (PingFang, Apple Color Emoji)
+//! with other advances cannot shift the grid. Rows are only reshaped when
+//! their `GridRow::version` changes.
+//!
+//! Per-cell style (S4): fg color and bold/italic go in the glyph attrs;
+//! backgrounds and underlines are quads.
 
 use std::sync::{Arc, Mutex};
 
 use cryoglyph::{
     Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
-    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport as GlyphViewport,
+    Style, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport as GlyphViewport,
+    Weight,
 };
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::{Rectangle, mouse};
 
-use crate::term::Grid;
+use crate::term::{Grid, GridCell, GridRow};
 
 /// Font until the Ghostty config loader (T4) provides `font-family` and
 /// `font-size`. Sizes are in logical pixels.
@@ -37,11 +43,25 @@ fn attrs() -> Attrs<'static> {
     Attrs::new().family(Family::Name(FONT_FAMILY))
 }
 
+fn cell_attrs(cell: &GridCell) -> Attrs<'static> {
+    let [r, g, b] = cell.fg;
+    let mut a = attrs().color(Color::rgb(r, g, b));
+    if cell.bold {
+        a = a.weight(Weight::BOLD);
+    }
+    if cell.italic {
+        a = a.style(Style::Italic);
+    }
+    a
+}
+
 /// Cell size in pixels at a given scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellSize {
     pub width: f32,
     pub height: f32,
+    /// Baseline offset from the top of the cell.
+    pub baseline: f32,
 }
 
 /// The font system, shared by the app (to size the window) and the
@@ -76,15 +96,17 @@ fn measure(fs: &mut FontSystem, scale: f32) -> CellSize {
     let mut buffer = Buffer::new(fs, m);
     buffer.set_text(fs, "M", &attrs(), Shaping::Advanced, None);
     buffer.shape_until_scroll(fs, false);
-    let width = buffer
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter())
+    let run = buffer.layout_runs().next();
+    let width = run
+        .as_ref()
+        .and_then(|run| run.glyphs.first())
         .map(|g| g.w)
-        .next()
         .unwrap_or(m.font_size * 0.6);
+    let baseline = run.map(|run| run.line_y).unwrap_or(m.font_size);
     CellSize {
         width,
         height: m.line_height,
+        baseline,
     }
 }
 
@@ -125,7 +147,63 @@ struct Offscreen {
 
 struct RowCache {
     version: u64,
+    segments: Vec<Segment>,
+}
+
+/// Glyphs of one or more cells, drawn starting at pixel `left` of the row.
+struct Segment {
+    left: f32,
     buffer: Buffer,
+}
+
+/// Splits a row into segments and shapes them (see the module docs).
+fn shape_row(fs: &mut FontSystem, row: &GridRow, cell: CellSize, scale: f32) -> Vec<Segment> {
+    let new_buffer = |fs: &mut FontSystem| {
+        let mut buffer = Buffer::new(fs, metrics(scale));
+        buffer.set_monospace_width(fs, Some(cell.width));
+        buffer
+    };
+    let mut segments = Vec::new();
+    let mut x = 0;
+    while x < row.cells.len() {
+        let c = &row.cells[x];
+        if c.text.is_empty() {
+            // Spacer: the wide char before it already covers this cell.
+            x += 1;
+        } else if c.text.is_ascii() {
+            let start = x;
+            while x < row.cells.len() && row.cells[x].text.is_ascii() && !row.cells[x].text.is_empty() {
+                x += 1;
+            }
+            // Skip runs of plain blanks: nothing to draw.
+            let run = &row.cells[start..x];
+            if run.iter().all(|c| c.text == " ") {
+                continue;
+            }
+            let mut buffer = new_buffer(fs);
+            let spans = run.iter().map(|c| (c.text.as_str(), cell_attrs(c)));
+            buffer.set_rich_text(fs, spans, &attrs(), Shaping::Advanced, None);
+            buffer.shape_until_scroll(fs, false);
+            segments.push(Segment {
+                left: start as f32 * cell.width,
+                buffer,
+            });
+        } else {
+            let cells = if c.wide { 2.0 } else { 1.0 };
+            let mut buffer = new_buffer(fs);
+            buffer.set_text(fs, &c.text, &cell_attrs(c), Shaping::Advanced, None);
+            buffer.shape_until_scroll(fs, false);
+            // Center a glyph narrower than its cells (CJK in PingFang).
+            let w = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+            let pad = ((cells * cell.width - w) / 2.0).max(0.0);
+            segments.push(Segment {
+                left: x as f32 * cell.width + pad,
+                buffer,
+            });
+            x += 1;
+        }
+    }
+    segments
 }
 
 pub struct TermPipeline {
@@ -346,6 +424,7 @@ impl shader::Pipeline for TermPipeline {
             cell: CellSize {
                 width: 0.0,
                 height: 0.0,
+                baseline: 0.0,
             },
             rect_pipeline,
             rect_globals,
@@ -468,24 +547,27 @@ impl shader::Primitive for TermPrimitive {
         p.rows.truncate(grid.rows.len());
         for (y, row) in grid.rows.iter().enumerate() {
             if y == p.rows.len() {
-                let mut buffer = Buffer::new(fs, metrics(scale));
-                buffer.set_monospace_width(fs, Some(cell.width));
                 // No grid row has this version, so the first pass shapes it.
-                p.rows.push(RowCache { version: u64::MAX, buffer });
+                p.rows.push(RowCache {
+                    version: u64::MAX,
+                    segments: Vec::new(),
+                });
             }
             let cache = &mut p.rows[y];
             if cache.version != row.version {
-                cache.buffer.set_text(fs, &row.cells.concat(), &attrs(), Shaping::Advanced, None);
-                cache.buffer.shape_until_scroll(fs, false);
+                cache.segments = shape_row(fs, row, cell, scale);
                 cache.version = row.version;
             }
         }
 
         let [r, g, b] = grid.fg;
         let fg = Color::rgb(r, g, b);
-        let areas = p.rows.iter().enumerate().map(|(y, row)| TextArea {
-            buffer: &row.buffer,
-            left: 0.0,
+        let segments = p.rows.iter().enumerate().flat_map(|(y, row)| {
+            row.segments.iter().map(move |seg| (y, seg))
+        });
+        let areas = segments.map(|(y, seg)| TextArea {
+            buffer: &seg.buffer,
+            left: seg.left,
             top: y as f32 * cell.height,
             scale: 1.0,
             bounds: TextBounds {
@@ -519,14 +601,34 @@ impl shader::Primitive for TermPrimitive {
             eprintln!("glyph prepare: {err}");
         }
 
-        // Quads: the cursor for now; cell backgrounds come with T2.
+        // Quads: cell backgrounds, then the cursor, then underlines.
         let mut rects = Vec::new();
+        let thickness = scale.round().max(1.0);
+        for (y, row) in grid.rows.iter().enumerate() {
+            let top = y as f32 * cell.height;
+            for (x, c) in row.cells.iter().enumerate() {
+                if let Some(bg) = c.bg {
+                    let left = x as f32 * cell.width;
+                    rects.push(Rect([left, top, cell.width, cell.height], p.color(bg)));
+                }
+            }
+        }
         if let Some((x, y)) = grid.cursor {
             let color = p.color(grid.cursor_color.unwrap_or(grid.fg));
             rects.push(Rect(
                 [x as f32 * cell.width, y as f32 * cell.height, cell.width, cell.height],
                 [color[0], color[1], color[2], 0.6],
             ));
+        }
+        for (y, row) in grid.rows.iter().enumerate() {
+            let top = y as f32 * cell.height + cell.baseline + thickness;
+            for (x, c) in row.cells.iter().enumerate() {
+                if c.underline && !c.text.is_empty() {
+                    let width = if c.wide { 2.0 } else { 1.0 } * cell.width;
+                    let left = x as f32 * cell.width;
+                    rects.push(Rect([left, top, width, thickness], p.color(c.fg)));
+                }
+            }
         }
         if rects.len() > p.rect_capacity {
             p.rect_capacity = rects.len().next_power_of_two();

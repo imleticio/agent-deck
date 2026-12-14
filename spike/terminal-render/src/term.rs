@@ -4,8 +4,10 @@
 //! The grid is refreshed through the render state API, reading only the
 //! rows libghostty marks dirty since the last frame.
 
+use ghostty_vt::key::{Encoder, Event as KeyEvent, OptionAsAlt};
 use ghostty_vt::render::{CellIterator, Dirty, RowIterator};
-use ghostty_vt::style::RgbColor;
+use ghostty_vt::screen::CellWide;
+use ghostty_vt::style::{RgbColor, Underline};
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 
 /// Default colors until the Ghostty config loader (T4) provides them.
@@ -16,10 +18,25 @@ pub const DEFAULT_BG: [u8; 3] = [0x09, 0x09, 0x09];
 /// renderer only reshapes rows that changed.
 #[derive(Clone, Debug, Default)]
 pub struct GridRow {
-    /// One entry per cell: its grapheme, or `" "` for an empty cell.
-    /// T2 adds per-cell style here.
-    pub cells: Vec<String>,
+    pub cells: Vec<GridCell>,
     pub version: u64,
+}
+
+/// One cell with its resolved colors and attributes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GridCell {
+    /// The grapheme, `" "` for an empty cell, `""` for the spacer that is
+    /// the second half of a wide char.
+    pub text: String,
+    /// A wide char (CJK, emoji): it covers this cell and the spacer after it.
+    pub wide: bool,
+    /// Resolved through the palette; inverse already applied.
+    pub fg: [u8; 3],
+    /// `None` is the terminal's default background.
+    pub bg: Option<[u8; 3]>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -38,7 +55,7 @@ impl Grid {
     pub fn row_text(&self, y: u16) -> String {
         self.rows
             .get(y as usize)
-            .map(|row| row.cells.concat().trim_end().to_string())
+            .map(|row| row.cells.iter().map(|c| c.text.as_str()).collect::<String>().trim_end().to_string())
             .unwrap_or_default()
     }
 }
@@ -49,6 +66,7 @@ pub struct Term {
     row_iter: RowIterator,
     cell_iter: CellIterator,
     next_version: u64,
+    encoder: Encoder,
 }
 
 impl Term {
@@ -68,7 +86,22 @@ impl Term {
             row_iter: RowIterator::new()?,
             cell_iter: CellIterator::new()?,
             next_version: 1,
+            encoder: Encoder::new()?,
         })
+    }
+
+    /// Encodes a key event with libghostty-vt's encoder, using the
+    /// terminal's current modes (cursor keys, keypad, Kitty flags…) and
+    /// Option as Alt. Empty when the key sends nothing.
+    pub fn encode_key(&mut self, event: &KeyEvent) -> Vec<u8> {
+        // `set_options_from_terminal` resets option-as-alt, so set it after.
+        self.encoder
+            .set_options_from_terminal(&self.terminal)
+            .set_macos_option_as_alt(OptionAsAlt::True);
+        let mut out = Vec::new();
+        // Encoding only fails on allocation failure: send nothing then.
+        let _ = self.encoder.encode_to_vec(event, &mut out);
+        out
     }
 
     /// Parses shell output. Returns the bytes the terminal wants written
@@ -103,6 +136,7 @@ impl Term {
         let colors = snapshot.colors()?;
         grid.fg = rgb(colors.foreground);
         grid.bg = rgb(colors.background);
+        let (default_fg, default_bg) = (grid.fg, grid.bg);
         grid.cursor_color = colors.cursor.map(rgb);
 
         let cursor = snapshot.cursor()?;
@@ -119,12 +153,27 @@ impl Term {
             out.cells.clear();
             let mut cell_iter = self.cell_iter.update(row)?;
             while let Some(cell) = cell_iter.next() {
+                let wide = cell.raw_cell()?.wide()?;
                 let mut text = String::new();
                 cell.graphemes_utf8(&mut text)?;
-                if text.is_empty() {
+                if text.is_empty() && wide != CellWide::SpacerTail {
                     text.push(' ');
                 }
-                out.cells.push(text);
+                let style = cell.style()?;
+                let mut fg = cell.fg_color()?.map(rgb).unwrap_or(default_fg);
+                let mut bg = cell.bg_color()?.map(rgb);
+                if style.inverse {
+                    (fg, bg) = (bg.unwrap_or(default_bg), Some(fg));
+                }
+                out.cells.push(GridCell {
+                    text,
+                    wide: wide == CellWide::Wide,
+                    fg,
+                    bg,
+                    bold: style.bold,
+                    italic: style.italic,
+                    underline: style.underline != Underline::None,
+                });
             }
             out.version = self.next_version;
             self.next_version += 1;

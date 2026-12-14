@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use iced::futures::channel::mpsc;
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard;
 use iced::widget::shader;
 use iced::{Element, Fill, Size, Subscription, Task};
 
@@ -60,11 +60,7 @@ impl App {
             }
             // The shell exited: close like Ghostty does.
             Message::Pty(PtyEvent::Closed) => return iced::exit(),
-            Message::Key(event) => {
-                if let Some(bytes) = basic_key_bytes(&event) {
-                    self.session.input(&bytes);
-                }
-            }
+            Message::Key(event) => self.session.send_key(&event),
         }
         Task::none()
     }
@@ -81,28 +77,5 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         keyboard::listen().map(Message::Key)
-    }
-}
-
-/// T1 input: printable text, Enter and Backspace. T2 replaces this with
-/// libghostty-vt's key encoder.
-fn basic_key_bytes(event: &keyboard::Event) -> Option<Vec<u8>> {
-    let keyboard::Event::KeyPressed {
-        key,
-        text,
-        modifiers,
-        ..
-    } = event
-    else {
-        return None;
-    };
-    match key {
-        Key::Named(Named::Enter) => Some(b"\r".to_vec()),
-        Key::Named(Named::Backspace) => Some(b"\x7f".to_vec()),
-        _ if modifiers.control() || modifiers.logo() => None,
-        _ => text
-            .as_ref()
-            .filter(|t| t.chars().all(|c| !c.is_control()))
-            .map(|t| t.as_bytes().to_vec()),
     }
 }

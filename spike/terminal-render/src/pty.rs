@@ -74,8 +74,10 @@ impl Pty {
 
         let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
-        // T1 advertises a common terminfo entry; xterm-ghostty (shipped by
-        // ghostty_vt::terminfo) can replace it once keys/colors match (T2).
+        // xterm-ghostty is not in this machine's terminfo database
+        // (`infocmp xterm-ghostty` fails outside Ghostty.app), so advertise
+        // xterm-256color: its key caps (kcuu1=\EOA with smkx…) match what
+        // libghostty-vt's encoder sends in each mode, and it has 256 colors.
         cmd.env("TERM", "xterm-256color");
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| fail(format!("{e:#}")))?;
