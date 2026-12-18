@@ -1,0 +1,32 @@
+# HU #13 — Esqueleto de la app nativa (talo-app)
+
+Source of truth: https://github.com/imleticio/agent-deck/issues/13 (read the whole issue: context, examples, out of scope, technical notes, risks).
+New binary crate `crates/talo-app/` in the root workspace, on `talo-core` and `talo-terminal`; branch `feat/hu-13-talo-app`.
+
+## Specs
+
+Each S# quotes the issue acceptance criterion verbatim.
+
+- **S1** (CA1): **CA1 – Arranque y datos compartidos.** `cargo run -p talo-app` abre una ventana con una sidebar a la izquierda. La sidebar lista los proyectos de `Core::list_projects()` y, debajo de cada uno, sus conversaciones. Las conversaciones sin proyecto aparecen bajo `Sin proyecto`. Sin variables de entorno se usan los datos de `default_data_dir()` (los mismos del Talo de Tauri). Con `TALO_DATA_DIR=<ruta>` se usa esa carpeta.
+- **S2** (CA2): **CA2 – Ver una conversación.** Al hacer clic en una conversación, el panel central muestra su título, el repo y la rama (si los tiene) y sus mensajes en orden de `sequence`, distinguiendo usuario y asistente. Un mensaje `Interrupted` muestra la etiqueta `Interrumpido`.
+- **S3** (CA3): **CA3 – Enviar y recibir.** Con una conversación abierta, escribo en el campo de abajo y Enter envía (Shift+Enter agrega una línea nueva). Mi mensaje aparece enseguida y la respuesta del asistente se va escribiendo a medida que llegan los eventos `Delta` del callback de `send_with_context`. Mientras corre, el botón `Detener` (o Esc) llama a `cancel`. Al terminar, el mensaje queda guardado y aparece igual al volver a abrir la conversación.
+- **S4** (CA4): **CA4 – Nueva conversación.** Cmd+N abre un selector de carpeta. Si elijo un repo git, se crea una conversación titulada `Nueva conversación` en el proyecto seleccionado en la sidebar (o sin proyecto), con el repo y la rama resueltos por `talo-core`, y queda abierta. Si la carpeta no es un repo git, se muestra el mensaje de error de `talo-core` en un aviso y no se crea nada.
+- **S5** (CA5): **CA5 – Terminal por conversación.** Cmd+J muestra u oculta un panel de terminal abajo del chat, abierto en el `repository_path` de la conversación (o en `$HOME` si no tiene). Cada conversación tiene su propia terminal: si cambio de conversación y vuelvo, el proceso y la pantalla siguen como los dejé.
+- **S6** (CA6): **CA6 – OpenCode no disponible.** Si `agents().status()` falla al arrancar, se muestra el aviso `OpenCode no está disponible: <error>` y el envío queda deshabilitado. La sidebar, los mensajes guardados y la terminal siguen funcionando.
+- **S7** (CA7): **CA7 – Tests.** Hay tests que, usando `TALO_DATA_DIR` sobre una carpeta temporal y un servidor falso de OpenCode (`TALO_OPENCODE_ENDPOINT`, como en `talo-core/tests/core.rs`), cubren CA1 a CA4 y CA6 a través del estado y los mensajes de la app (`update`), sin abrir una ventana.
+
+## Tasks
+
+- [x] T1 — S1, S7: crate `crates/talo-app` (binary) depending on talo-core and talo-terminal; `TALO_DATA_DIR` override else `default_data_dir()`; sidebar with projects and their conversations plus `Sin proyecto`; app state/`update` testable without a window. Route: gentle-ai-worker. Commit: (pending)
+- [ ] T2 — S2, S7: open a conversation: header (title, repo, branch) and messages by `sequence`, user vs assistant, `Interrumpido` label. Route: gentle-ai-worker. Commit: (pending)
+- [ ] T3 — S3, S6, S7: send (Enter / Shift+Enter), streaming deltas via the `send_with_context` callback forwarded to iced through a channel, `Detener`/Esc → `cancel`; `OpenCode no está disponible: <error>` banner disables sending. Route: gentle-ai-worker. Commit: (pending)
+- [ ] T4 — S4, S7: Cmd+N folder picker (`rfd`), create `Nueva conversación` in the selected project (or none) with repo/branch resolved by talo-core; git error shown in a banner, nothing created. Route: gentle-ai-worker. Commit: (pending)
+- [ ] T5 — S5: Cmd+J terminal panel under the chat, in the conversation's `repository_path` (or `$HOME`), one live session per conversation kept across switches. Route: gentle-ai-worker. Commit: (pending)
+
+## Log
+
+- **L1** (user, verbatim): "ya lo merge"
+  (after PR #14 for #12; the user had chosen "Esqueleto de la app nativa (recomendado)", split into #12 and #13).
+- **L2** (evidence): #12 merged (PR #14, b5ac51f). talo-terminal notes for this HU: each live terminal costs ~44 MB (consider sharing `Fonts` if many sessions), and a click outside any terminal blurs all terminals (see `crates/talo-terminal/README.md` and `odd/tasks/hu-12-talo-terminal.md` L11–L12).
+- **L3** (decision, T1): `crates/talo-app` is a lib (`talo_app`: `App`, `Message`, `Sidebar`, `data_dir`, `load_sidebar`) plus a thin `talo-app` bin, so tests drive `App::new`/`App::update` without a window. iced 0.14.0 with talo-terminal's features plus `tokio`: talo-core's futures call `tokio::task::spawn_blocking`, which panics outside a tokio runtime, and iced's default executor is tokio when the `tokio` feature is on (it takes precedence over `thread-pool`, `iced_futures/src/backend/default.rs`). Data dir: `data_dir(std::env::var_os("TALO_DATA_DIR"))` = that path if set, else `talo_core::default_data_dir()`. The sidebar is loaded by one `Task` (`list_projects`, then `list_conversations(Some(id))` per project, then `list_conversations(None)` filtered to `project_id == None`, because `None` lists every conversation); `Sin proyecto` is always shown. Startup errors are shown in the window, no panic: `No se encontró la carpeta de datos del usuario` (no default dir) and `No se pudieron abrir los datos de Talo en <ruta>: <error>` (`Core::initialize` failed). Tests run the app's `Task`s with `iced_runtime::task::into_stream` (dev-dependency, same 0.14.0 as iced, which does not re-export it) and feed each output back to `update`.
+- **L4** (evidence, T1): RED: `tests/sidebar.rs` 5/6 failed against a stub (empty sidebar, no error, `data_dir(Some("/tmp/talo-demo"))` gave `~/Library/Application Support/app.talo.desktop`); `s1_without_talo_data_dir_the_default_data_dir_is_used` passed (the stub already returned the default). GREEN: 6/6. Clippy `-D warnings` clean; `cargo test -p talo-core -p talo-terminal` all pass. Smoke: `TALO_DATA_DIR=$(mktemp -d) target/debug/talo-app` stayed up 5 s, no panic (so the sidebar `Task` ran `spawn_blocking` on iced's tokio executor) and created `talo.db` in the temp dir only. Visual check of the sidebar with data pending (manual). Both apps on the same SQLite at once is not supported (issue risk); to document in the README with T2–T5.

@@ -1,0 +1,28 @@
+[package]
+name = "talo-app"
+version = "0.1.0"
+description = "Talo's native app: sidebar, chat and terminal on iced, talo-core and talo-terminal"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+name = "talo_app"
+
+[[bin]]
+name = "talo-app"
+path = "src/main.rs"
+
+[dependencies]
+talo-core = { path = "../talo-core" }
+talo-terminal = { path = "../talo-terminal" }
+# Same features as talo-terminal plus "tokio": talo-core's futures call
+# tokio::task::spawn_blocking, so iced's executor must be a tokio runtime
+# ("tokio" takes precedence over talo-terminal's "thread-pool").
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# Runs the app's Tasks in tests without a window (iced does not re-export it).
+iced_runtime = "0.14.0"
