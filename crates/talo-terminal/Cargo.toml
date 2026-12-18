@@ -1,0 +1,22 @@
+[package]
+name = "talo-terminal"
+version = "0.1.0"
+description = "Terminal widget for iced: a shell in a PTY, emulated by libghostty-vt and drawn on iced's wgpu"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+name = "talo_terminal"
+
+# Same versions as spike/terminal-render (HU #1), see its NOTAS.md.
+[dependencies]
+# Pinned exactly: the libghostty-vt API is not stable yet. It links the
+# official prebuilt libghostty-vt release (downloaded and sha256-checked on
+# the first build), so no Zig is needed.
+ghostty-vt = "=0.9.0"
+portable-pty = "0.9.0"
+# "thread-pool" gives iced an executor for the PTY output stream.
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool"] }
+# cryoglyph: iced's glyphon fork on wgpu 27, the wgpu iced 0.14 uses.
+cryoglyph = "0.1.0"
