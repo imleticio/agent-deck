@@ -1,0 +1,23 @@
+# Icons
+
+The app's icons, embedded in the binary with `include_bytes!` (`src/icons.rs`) and drawn with
+iced's `svg` widget. They are the ones the Tauri Talo draws (commit `ab2ebb1`).
+
+| File | Source | Used for |
+| --- | --- | --- |
+| `panel-left-close.svg`, `panel-left-open.svg` | Lucide | fold / unfold the sidebar |
+| `message-square.svg` | Lucide | `Chat`, a chat without an agent |
+| `git-fork.svg` | Lucide | `Repository` |
+| `bot.svg` | Lucide | `Agents` |
+| `folder-kanban.svg` | Lucide | `Projects` |
+| `folder-closed.svg` | Lucide | a project row |
+| `settings-2.svg` | Lucide | `Settings` |
+| `arrow-up.svg` | Lucide | send |
+| `square.svg` | Lucide | stop (drawn filled) |
+| `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
+| `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |
+
+The Lucide files are `lucide-static` 1.48.0 (the version of Talo's `lucide-react`), downloaded
+once from `https://unpkg.com/lucide-static@1.48.0/icons/<name>.svg`; Lucide is ISC licensed, see
+`LICENSE` (from the same package). The app changes Lucide's `stroke-width="2"` to Talo's 1.8 for
+the sidebar icons and fills the stop square, in memory; the files are kept as published.

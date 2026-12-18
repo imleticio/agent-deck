@@ -4,7 +4,8 @@ The native Talo app ([#13](https://github.com/imleticio/agent-deck/issues/13)): 
 [iced](https://iced.rs) 0.14 that joins [`talo-core`](../talo-core) (projects, conversations,
 messages and the OpenCode agent) and [`talo-terminal`](../talo-terminal) (a libghostty-vt terminal).
 Sidebar, chat and a terminal per conversation, with Talo's look being added in
-[#15](https://github.com/imleticio/agent-deck/issues/15) (colors, `app-shell` layout).
+[#15](https://github.com/imleticio/agent-deck/issues/15) (colors, `app-shell` layout, chat, Talo's
+Lucide icons embedded as SVG: [`assets/icons/`](assets/icons/README.md)).
 
 ## Run
 

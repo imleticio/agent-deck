@@ -20,7 +20,8 @@ talo-terminal = { path = "../talo-terminal" }
 # tokio::task::spawn_blocking, so iced's executor must be a tokio runtime
 # ("tokio" takes precedence over talo-terminal's "thread-pool").
 # "markdown" + "highlighter": assistant replies as markdown with highlighted code blocks (HU #15).
-iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio", "markdown", "highlighter"] }
+# "svg": the Lucide icons, embedded SVGs (HU #15).
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio", "markdown", "highlighter", "svg"] }
 # Native folder picker for Cmd+N (async, in a Task).
 rfd = "0.18.0"
 
@@ -33,3 +34,5 @@ async-stream = "0.3"
 serde_json = "1"
 # Runs the app's Tasks in tests without a window (iced does not re-export it).
 iced_runtime = "0.14.0"
+# Decodes the embedded icons in tests; the same resvg as iced_wgpu's "svg".
+resvg = { version = "0.45", default-features = false }

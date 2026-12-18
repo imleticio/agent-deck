@@ -4,8 +4,9 @@
 mod common;
 
 use common::{boot, run};
+use iced::widget::markdown;
 use iced::widget::markdown::Item;
-use talo_app::{App, ComposerAction, Message, MessageLayout, message_layout};
+use talo_app::{App, Body, ComposerAction, Message, MessageLayout, message_layout};
 use talo_core::Core;
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Message as ChatMessage, MessageRole, MessageStatus};
@@ -80,7 +81,7 @@ async fn s4_assistant_replies_are_parsed_as_markdown_with_code_blocks_and_mine_a
 }
 
 #[tokio::test]
-async fn s4_a_streaming_reply_is_parsed_again_on_every_delta() {
+async fn s4_a_streaming_reply_is_parsed_again_as_it_grows() {
     let (_dir, mut app) = open_with(vec![
         message(1, MessageRole::User, "hola", MessageStatus::Completed),
         message(2, MessageRole::Assistant, "", MessageStatus::Streaming),
@@ -99,6 +100,8 @@ async fn s4_a_streaming_reply_is_parsed_again_on_every_delta() {
         )
         .await;
     }
+    // Short deltas wait for the flush tick (see the batching test below).
+    send(&mut app, Message::FlushMarkdown).await;
 
     let items = app.chat().unwrap().markdown(1);
     assert!(matches!(items[0], Item::Paragraph(_)), "{items:?}");
@@ -147,4 +150,92 @@ async fn s4_the_send_button_is_enabled_only_when_a_message_can_be_sent() {
         app.composer_action(),
         ComposerAction::Send { enabled: false }
     );
+}
+
+/// Sends `text` as one `Delta` of the open conversation's run.
+async fn delta(app: &mut App, text: &str) {
+    let id = app.chat().unwrap().conversation.id.clone();
+    send(
+        app,
+        Message::Agent {
+            conversation_id: id,
+            event: AgentEvent::Delta { text: text.into() },
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn s4_small_deltas_are_parsed_in_batches_and_the_last_render_equals_a_full_parse() {
+    let (_dir, mut app) = open_with(vec![
+        message(1, MessageRole::User, "hola", MessageStatus::Completed),
+        message(2, MessageRole::Assistant, "", MessageStatus::Streaming),
+    ])
+    .await;
+    assert!(!app.markdown_pending());
+
+    // 400 one-byte deltas: parsed once, when 256 bytes were waiting, not 400 times.
+    let mut rendered = Vec::new();
+    for _ in 0..400 {
+        delta(&mut app, "a").await;
+        let len = app.chat().unwrap().markdown_len(1);
+        if rendered.last() != Some(&len) {
+            rendered.push(len);
+        }
+    }
+    assert_eq!(rendered, vec![Some(0), Some(256)]);
+    assert!(app.markdown_pending(), "the tail waits for the flush tick");
+
+    // The tick (`App::subscription` while pending) parses the rest.
+    send(&mut app, Message::FlushMarkdown).await;
+    assert!(!app.markdown_pending());
+    let content = app.chat().unwrap().messages[1].content.clone();
+    assert_eq!(app.chat().unwrap().markdown_len(1), Some(400));
+    let full: Vec<markdown::Item> = markdown::parse(&content).collect();
+    assert_eq!(
+        format!("{:?}", app.chat().unwrap().markdown(1)),
+        format!("{full:?}")
+    );
+
+    // Completion reloads the saved messages, which are parsed in full.
+    let id = app.chat().unwrap().conversation.id.clone();
+    let done = format!("{content} **fin**");
+    send(
+        &mut app,
+        Message::MessagesLoaded {
+            conversation_id: id,
+            result: Ok(vec![
+                message(1, MessageRole::User, "hola", MessageStatus::Completed),
+                message(2, MessageRole::Assistant, &done, MessageStatus::Completed),
+            ]),
+        },
+    )
+    .await;
+    let full: Vec<markdown::Item> = markdown::parse(&done).collect();
+    assert_eq!(
+        format!("{:?}", app.chat().unwrap().markdown(1)),
+        format!("{full:?}")
+    );
+    assert!(!app.markdown_pending());
+}
+
+#[tokio::test]
+async fn s4_a_message_without_parsed_markdown_is_drawn_as_plain_text_not_blank() {
+    let (_dir, app) = open_with(vec![
+        message(1, MessageRole::User, "hola", MessageStatus::Completed),
+        message(2, MessageRole::Assistant, REPLY, MessageStatus::Completed),
+    ])
+    .await;
+    let mut chat = app.chat().unwrap().clone();
+    assert!(matches!(chat.body(0), Body::Bubble("hola")));
+    assert!(matches!(chat.body(1), Body::Markdown(items) if items.len() == 3));
+
+    // A message the markdown cache does not know (the two lists disagree).
+    chat.messages.push(message(
+        3,
+        MessageRole::Assistant,
+        "**sin parsear**",
+        MessageStatus::Completed,
+    ));
+    assert!(matches!(chat.body(2), Body::Plain("**sin parsear**")));
 }

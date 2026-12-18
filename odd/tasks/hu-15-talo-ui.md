@@ -28,8 +28,8 @@ Each S# quotes the issue acceptance criterion verbatim.
 
 - [x] T1 — S1, S2, S7: `theme.rs` tokens (light/dark, OKLCH→sRGB, radii) + `TALO_THEME`; copy references into `crates/talo-app/docs/ui-reference/`. Route: gentle-ai-worker. Commit: d4fd855
 - [x] T2 — S3: shell layout (collapsible sidebar with sections, Projects, Recent chats, OpenCode status, Settings; central card panel). Route: gentle-ai-worker. Commit: 5452cc0
-- [x] T3 — S4: chat messages (user bubbles, assistant markdown, code blocks), error card, composer card. Route: gentle-ai-worker. Commit: (pending)
-- [ ] T4 — S5: Lucide SVG icons embedded, with license. Route: gentle-ai-worker. Commit: (pending)
+- [x] T3 — S4: chat messages (user bubbles, assistant markdown, code blocks), error card, composer card. Route: gentle-ai-worker. Commit: 0aea970
+- [x] T4 — S5: Lucide SVG icons embedded, with license. Route: gentle-ai-worker. Commit: (pending)
 - [ ] T5 — S6: macOS vibrancy (NSVisualEffectView) + Reduce Transparency fallback. Route: gentle-ai-worker. Commit: (pending)
 - [ ] T6 — S7: native captures with the same seed + differences README. Route: gentle-ai-worker. Commit: (pending)
 
@@ -75,3 +75,23 @@ Each S# quotes the issue acceptance criterion verbatim.
     - The placeholder is `Escribe un mensaje…`, not Talo's `Ask anything… @ files, $ skills`.
     - Placeholder glyphs instead of Lucide icons (T4), and no glass (T5).
     - No rocket background (out of scope).
+- **L10** (review, 0aea970): native review approved. Fixed in T4: `R4-reparse-per-delta`.
+  - **(a) Throttled re-parse:** a delta re-parses the streaming reply only when `REPARSE_BYTES` (256) bytes have arrived since the last parse. While there is an unparsed tail (`App::markdown_pending()`), `App::subscription` adds an `iced::time::every(MARKDOWN_FLUSH = 50 ms)` tick that sends the new `Message::FlushMarkdown`, which parses the rest. When the run finishes, the messages reload and are parsed in full. So a reply of `n` bytes costs about `n / 256` parses plus one per 50 ms tick, instead of one per delta. The tick runs only while something is pending.
+  - **(b) Plain-text fallback:** `Chat::body(index)` decides what is drawn: `Bubble(text)`, `Markdown(items)`, or `Plain(text)` when the markdown cache has no entry for that message (the cache and the message list disagree). A reply is never blank. The cache now stores `Parsed { items, source_len }`; `Chat::markdown_len(index)` exposes how many bytes the drawn markdown covers.
+  - **Test changed:** the T3 test `s4_a_streaming_reply_is_parsed_again_on_every_delta` relied on a re-parse per delta. It is renamed `s4_a_streaming_reply_is_parsed_again_as_it_grows` and sends `FlushMarkdown` before its assertions. No other test changed.
+- **L11** (decision, T4):
+  - **Feature:** iced's `svg` feature is enabled (it adds resvg 0.45). `src/icons.rs` owns `pub enum Icon` (12 variants) with `Icon::ALL` in declaration order, `svg_source(icon)`, and the single drawing helper `icon(kind, size, color)`. That helper draws an iced `svg` tinted with `svg::Style { color }`; iced tints the whole drawing, as `currentColor` would. The handles are built once in a `LazyLock`, because a handle hashes its bytes.
+  - **Icon files:** `crates/talo-app/assets/icons/` holds the same icons Talo imports. From Lucide: `PanelLeftClose`/`PanelLeftOpen`, `MessageSquare`, `GitFork`, `Bot`, `FolderKanban`, `FolderClosed`, `Settings2`, `ArrowUp` and `Square`, from `lucide-static` 1.48.0 (Talo's `lucide-react` is 1.48.0), downloaded once with curl from unpkg. Lucide's ISC `LICENSE` comes from the same package. Talo's own `BranchIcon` (`branch-icon.tsx`) is `branch.svg`, because Talo's branch icon is not Lucide's. Talo's `OpenCodeMark` (`opencode-mark.tsx`, OpenCode's logo) is `opencode-mark.svg`. `assets/icons/README.md` lists each file's source.
+  - **Talo's look, applied in memory:** the files stay as published. The sidebar Lucide icons get Talo's `strokeWidth={1.8}` (Lucide's `stroke-width="2"` is replaced). The send arrow keeps 2. The stop square is filled (`fill="none"` → `currentColor`, Talo's `fill-current`).
+  - **Sizes and colors (Talo's):**
+    - Section, fold, settings and project icons: 14 pt, `sidebar-foreground` when active or selected, else `muted-foreground`. Hover no longer changes the icon's color; the label still changes.
+    - Chat mark: 12 pt in a 14 pt box at `muted-foreground` 65 %. It is the OpenCode mark when the conversation's `agent_id` is `opencode` (talo-core sets it from the linked session), else `MessageSquare`.
+    - Branch: 14 pt in the list and 12 pt in the header, at `muted-foreground` 75 %.
+    - Send arrow 16 pt and stop square 12 pt, in `background` on the `foreground` circle.
+- **L12** (evidence, T4):
+  - **Tests:** RED against a stub (`Icon::ALL` empty, `svg_source` empty; `Body` always `Plain("")`, `markdown_len` `None`, `FlushMarkdown` a no-op): `icons` failed 2 of 3 (the decode test passed vacuously on the empty list, which is why the coverage test exists), and `chat_view` failed its 2 new tests. GREEN:
+    - `icons` 3 of 3: `ALL` equals an exhaustively matched list of every variant, with `ALL[i] as usize == i`; every `svg_source` is non-empty and decodes with `resvg::usvg::Tree::from_data` (dev-dependency `resvg` 0.45, the same crate as iced's) to a tree with children; Talo's stroke and fill are applied (the Lucide class names, `stroke-width="1.8"` and `"2"`, `fill="currentColor"`, the branch path).
+    - `chat_view` 6 of 6: 400 one-byte deltas show `markdown_len` only as `[Some(0), Some(256)]` (one parse, not 400); `FlushMarkdown` brings it to 400; the flushed items and the reloaded final items both equal `markdown::parse` of the same text (compared by `Debug`); a message the cache does not know is `Body::Plain` with its text.
+    - All binaries pass: `agent` 9, `chat_view` 6, `conversation` 6, `hermetic` 1, `icons` 3, `new_conversation` 7, `opencode_unavailable` 1, `shell` 5, `sidebar` 7, `terminal` 4, `theme` 7. Clippy `-D warnings` clean.
+  - **Smoke run:** as in T3. The capture is `target/ui-smoke/t4.png` (2x): every sidebar, header and send icon is the Lucide or Talo icon, matching `talo-tauri-dark-conversation.png`. Folded (`target/ui-smoke/t4-folded.png`), the icon column matches `talo-tauri-initial.png`. Not seen on screen: the stop square while running, and the OpenCode mark (the seed has no sessions, so its chats show `MessageSquare`).
+  - **Still different:** icon hover color (above); the inline-code size and header differences from L9; no glass (T5).

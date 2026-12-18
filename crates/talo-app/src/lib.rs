@@ -26,7 +26,10 @@ use talo_core::models::{
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
+pub mod icons;
 mod styles;
+
+use icons::{Icon, icon};
 pub mod theme;
 
 /// Name of the group of conversations without a project ([`Sidebar::unassigned`]). Since HU #15
@@ -87,34 +90,93 @@ pub struct Chat {
     pub activity: Vec<String>,
     /// Why the messages could not be loaded or sent.
     pub error: Option<String>,
-    /// The parsed markdown of each message (by index; empty for bubbles), see [`Chat::markdown`].
-    markdown: Vec<Vec<markdown::Item>>,
+    /// The parsed markdown of each message, by index (see [`Chat::body`]).
+    markdown: Vec<Parsed>,
 }
+
+/// A message's markdown as last parsed, and how many bytes of its content that parse covers.
+#[derive(Debug, Clone, Default)]
+struct Parsed {
+    items: Vec<markdown::Item>,
+    source_len: usize,
+}
+
+/// What [`App::view`] draws for one message.
+#[derive(Debug)]
+pub enum Body<'a> {
+    /// My message: plain text in a bubble.
+    Bubble(&'a str),
+    /// A reply as markdown (while it streams, as last parsed).
+    Markdown(&'a [markdown::Item]),
+    /// A reply with no parsed markdown (the cache and the message list disagree): its text as
+    /// it is, rather than nothing.
+    Plain(&'a str),
+}
+
+/// A streaming reply is parsed again once this many bytes arrived since the last parse; the rest
+/// waits for the next [`Message::FlushMarkdown`] tick ([`MARKDOWN_FLUSH`]) or the end of the run.
+pub const REPARSE_BYTES: usize = 256;
+
+/// How often [`App::subscription`] flushes a reply's unparsed tail while there is one.
+pub const MARKDOWN_FLUSH: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl Chat {
     /// The markdown items of message `index`, as drawn: a reply (and any [`MessageLayout::Prose`]
     /// message) is parsed; my messages are bubbles of plain text, so they have none.
     pub fn markdown(&self, index: usize) -> &[markdown::Item] {
-        self.markdown.get(index).map_or(&[], Vec::as_slice)
+        self.markdown
+            .get(index)
+            .map_or(&[], |parsed| parsed.items.as_slice())
+    }
+
+    /// How many bytes of message `index` its drawn markdown covers (`None`: not parsed).
+    pub fn markdown_len(&self, index: usize) -> Option<usize> {
+        self.markdown.get(index).map(|parsed| parsed.source_len)
+    }
+
+    /// What is drawn for message `index`.
+    pub fn body(&self, index: usize) -> Body<'_> {
+        let Some(message) = self.messages.get(index) else {
+            return Body::Plain("");
+        };
+        match (message_layout(message.role), self.markdown.get(index)) {
+            (MessageLayout::Bubble, _) => Body::Bubble(&message.content),
+            (MessageLayout::Prose, Some(parsed)) => Body::Markdown(&parsed.items),
+            (MessageLayout::Prose, None) => Body::Plain(&message.content),
+        }
     }
 
     fn parse_markdown(&mut self) {
         self.markdown = self.messages.iter().map(parse_markdown).collect();
     }
 
-    /// A streaming reply grows at the end: only the last message is parsed again (the whole
-    /// text, on every delta: linear in the reply's length, fine for chat replies).
+    /// Bytes of the last message not in its parsed markdown yet (a streaming reply's tail).
+    fn pending(&self) -> usize {
+        match (self.messages.last(), self.markdown.last()) {
+            (Some(message), Some(parsed)) => {
+                message.content.len().saturating_sub(parsed.source_len)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Parses the last message again, whole: a streaming reply only grows at the end. Throttled
+    /// by [`REPARSE_BYTES`] and [`MARKDOWN_FLUSH`], so a reply of `n` bytes costs about
+    /// `n / 256` parses plus one per tick, not one per delta.
     fn parse_last(&mut self) {
-        if let (Some(message), Some(items)) = (self.messages.last(), self.markdown.last_mut()) {
-            *items = parse_markdown(message);
+        if let (Some(message), Some(parsed)) = (self.messages.last(), self.markdown.last_mut()) {
+            *parsed = parse_markdown(message);
         }
     }
 }
 
-fn parse_markdown(message: &ChatMessage) -> Vec<markdown::Item> {
-    match message_layout(message.role) {
-        MessageLayout::Bubble => Vec::new(),
-        MessageLayout::Prose => markdown::parse(&message.content).collect(),
+fn parse_markdown(message: &ChatMessage) -> Parsed {
+    Parsed {
+        items: match message_layout(message.role) {
+            MessageLayout::Bubble => Vec::new(),
+            MessageLayout::Prose => markdown::parse(&message.content).collect(),
+        },
+        source_len: message.content.len(),
     }
 }
 
@@ -166,6 +228,8 @@ pub enum Message {
     ToggleSidebar,
     /// A click on a link in a reply. Links are not opened yet: it does nothing.
     Link(markdown::Uri),
+    /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
+    FlushMarkdown,
 }
 
 /// Title of a conversation created with Cmd+N.
@@ -355,7 +419,9 @@ impl App {
                                     && message.status == MessageStatus::Streaming
                             }) {
                                 reply.content.push_str(&text);
-                                chat.parse_last();
+                                if chat.pending() >= REPARSE_BYTES {
+                                    chat.parse_last();
+                                }
                             }
                         }
                         event => chat.activity.extend(activity_line(&event)),
@@ -451,6 +517,11 @@ impl App {
             }
             Message::ToggleSidebar => self.sidebar_expanded = !self.sidebar_expanded,
             Message::Link(_) => {}
+            Message::FlushMarkdown => {
+                if let Some(chat) = self.chat.as_mut().filter(|chat| chat.pending() > 0) {
+                    chat.parse_last();
+                }
+            }
             Message::Terminal(event) => {
                 if let Some(session) = self
                     .terminals
@@ -585,8 +656,22 @@ impl App {
     }
 
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
+    /// While a streaming reply has an unparsed tail, a [`MARKDOWN_FLUSH`] tick parses it.
     pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().filter_map(shortcut)
+        let keys = keyboard::listen().filter_map(shortcut);
+        if self.markdown_pending() {
+            Subscription::batch([
+                keys,
+                iced::time::every(MARKDOWN_FLUSH).map(|_| Message::FlushMarkdown),
+            ])
+        } else {
+            keys
+        }
+    }
+
+    /// The open conversation's streaming reply has text not parsed as markdown yet.
+    pub fn markdown_pending(&self) -> bool {
+        self.chat.as_ref().is_some_and(|chat| chat.pending() > 0)
     }
 
     /// The app with the `mode` palette instead of the default (dark).
@@ -733,9 +818,12 @@ impl App {
         if self.sidebar.projects.is_empty() {
             projects = projects.push(
                 container(
-                    row![icon(Icon::Folder, 14.0), text("No projects yet").size(12)]
-                        .spacing(8)
-                        .align_y(Center),
+                    row![
+                        icon(Icon::Folder, 14.0, p.muted_foreground),
+                        text("No projects yet").size(12)
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
                 )
                 .padding([0, 2])
                 .style(styles::tinted(p.muted_foreground)),
@@ -743,10 +831,16 @@ impl App {
         }
         for entry in &self.sidebar.projects {
             let id = entry.project.id.as_str();
+            let selected = selected_project == Some(id);
+            let color = if selected {
+                p.sidebar_foreground
+            } else {
+                p.muted_foreground
+            };
             projects = projects.push(
                 button(
                     row![
-                        icon(Icon::Folder, 14.0),
+                        icon(Icon::Folder, 14.0, color),
                         text(truncate(&entry.project.name, SIDEBAR_TITLE_CHARS)).size(12)
                     ]
                     .spacing(8)
@@ -754,7 +848,7 @@ impl App {
                 )
                 .width(Fill)
                 .padding([6, 8])
-                .style(styles::list_item(p, selected_project == Some(id)))
+                .style(styles::list_item(p, selected))
                 .on_press(project_click(id, selected_project)),
             );
         }
@@ -824,9 +918,12 @@ impl App {
         if let Some(location) = location(&chat.conversation) {
             header = header.push(
                 container(
-                    row![icon(Icon::Branch, 12.0), text(location).size(12)]
-                        .spacing(6)
-                        .align_y(Center),
+                    row![
+                        icon(Icon::Branch, 12.0, p.muted_foreground),
+                        text(location).size(12)
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
                 )
                 .style(styles::tinted(p.muted_foreground)),
             );
@@ -871,24 +968,19 @@ impl App {
         message: &'a ChatMessage,
     ) -> Element<'a, Message> {
         let p = self.palette;
-        let body: Element<'a, Message> = match message_layout(message.role) {
-            MessageLayout::Bubble => row![
+        let body: Element<'a, Message> = match chat.body(index) {
+            Body::Bubble(content) => row![
                 space::horizontal(),
-                container(
-                    text(&message.content)
-                        .size(14)
-                        .line_height(BODY_LINE_HEIGHT)
-                )
-                .padding([8, 12])
-                .max_width(CHAT_WIDTH * 0.8)
-                .style(styles::bubble(p)),
+                container(text(content).size(14).line_height(BODY_LINE_HEIGHT))
+                    .padding([8, 12])
+                    .max_width(CHAT_WIDTH * 0.8)
+                    .style(styles::bubble(p)),
             ]
             .into(),
-            MessageLayout::Prose => markdown::view_with(
-                chat.markdown(index),
-                markdown_settings(p),
-                &Prose { palette: p },
-            ),
+            Body::Markdown(items) => {
+                markdown::view_with(items, markdown_settings(p), &Prose { palette: p })
+            }
+            Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         };
         match status_label(message.status) {
             Some(label) => column![body, text(label).size(12).color(p.muted_foreground)]
@@ -914,11 +1006,14 @@ impl App {
         if self.composer_enabled() {
             field = field.on_action(Message::Edit);
         }
-        let (glyph, on_press) = match self.composer_action() {
-            ComposerAction::Stop => (Icon::Stop, Some(Message::Stop)),
-            ComposerAction::Send { enabled } => (Icon::ArrowUp, enabled.then_some(Message::Send)),
+        // Talo's send button: `ArrowUp` size-4, or a filled `Square` size-3 while running.
+        let (glyph, size, on_press) = match self.composer_action() {
+            ComposerAction::Stop => (Icon::Stop, 12.0, Some(Message::Stop)),
+            ComposerAction::Send { enabled } => {
+                (Icon::ArrowUp, 16.0, enabled.then_some(Message::Send))
+            }
         };
-        let action = button(container(icon(glyph, 14.0)).center(30))
+        let action = button(container(icon(glyph, size, p.background)).center(30))
             .padding(0)
             .style(styles::send(p))
             .on_press_maybe(on_press);
@@ -1249,40 +1344,6 @@ fn medium() -> font::Font {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Icon {
-    PanelClose,
-    PanelOpen,
-    Chat,
-    Repository,
-    Agents,
-    Projects,
-    Folder,
-    Branch,
-    Settings,
-    ArrowUp,
-    Stop,
-}
-
-/// The one place icons are drawn, in the text color of their button or container. Placeholder
-/// glyphs for now; HU #15 T4 draws Talo's Lucide SVGs here.
-fn icon<'a>(kind: Icon, size: f32) -> Element<'a, Message> {
-    let glyph = match kind {
-        Icon::PanelClose => "⇤",
-        Icon::PanelOpen => "⇥",
-        Icon::Chat => "▢",
-        Icon::Repository => "⑂",
-        Icon::Agents => "◎",
-        Icon::Projects => "▦",
-        Icon::Folder => "▭",
-        Icon::Branch => "⑂",
-        Icon::Settings => "⚙",
-        Icon::ArrowUp => "↑",
-        Icon::Stop => "■",
-    };
-    text(glyph).size(size).width(size).align_x(Center).into()
-}
-
 /// A sidebar section, the fold button or `Settings`: 32 pt high, icon then label; without a
 /// label (folded sidebar, fold button) a 32 pt square.
 fn nav_button<'a>(
@@ -1292,7 +1353,12 @@ fn nav_button<'a>(
     active: bool,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    let mut content = row![icon(kind, 14.0)]
+    let color = if active {
+        p.sidebar_foreground
+    } else {
+        p.muted_foreground
+    };
+    let mut content = row![icon(kind, 14.0, color)]
         .spacing(18)
         .height(Fill)
         .align_y(Center);
@@ -1321,27 +1387,32 @@ fn chat_row<'a>(
     let active = selected == Some(conversation.id.as_str());
     let title = text(truncate(&conversation.title, SIDEBAR_TITLE_CHARS)).size(12);
     let title = if active { title.font(medium()) } else { title };
-    let mut content = column![
-        row![icon(Icon::Chat, 14.0), title]
-            .spacing(8)
-            .align_y(Center)
-    ]
-    .spacing(2);
+    // Talo's `ChatAgentMark`: OpenCode's mark once the chat has an OpenCode session, 12 pt in a
+    // 14 pt box, `muted-foreground` at 65 %.
+    let mark = if conversation.agent_id.as_deref() == Some("opencode") {
+        Icon::OpenCode
+    } else {
+        Icon::Chat
+    };
+    let mark = container(icon(
+        mark,
+        12.0,
+        styles::mix(p.sidebar, p.muted_foreground, 0.65),
+    ))
+    .center(14);
+    let branch_color = styles::mix(p.sidebar, p.muted_foreground, 0.75);
+    let mut content = column![row![mark, title].spacing(8).align_y(Center)].spacing(2);
     if let Some(branch) = &conversation.branch {
         content = content.push(
             container(
                 row![
-                    icon(Icon::Branch, 14.0),
+                    icon(Icon::Branch, 14.0, branch_color),
                     text(truncate(branch, SIDEBAR_TITLE_CHARS)).size(11)
                 ]
                 .spacing(8)
                 .align_y(Center),
             )
-            .style(styles::tinted(styles::mix(
-                p.sidebar,
-                p.muted_foreground,
-                0.75,
-            ))),
+            .style(styles::tinted(branch_color)),
         );
     }
     button(content)
