@@ -19,9 +19,17 @@ talo-terminal = { path = "../talo-terminal" }
 # Same features as talo-terminal plus "tokio": talo-core's futures call
 # tokio::task::spawn_blocking, so iced's executor must be a tokio runtime
 # ("tokio" takes precedence over talo-terminal's "thread-pool").
-iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio"] }
+# "markdown" + "highlighter": assistant replies as markdown with highlighted code blocks (HU #15).
+# "svg": the Lucide icons, embedded SVGs (HU #15).
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio", "markdown", "highlighter", "svg"] }
 # Native folder picker for Cmd+N (async, in a Task).
 rfd = "0.18.0"
+
+# The macOS glass (HU #15 CA6): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSGraphics", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -32,3 +40,5 @@ async-stream = "0.3"
 serde_json = "1"
 # Runs the app's Tasks in tests without a window (iced does not re-export it).
 iced_runtime = "0.14.0"
+# Decodes the embedded icons in tests; the same resvg as iced_wgpu's "svg".
+resvg = { version = "0.45", default-features = false }

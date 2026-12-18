@@ -1,0 +1,314 @@
+//! Widget styles from Talo's tokens ([`crate::theme`]), so no widget keeps iced's default look.
+//!
+//! Each function takes the app's [`Palette`] and returns the style closure for one widget kind,
+//! after the Tailwind classes of Talo's `app-shell.tsx` and `src/index.css`.
+
+use iced::widget::{button, container, rule, scrollable, text_editor};
+use iced::{Background, Border, Color, Shadow, Theme, border};
+
+use crate::theme::{Palette, RADIUS, RADIUS_2XL, RADIUS_XL};
+
+/// `color` with its alpha scaled by `a` (Tailwind's opacity modifier, as in `/75`).
+fn faded(color: Color, a: f32) -> Color {
+    Color {
+        a: color.a * a,
+        ..color
+    }
+}
+
+/// `color` (with its alpha) composited over the opaque `base` in sRGB, as CSS does, giving an
+/// opaque color. iced's wgpu renderer blends alpha in linear space, where a light color at 5 %
+/// looks several times brighter than in the browser; so translucent Talo tokens and opacity
+/// modifiers are composited here over the surface they sit on.
+pub fn over(base: Color, color: Color) -> Color {
+    let mix = |b: f32, c: f32| b + (c - b) * color.a;
+    Color::from_rgb(
+        mix(base.r, color.r),
+        mix(base.g, color.g),
+        mix(base.b, color.b),
+    )
+}
+
+/// [`over`] with `color` at opacity `a` (Tailwind's `color/NN` on `base`).
+pub fn mix(base: Color, color: Color, a: f32) -> Color {
+    over(base, faded(color, a))
+}
+
+/// What the sidebar sits on: the solid `sidebar` color, or (glass) Talo's translucent tint over
+/// the macOS glass ([`crate::glass`]). Colors drawn on it are composited in sRGB over its color
+/// and keep its alpha, so the glass shows through them as much as through the sidebar itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surface {
+    pub color: Color,
+    pub alpha: f32,
+}
+
+impl Surface {
+    /// The fill of the surface itself.
+    pub fn fill(self) -> Color {
+        Color {
+            a: self.alpha,
+            ..self.color
+        }
+    }
+
+    /// `color` (with its alpha) on this surface: [`over`] its color, at its alpha.
+    pub fn on(self, color: Color) -> Color {
+        Color {
+            a: self.alpha,
+            ..over(self.color, color)
+        }
+    }
+
+    /// [`Surface::on`] with `color` at opacity `a`.
+    pub fn mix(self, color: Color, a: f32) -> Color {
+        self.on(faded(color, a))
+    }
+
+    /// An opaque text or icon color: `color` at opacity `a` over the surface's color.
+    pub fn text(self, color: Color, a: f32) -> Color {
+        mix(self.color, color, a)
+    }
+}
+
+/// The message field card's fill, `card` at 84 % on `background`; the base of what sits on it.
+fn composer_fill(p: &Palette) -> Color {
+    mix(p.background, p.card, 0.84)
+}
+
+/// Only a text color, for the texts and icons inside (no background).
+pub fn tinted(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(color),
+        ..container::Style::default()
+    }
+}
+
+/// The window: `talo-shell`'s `bg-sidebar` (or the glass tint), under the sidebar and around the
+/// central card.
+pub fn shell(p: &'static Palette, surface: Surface) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.sidebar_foreground),
+        background: Some(surface.fill().into()),
+        ..container::Style::default()
+    }
+}
+
+/// The central panel: `talo-body`, `rounded-2xl border border-border bg-background`.
+pub fn card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(p.background.into()),
+        border: border::rounded(RADIUS_2XL)
+            .width(1)
+            .color(over(p.background, p.border)),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
+            offset: iced::Vector::new(0.0, 12.0),
+            blur_radius: 36.0,
+        },
+        snap: true,
+    }
+}
+
+/// An error or notice banner: Talo's `rounded-xl border-destructive/30 bg-destructive/10`.
+pub fn banner(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.destructive, 0.1).into()),
+        border: border::rounded(RADIUS_XL)
+            .width(1)
+            .color(mix(p.background, p.destructive, 0.3)),
+        ..container::Style::default()
+    }
+}
+
+/// The OpenCode status dot: green when ready, else `muted-foreground` (Talo's `bg-emerald-400`).
+pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(color.into()),
+        border: border::rounded(3),
+        ..container::Style::default()
+    }
+}
+
+/// Tailwind's `emerald-400`, the ready dot.
+pub const EMERALD_400: Color = Color::from_rgb8(0, 212, 146);
+
+/// A sidebar section, the fold button and `Settings`: `rounded-xl`; the active one on
+/// `sidebar-accent`, the rest `muted-foreground` with `sidebar-accent/60` on hover.
+pub fn nav_item(
+    p: &'static Palette,
+    surface: Surface,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, text_color) = if active {
+            (Some(surface.on(p.sidebar_accent)), p.sidebar_foreground)
+        } else if hovered {
+            (
+                Some(surface.mix(p.sidebar_accent, 0.6)),
+                p.sidebar_foreground,
+            )
+        } else {
+            (None, p.muted_foreground)
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color,
+            border: border::rounded(RADIUS_XL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A project or conversation row: `rounded-lg`; the selected one on `sidebar-accent`, the rest
+/// with `sidebar-accent/50` on hover.
+pub fn list_item(
+    p: &'static Palette,
+    surface: Surface,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if active {
+            Some(surface.on(p.sidebar_accent))
+        } else if hovered {
+            Some(surface.mix(p.sidebar_accent, 0.5))
+        } else {
+            None
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: if active {
+                p.sidebar_foreground
+            } else {
+                p.muted_foreground
+            },
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The round send / stop button: a 30 pt `foreground` circle with a `background` glyph
+/// (Talo's `bg-foreground text-background`), faded when disabled.
+pub fn send(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let fade = match status {
+            button::Status::Disabled => 0.6,
+            button::Status::Hovered | button::Status::Pressed => 0.9,
+            button::Status::Active => 1.0,
+        };
+        button::Style {
+            background: Some(mix(composer_fill(p), p.foreground, fade).into()),
+            text_color: p.background,
+            border: border::rounded(15),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The message field inside its card: no background or border of its own; the placeholder in
+/// `muted-foreground` at 80 %.
+pub fn composer(p: &'static Palette) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_, _| text_editor::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
+        placeholder: mix(composer_fill(p), p.muted_foreground, 0.8),
+        value: p.foreground,
+        selection: faded(p.ring, 0.35),
+    }
+}
+
+/// The message field's card: `card` at 84 %, `input` border, radius `2xl`, a soft drop shadow.
+pub fn composer_card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(composer_fill(p).into()),
+        border: border::rounded(RADIUS_2XL)
+            .width(1)
+            .color(over(composer_fill(p), p.input)),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: iced::Vector::new(0.0, 12.0),
+            blur_radius: 24.0,
+        },
+        snap: true,
+    }
+}
+
+/// My message: `secondary` at 78 %, a `foreground` 9 % border, radius `xl`.
+pub fn bubble(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.secondary, 0.78).into()),
+        border: border::rounded(RADIUS_XL)
+            .width(1)
+            .color(mix(p.background, p.foreground, 0.09)),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.16),
+            offset: iced::Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        snap: true,
+    }
+}
+
+/// A code block of a reply: `foreground` at 5 %, radius 12 (Talo's `.chat-code-block`, 0.75rem).
+pub fn code_block(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.foreground, 0.05).into()),
+        border: border::rounded(12),
+        ..container::Style::default()
+    }
+}
+
+/// Thin scrollbars: no rail, a `border`-colored scroller.
+pub fn scrollbar(p: &'static Palette) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |_, status| {
+        let scroller = match status {
+            scrollable::Status::Dragged { .. } | scrollable::Status::Hovered { .. } => {
+                mix(p.background, p.muted_foreground, 0.5)
+            }
+            scrollable::Status::Active { .. } => over(p.background, p.border),
+        };
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                background: scroller.into(),
+                border: border::rounded(4),
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: p.card.into(),
+                border: border::rounded(u32::MAX)
+                    .width(1)
+                    .color(over(p.background, p.border)),
+                shadow: Shadow::default(),
+                icon: p.muted_foreground,
+            },
+        }
+    }
+}
+
+/// A divider: `border` (`sidebar-border` in the sidebar).
+pub fn divider(color: Color) -> impl Fn(&Theme) -> rule::Style {
+    move |_| rule::Style {
+        color,
+        radius: border::Radius::default(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    }
+}

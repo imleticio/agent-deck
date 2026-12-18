@@ -1,0 +1,6 @@
+<!-- OpenCode's mark, as in Talo src/features/chat/opencode-mark.tsx (commit ab2ebb1), from
+     https://github.com/anomalyco/opencode/blob/dev/packages/ui/src/components/logo.tsx. Not Lucide. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="20" viewBox="0 0 16 20" fill="none">
+  <path d="M12 16H4V8H12V16Z" fill="currentColor" opacity="0.35" />
+  <path d="M12 4H4V16H12V4ZM16 20H0V0H16V20Z" fill="currentColor" />
+</svg>

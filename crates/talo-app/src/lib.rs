@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
 use iced::keyboard::{self, key};
+use iced::widget::text::LineHeight;
 use iced::widget::text_editor::{self, Binding, KeyPress};
-use iced::widget::{button, column, container, row, rule, scrollable, text};
-use iced::{Element, Fill, Subscription, Task, font};
+use iced::widget::{
+    button, column, container, markdown, rich_text, row, rule, scrollable, space, text,
+};
+use iced::{Center, Element, Fill, Length, Padding, Pixels, Subscription, Task, border, font};
 use talo_core::Core;
 use talo_core::agents::AgentEvent;
 use talo_core::models::{
@@ -23,7 +26,15 @@ use talo_core::models::{
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
-/// Sidebar heading for the conversations that belong to no project.
+pub mod glass;
+pub mod icons;
+mod styles;
+
+use icons::{Icon, icon};
+pub mod theme;
+
+/// Name of the group of conversations without a project ([`Sidebar::unassigned`]). Since HU #15
+/// they are listed under `Recent chats` with the others, without a heading.
 pub const UNASSIGNED: &str = "Sin proyecto";
 
 /// Data directory: `TALO_DATA_DIR` when set (pass `std::env::var_os("TALO_DATA_DIR")`), else
@@ -48,6 +59,19 @@ pub struct ProjectEntry {
 }
 
 impl Sidebar {
+    /// `Recent chats`: every conversation, with a project or not, last updated first
+    /// (`updated_at` descending; ties keep the load order, projects first).
+    pub fn recent_chats(&self) -> Vec<&Conversation> {
+        let mut chats: Vec<&Conversation> = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.conversations)
+            .chain(&self.unassigned)
+            .collect();
+        chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        chats
+    }
+
     fn conversation(&self, id: &str) -> Option<&Conversation> {
         self.projects
             .iter()
@@ -67,6 +91,94 @@ pub struct Chat {
     pub activity: Vec<String>,
     /// Why the messages could not be loaded or sent.
     pub error: Option<String>,
+    /// The parsed markdown of each message, by index (see [`Chat::body`]).
+    markdown: Vec<Parsed>,
+}
+
+/// A message's markdown as last parsed, and how many bytes of its content that parse covers.
+#[derive(Debug, Clone, Default)]
+struct Parsed {
+    items: Vec<markdown::Item>,
+    source_len: usize,
+}
+
+/// What [`App::view`] draws for one message.
+#[derive(Debug)]
+pub enum Body<'a> {
+    /// My message: plain text in a bubble.
+    Bubble(&'a str),
+    /// A reply as markdown (while it streams, as last parsed).
+    Markdown(&'a [markdown::Item]),
+    /// A reply with no parsed markdown (the cache and the message list disagree): its text as
+    /// it is, rather than nothing.
+    Plain(&'a str),
+}
+
+/// A streaming reply is parsed again once this many bytes arrived since the last parse; the rest
+/// waits for the next [`Message::FlushMarkdown`] tick ([`MARKDOWN_FLUSH`]) or the end of the run.
+pub const REPARSE_BYTES: usize = 256;
+
+/// How often [`App::subscription`] flushes a reply's unparsed tail while there is one.
+pub const MARKDOWN_FLUSH: std::time::Duration = std::time::Duration::from_millis(50);
+
+impl Chat {
+    /// The markdown items of message `index`, as drawn: a reply (and any [`MessageLayout::Prose`]
+    /// message) is parsed; my messages are bubbles of plain text, so they have none.
+    pub fn markdown(&self, index: usize) -> &[markdown::Item] {
+        self.markdown
+            .get(index)
+            .map_or(&[], |parsed| parsed.items.as_slice())
+    }
+
+    /// How many bytes of message `index` its drawn markdown covers (`None`: not parsed).
+    pub fn markdown_len(&self, index: usize) -> Option<usize> {
+        self.markdown.get(index).map(|parsed| parsed.source_len)
+    }
+
+    /// What is drawn for message `index`.
+    pub fn body(&self, index: usize) -> Body<'_> {
+        let Some(message) = self.messages.get(index) else {
+            return Body::Plain("");
+        };
+        match (message_layout(message.role), self.markdown.get(index)) {
+            (MessageLayout::Bubble, _) => Body::Bubble(&message.content),
+            (MessageLayout::Prose, Some(parsed)) => Body::Markdown(&parsed.items),
+            (MessageLayout::Prose, None) => Body::Plain(&message.content),
+        }
+    }
+
+    fn parse_markdown(&mut self) {
+        self.markdown = self.messages.iter().map(parse_markdown).collect();
+    }
+
+    /// Bytes of the last message not in its parsed markdown yet (a streaming reply's tail).
+    fn pending(&self) -> usize {
+        match (self.messages.last(), self.markdown.last()) {
+            (Some(message), Some(parsed)) => {
+                message.content.len().saturating_sub(parsed.source_len)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Parses the last message again, whole: a streaming reply only grows at the end. Throttled
+    /// by [`REPARSE_BYTES`] and [`MARKDOWN_FLUSH`], so a reply of `n` bytes costs about
+    /// `n / 256` parses plus one per tick, not one per delta.
+    fn parse_last(&mut self) {
+        if let (Some(message), Some(parsed)) = (self.messages.last(), self.markdown.last_mut()) {
+            *parsed = parse_markdown(message);
+        }
+    }
+}
+
+fn parse_markdown(message: &ChatMessage) -> Parsed {
+    Parsed {
+        items: match message_layout(message.role) {
+            MessageLayout::Bubble => Vec::new(),
+            MessageLayout::Prose => markdown::parse(&message.content).collect(),
+        },
+        source_len: message.content.len(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +225,16 @@ pub enum Message {
     ToggleTerminal,
     /// An event of a terminal session, routed to it by its id.
     Terminal(talo_terminal::Event),
+    /// The sidebar's top button: fold it to its icon column or unfold it.
+    ToggleSidebar,
+    /// The window opened: with glass, the effect view goes behind it.
+    WindowOpened(iced::window::Id),
+    /// [`glass::install`] returned: on an error the app falls back to the solid sidebar.
+    GlassInstalled(Result<(), String>),
+    /// A click on a link in a reply. Links are not opened yet: it does nothing.
+    Link(markdown::Uri),
+    /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
+    FlushMarkdown,
 }
 
 /// Title of a conversation created with Cmd+N.
@@ -143,6 +265,15 @@ pub struct App {
     /// Banner for a conversation that could not be created (talo-core's message).
     notice: Option<String>,
     error: Option<String>,
+    /// Built once: [`App::theme`] is called on every frame.
+    theme: iced::Theme,
+    /// Talo's tokens for the widget styles: the palette of `theme`.
+    palette: &'static theme::Palette,
+    sidebar_expanded: bool,
+    /// The startup OpenCode check answered (`AgentStatus`).
+    agent_checked: bool,
+    /// What is behind the content: the macOS glass or the solid sidebar color.
+    backdrop: glass::Backdrop,
 }
 
 impl App {
@@ -177,6 +308,11 @@ impl App {
             selected_project: None,
             notice: None,
             error: None,
+            theme: theme::Mode::default().theme(),
+            palette: theme::Mode::default().palette(),
+            sidebar_expanded: true,
+            agent_checked: false,
+            backdrop: glass::Backdrop::default(),
         };
         let Some(data_dir) = data_dir else {
             app.error = Some("No se encontró la carpeta de datos del usuario".into());
@@ -214,7 +350,10 @@ impl App {
             }
             // Not fatal: keep the previous sidebar and the open chat.
             Message::SidebarLoaded(Err(error)) => self.sidebar_error = Some(error),
-            Message::AgentStatus(error) => self.agent_error = error,
+            Message::AgentStatus(error) => {
+                self.agent_checked = true;
+                self.agent_error = error;
+            }
             Message::Open(id) => {
                 let Some(conversation) = self.sidebar.conversation(&id) else {
                     return Task::none();
@@ -225,6 +364,7 @@ impl App {
                     messages: Vec::new(),
                     activity: Vec::new(),
                     error: None,
+                    markdown: Vec::new(),
                 });
                 // With the panel shown, the conversation's terminal is shown too, not focused
                 // (the click that opened it was on the sidebar).
@@ -244,6 +384,7 @@ impl App {
                         Ok(mut messages) => {
                             messages.sort_by_key(|message| message.sequence);
                             chat.messages = messages;
+                            chat.parse_markdown();
                         }
                         Err(error) => chat.error = Some(error),
                     }
@@ -286,6 +427,9 @@ impl App {
                                     && message.status == MessageStatus::Streaming
                             }) {
                                 reply.content.push_str(&text);
+                                if chat.pending() >= REPARSE_BYTES {
+                                    chat.parse_last();
+                                }
                             }
                         }
                         event => chat.activity.extend(activity_line(&event)),
@@ -377,6 +521,22 @@ impl App {
                 }
                 for session in self.terminals.values_mut() {
                     session.set_focused(false);
+                }
+            }
+            Message::ToggleSidebar => self.sidebar_expanded = !self.sidebar_expanded,
+            Message::Link(_) | Message::GlassInstalled(Ok(())) => {}
+            Message::GlassInstalled(Err(reason)) => {
+                eprintln!("{}", glass::failure(&reason));
+                self.backdrop = glass::Backdrop::Solid;
+            }
+            Message::WindowOpened(id) => {
+                if self.backdrop == glass::Backdrop::Glass {
+                    return iced::window::run(id, glass::install).map(Message::GlassInstalled);
+                }
+            }
+            Message::FlushMarkdown => {
+                if let Some(chat) = self.chat.as_mut().filter(|chat| chat.pending() > 0) {
+                    chat.parse_last();
                 }
             }
             Message::Terminal(event) => {
@@ -504,6 +664,7 @@ impl App {
                 updated_at: String::new(),
             });
         }
+        chat.parse_markdown();
         chat.activity.clear();
         chat.error = None;
         self.composer = text_editor::Content::new();
@@ -512,126 +673,433 @@ impl App {
     }
 
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
+    /// While a streaming reply has an unparsed tail, a [`MARKDOWN_FLUSH`] tick parses it; with
+    /// glass, the window's opening puts the effect view in.
     pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().filter_map(shortcut)
+        let mut subscriptions = vec![keyboard::listen().filter_map(shortcut)];
+        if self.markdown_pending() {
+            subscriptions.push(iced::time::every(MARKDOWN_FLUSH).map(|_| Message::FlushMarkdown));
+        }
+        if self.backdrop == glass::Backdrop::Glass {
+            subscriptions.push(iced::window::open_events().map(Message::WindowOpened));
+        }
+        Subscription::batch(subscriptions)
+    }
+
+    /// The open conversation's streaming reply has text not parsed as markdown yet.
+    pub fn markdown_pending(&self) -> bool {
+        self.chat.as_ref().is_some_and(|chat| chat.pending() > 0)
+    }
+
+    /// The app with the `mode` palette instead of the default (dark).
+    pub fn with_theme(mut self, mode: theme::Mode) -> Self {
+        self.theme = mode.theme();
+        self.palette = mode.palette();
+        self
+    }
+
+    /// The app over `backdrop` (default: [`glass::Backdrop::Solid`]). With glass, the window must
+    /// be transparent; the effect view is put in when the window opens ([`Message::WindowOpened`]).
+    pub fn with_backdrop(mut self, backdrop: glass::Backdrop) -> Self {
+        self.backdrop = backdrop;
+        self
+    }
+
+    /// The window's clear color and default text: transparent over the glass, else `background`.
+    pub fn window_style(&self) -> iced::theme::Style {
+        iced::theme::Style {
+            background_color: match self.backdrop {
+                glass::Backdrop::Glass => iced::Color::TRANSPARENT,
+                glass::Backdrop::Solid => self.palette.background,
+            },
+            text_color: self.palette.foreground,
+        }
+    }
+
+    /// What the sidebar and the card's margins sit on: Talo's glass tint, or the solid `sidebar`.
+    fn sidebar_surface(&self) -> styles::Surface {
+        match self.backdrop {
+            glass::Backdrop::Glass => styles::Surface {
+                color: iced::Color {
+                    a: 1.0,
+                    ..glass::TINT
+                },
+                alpha: glass::TINT.a,
+            },
+            glass::Backdrop::Solid => styles::Surface {
+                color: self.palette.sidebar,
+                alpha: 1.0,
+            },
+        }
+    }
+
+    /// The fill of the window under the sidebar and around the central card.
+    pub fn shell_fill(&self) -> iced::Color {
+        self.sidebar_surface().fill()
+    }
+
+    /// Talo's theme ([`theme::Mode::theme`]): the window background and text colors.
+    pub fn theme(&self) -> iced::Theme {
+        self.theme.clone()
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let selected = self.selected();
-        let selected_project = self.selected_project.as_deref();
-        let mut list = column![].spacing(4);
-        for entry in &self.sidebar.projects {
-            list = list.push(project_header(
-                &entry.project.name,
-                Some(entry.project.id.as_str()),
-                selected_project,
+        let p = self.palette;
+        let card = container(self.panel_view())
+            .style(styles::card(p))
+            .width(Fill)
+            .height(Fill);
+        container(row![
+            self.sidebar_view(),
+            container(card).padding(Padding {
+                top: 8.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 0.0,
+            })
+        ])
+        .style(styles::shell(p, self.sidebar_surface()))
+        .width(Fill)
+        .height(Fill)
+        .into()
+    }
+
+    /// Talo's `talo-sidebar`, on the window background: the fold button, the sections, then
+    /// (unfolded) `Projects` and `Recent chats`, and at the bottom the OpenCode status line and
+    /// `Settings`. Folded, it is the column of icons.
+    fn sidebar_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let surface = self.sidebar_surface();
+        let expanded = self.sidebar_expanded;
+        let label = |name| expanded.then_some(name);
+        let fold = if expanded {
+            Icon::PanelClose
+        } else {
+            Icon::PanelOpen
+        };
+        let mut sidebar = column![
+            container(nav_button(
+                p,
+                surface,
+                fold,
+                None,
+                false,
+                Some(Message::ToggleSidebar)
+            ))
+            .height(40)
+            .padding([0, 8])
+            .align_y(Center),
+            column![
+                // Only `Chat` exists in this app: it is the active section.
+                nav_button(p, surface, Icon::Chat, label("Chat"), true, None),
+                nav_button(
+                    p,
+                    surface,
+                    Icon::Repository,
+                    label("Repository"),
+                    false,
+                    None
+                ),
+                nav_button(p, surface, Icon::Agents, label("Agents"), false, None),
+                nav_button(p, surface, Icon::Projects, label("Projects"), false, None),
+            ]
+            .spacing(4)
+            .padding([0, 8]),
+        ];
+        sidebar = if expanded {
+            sidebar.push(
+                scrollable(self.sidebar_details())
+                    .style(styles::scrollbar(p))
+                    .height(Fill),
+            )
+        } else {
+            sidebar.push(space::vertical())
+        };
+
+        let dot = if self.opencode_state() == "ready" {
+            styles::EMERALD_400
+        } else {
+            p.muted_foreground
+        };
+        let mut status = row![
+            container(space())
+                .width(6)
+                .height(6)
+                .style(styles::dot(dot))
+        ]
+        .spacing(21)
+        .align_y(Center);
+        if expanded {
+            status = status.push(text(self.opencode_label()).size(12));
+        }
+        let mut bottom = column![];
+        if expanded {
+            bottom = bottom
+                .push(rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))));
+        }
+        bottom = bottom
+            .push(
+                container(status)
+                    .height(32)
+                    .padding([0, 13])
+                    .align_y(Center)
+                    .style(styles::tinted(p.muted_foreground)),
+            )
+            .push(nav_button(
+                p,
+                surface,
+                Icon::Settings,
+                label("Settings"),
+                false,
+                None,
             ));
-            list = list.extend(
-                entry
-                    .conversations
-                    .iter()
-                    .map(|conversation| conversation_item(conversation, selected)),
+        sidebar = sidebar.push(container(bottom).padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        }));
+        container(sidebar)
+            .width(if expanded {
+                SIDEBAR_EXPANDED
+            } else {
+                SIDEBAR_FOLDED
+            })
+            .height(Fill)
+            .into()
+    }
+
+    /// The unfolded sidebar's `Projects` and `Recent chats`.
+    fn sidebar_details(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let surface = self.sidebar_surface();
+        let heading = |label| {
+            text(label)
+                .size(12)
+                .font(medium())
+                .color(p.sidebar_foreground)
+        };
+        let selected_project = self.selected_project.as_deref();
+        let mut projects = column![heading("Projects"), space().height(12)].spacing(2);
+        if self.sidebar.projects.is_empty() {
+            projects = projects.push(
+                container(
+                    row![
+                        icon(Icon::Folder, 14.0, p.muted_foreground),
+                        text("No projects yet").size(12)
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .padding([0, 2])
+                .style(styles::tinted(p.muted_foreground)),
             );
         }
-        list = list.push(project_header(UNASSIGNED, None, selected_project));
-        list = list.extend(
+        for entry in &self.sidebar.projects {
+            let id = entry.project.id.as_str();
+            let selected = selected_project == Some(id);
+            let color = if selected {
+                p.sidebar_foreground
+            } else {
+                p.muted_foreground
+            };
+            projects = projects.push(
+                button(
+                    row![
+                        icon(Icon::Folder, 14.0, color),
+                        text(truncate(&entry.project.name, SIDEBAR_TITLE_CHARS)).size(12)
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .width(Fill)
+                .padding([6, 8])
+                .style(styles::list_item(p, surface, selected))
+                .on_press(project_click(id, selected_project)),
+            );
+        }
+        let mut recent = column![heading("Recent chats"), space().height(8)].spacing(2);
+        recent = recent.extend(
             self.sidebar
-                .unassigned
-                .iter()
-                .map(|conversation| conversation_item(conversation, selected)),
+                .recent_chats()
+                .into_iter()
+                .map(|conversation| chat_row(p, surface, conversation, self.selected())),
         );
-        let sidebar = container(scrollable(list.padding(12)))
-            .width(260)
-            .height(Fill);
+        column![projects, space().height(32), recent]
+            .padding(Padding {
+                top: 36.0,
+                right: 20.0,
+                bottom: 4.0,
+                left: 20.0,
+            })
+            .into()
+    }
 
-        let mut center = column![].spacing(12);
-        for banner in [&self.agent_error, &self.sidebar_error, &self.notice]
+    /// Inside the central card: the chat (or the banners), then the terminal panel (Cmd+J).
+    fn panel_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let banners: Vec<&str> = [&self.agent_error, &self.sidebar_error, &self.notice]
             .into_iter()
             .flatten()
-        {
-            center = center.push(text(banner));
-        }
-        let mut center = center.push(match (&self.error, &self.chat) {
-            (Some(error), _) => text(error).into(),
-            (None, Some(chat)) => self.chat_view(chat),
-            (None, None) => Element::from(text("")),
-        });
+            .map(String::as_str)
+            .collect();
+        let center: Element<'_, Message> = match (&self.error, &self.chat) {
+            (Some(error), _) => centered(banner_view(p, error)).into(),
+            (None, Some(chat)) => self.chat_view(chat, banners),
+            (None, None) => centered(
+                column(banners.into_iter().map(|banner| banner_view(p, banner))).spacing(12),
+            )
+            .into(),
+        };
+        let mut panel = column![container(center).padding([16, 24]).height(Fill)];
         if let Some(session) = self
             .selected()
             .filter(|_| self.terminal_visible && self.error.is_none())
             .and_then(|id| self.terminals.get(id))
         {
-            center = center.push(rule::horizontal(1));
+            let mut terminal = column![].spacing(6);
             if session.is_closed() {
-                center = center.push(text(TERMINAL_CLOSED).size(12));
+                terminal = terminal.push(text(TERMINAL_CLOSED).size(12).color(p.muted_foreground));
             }
-            center = center.push(
+            terminal = terminal.push(
                 container(terminal_view(session).map(Message::Terminal))
                     .height(280)
                     .width(Fill),
             );
+            panel = panel
+                .push(
+                    rule::horizontal(1)
+                        .style(styles::divider(styles::over(p.background, p.border))),
+                )
+                .push(container(terminal).padding([12, 18]));
         }
-        row![
-            sidebar,
-            rule::vertical(1),
-            container(center).padding(12).width(Fill)
-        ]
-        .into()
+        panel.into()
     }
 
-    fn chat_view<'a>(&'a self, chat: &'a Chat) -> Element<'a, Message> {
-        let bold = font::Font {
-            weight: font::Weight::Bold,
-            ..font::Font::DEFAULT
-        };
-        let mut header = column![text(&chat.conversation.title).size(20)].spacing(2);
+    /// Talo's chat page: the header, the messages in a centered column of [`CHAT_WIDTH`], and
+    /// below them the banners (`banners`, then the chat's own error) over the message field.
+    fn chat_view<'a>(&'a self, chat: &'a Chat, banners: Vec<&'a str>) -> Element<'a, Message> {
+        let p = self.palette;
+        let mut header = column![text(&chat.conversation.title).size(14).font(medium())].spacing(4);
         if let Some(location) = location(&chat.conversation) {
-            header = header.push(text(location).size(13));
+            header = header.push(
+                container(
+                    row![
+                        icon(Icon::Branch, 12.0, p.muted_foreground),
+                        text(location).size(12)
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                )
+                .style(styles::tinted(p.muted_foreground)),
+            );
         }
-        let mut messages = column![].spacing(12);
-        for message in &chat.messages {
-            let mut author = row![text(role_label(message.role)).font(bold)].spacing(8);
-            if let Some(label) = status_label(message.status) {
-                author = author.push(text(label).size(12));
-            }
-            let entry = column![author, text(&message.content)].spacing(2);
-            // Replies are indented so user and assistant read apart.
-            let indent = if matches!(message.role, MessageRole::User) {
-                0.0
-            } else {
-                24.0
-            };
-            messages = messages.push(container(entry).padding(iced::Padding::ZERO.left(indent)));
+        let mut messages = column![].spacing(24);
+        for (index, message) in chat.messages.iter().enumerate() {
+            messages = messages.push(self.message_view(chat, index, message));
         }
         messages = messages.extend(
             chat.activity
                 .iter()
-                .map(|line| Element::from(text(line).size(12))),
+                .map(|line| Element::from(text(line).size(12).color(p.muted_foreground))),
         );
-        if let Some(error) = &chat.error {
-            messages = messages.push(text(error));
-        }
 
-        let mut composer = iced::widget::text_editor(&self.composer)
-            .placeholder("Escribe un mensaje…")
-            .height(80)
-            .key_binding(composer_binding);
-        if self.composer_enabled() {
-            composer = composer.on_action(Message::Edit);
+        let mut bottom = column![].spacing(12);
+        for banner in banners.into_iter().chain(chat.error.as_deref()) {
+            bottom = bottom.push(banner_view(p, banner));
         }
-        let action = if self.is_running() {
-            button("Detener").on_press(Message::Stop)
-        } else {
-            button("Enviar").on_press_maybe(self.can_send().then_some(Message::Send))
-        };
+        bottom = bottom.push(self.composer_view());
         column![
-            header,
-            rule::horizontal(1),
-            scrollable(messages).height(Fill),
-            row![composer, action].spacing(8)
+            centered(header),
+            scrollable(centered(messages.padding(Padding {
+                top: 12.0,
+                right: 0.0,
+                bottom: 24.0,
+                left: 0.0,
+            })))
+            .style(styles::scrollbar(p))
+            .height(Fill),
+            centered(bottom),
         ]
         .spacing(12)
         .into()
+    }
+
+    /// One message: my bubble on the right, or a reply as markdown on the left, with
+    /// `Interrumpido` below it when it applies.
+    fn message_view<'a>(
+        &'a self,
+        chat: &'a Chat,
+        index: usize,
+        message: &'a ChatMessage,
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let body: Element<'a, Message> = match chat.body(index) {
+            Body::Bubble(content) => row![
+                space::horizontal(),
+                container(text(content).size(14).line_height(BODY_LINE_HEIGHT))
+                    .padding([8, 12])
+                    .max_width(CHAT_WIDTH * 0.8)
+                    .style(styles::bubble(p)),
+            ]
+            .into(),
+            Body::Markdown(items) => {
+                markdown::view_with(items, markdown_settings(p), &Prose { palette: p })
+            }
+            Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
+        };
+        match status_label(message.status) {
+            Some(label) => column![body, text(label).size(12).color(p.muted_foreground)]
+                .spacing(8)
+                .into(),
+            None => body,
+        }
+    }
+
+    /// Talo's composer: a card with the field on top and, below on the right, the round send
+    /// button, which is a stop button while the reply runs.
+    fn composer_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let mut field = iced::widget::text_editor(&self.composer)
+            .placeholder("Escribe un mensaje…")
+            .size(14)
+            .line_height(BODY_LINE_HEIGHT)
+            .padding(0)
+            .min_height(32)
+            .max_height(200)
+            .style(styles::composer(p))
+            .key_binding(composer_binding);
+        if self.composer_enabled() {
+            field = field.on_action(Message::Edit);
+        }
+        // Talo's send button: `ArrowUp` size-4, or a filled `Square` size-3 while running.
+        let (glyph, size, on_press) = match self.composer_action() {
+            ComposerAction::Stop => (Icon::Stop, 12.0, Some(Message::Stop)),
+            ComposerAction::Send { enabled } => {
+                (Icon::ArrowUp, 16.0, enabled.then_some(Message::Send))
+            }
+        };
+        let action = button(container(icon(glyph, size, p.background)).center(30))
+            .padding(0)
+            .style(styles::send(p))
+            .on_press_maybe(on_press);
+        container(column![field, row![space::horizontal(), action].align_y(Center)].spacing(8))
+            .padding(12)
+            .width(Fill)
+            .style(styles::composer_card(p))
+            .into()
+    }
+
+    /// What the round button of the message field does now: stop the running reply, or send
+    /// (enabled when [`can_send`](Self::can_send)).
+    pub fn composer_action(&self) -> ComposerAction {
+        if self.is_running() {
+            ComposerAction::Stop
+        } else {
+            ComposerAction::Send {
+                enabled: self.can_send(),
+            }
+        }
     }
 
     /// Project that receives a conversation created with Cmd+N (`None`: no project).
@@ -704,6 +1172,25 @@ impl App {
     /// The `OpenCode no está disponible: <error>` banner, if shown.
     pub fn agent_error(&self) -> Option<&str> {
         self.agent_error.as_deref()
+    }
+
+    /// Whether the sidebar is unfolded (the default) or folded to its icon column.
+    pub fn sidebar_expanded(&self) -> bool {
+        self.sidebar_expanded
+    }
+
+    /// The sidebar's status line, `OpenCode · <estado>`: `checking` until the startup check
+    /// answers, then `ready`, or `error` when the `OpenCode no está disponible` banner shows.
+    pub fn opencode_label(&self) -> String {
+        format!("OpenCode · {}", self.opencode_state())
+    }
+
+    fn opencode_state(&self) -> &'static str {
+        match (self.agent_checked, &self.agent_error) {
+            (false, _) => "checking",
+            (true, None) => "ready",
+            (true, Some(_)) => "error",
+        }
     }
 
     /// The error shown in the window, if any.
@@ -873,7 +1360,8 @@ pub fn location(conversation: &Conversation) -> Option<String> {
     })
 }
 
-/// Who wrote a message, as shown above it.
+/// Who wrote a message, by name. Since HU #15 it is not drawn: my messages are bubbles and the
+/// replies are prose ([`message_layout`]).
 pub fn role_label(role: MessageRole) -> &'static str {
     match role {
         MessageRole::User => "Tú",
@@ -883,7 +1371,7 @@ pub fn role_label(role: MessageRole) -> &'static str {
     }
 }
 
-/// Label shown next to a message's role: `Interrumpido` for an interrupted message.
+/// Label shown below a message: `Interrumpido` for an interrupted message.
 pub fn status_label(status: MessageStatus) -> Option<&'static str> {
     match status {
         MessageStatus::Interrupted => Some("Interrumpido"),
@@ -891,39 +1379,241 @@ pub fn status_label(status: MessageStatus) -> Option<&'static str> {
     }
 }
 
-/// A project header; a click selects it as the project of new conversations.
-fn project_header<'a>(
-    name: &'a str,
-    project_id: Option<&str>,
-    selected_project: Option<&str>,
+/// Width of the unfolded sidebar (Talo's `.talo-sidebar-slot[data-expanded]`: 14rem) and of the
+/// folded icon column (48 px).
+const SIDEBAR_EXPANDED: f32 = 224.0;
+const SIDEBAR_FOLDED: f32 = 48.0;
+
+/// Characters of a sidebar title (project, conversation, branch) before it is cut with `…`.
+pub const SIDEBAR_TITLE_CHARS: usize = 20;
+
+/// `text` cut to `max_chars` characters (not bytes), the last one `…`; unchanged if it fits.
+/// iced 0.14 text has no ellipsis, so the sidebar cuts by characters.
+pub fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// The message of a click on a project row: it selects that project for Cmd+N, or no project
+/// when it was already selected (#13's `Sin proyecto` header is gone).
+pub fn project_click(project_id: &str, selected_project: Option<&str>) -> Message {
+    Message::SelectProject((selected_project != Some(project_id)).then(|| project_id.to_owned()))
+}
+
+fn medium() -> font::Font {
+    font::Font {
+        weight: font::Weight::Medium,
+        ..font::Font::DEFAULT
+    }
+}
+
+/// A sidebar section, the fold button or `Settings`: 32 pt high, icon then label; without a
+/// label (folded sidebar, fold button) a 32 pt square.
+fn nav_button<'a>(
+    p: &'static theme::Palette,
+    surface: styles::Surface,
+    kind: Icon,
+    label: Option<&'a str>,
+    active: bool,
+    on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    let style = if project_id == selected_project {
-        button::secondary
+    let color = if active {
+        p.sidebar_foreground
     } else {
-        button::text
+        p.muted_foreground
     };
-    button(text(name).size(15))
-        .width(Fill)
-        .padding([2, 4])
-        .style(style)
-        .on_press(Message::SelectProject(project_id.map(str::to_owned)))
+    let mut content = row![icon(kind, 14.0, color)]
+        .spacing(18)
+        .height(Fill)
+        .align_y(Center);
+    if let Some(label) = label {
+        content = content.push(text(label).size(13).font(medium()));
+    }
+    button(content)
+        .height(32)
+        .width(if label.is_some() {
+            Length::Fill
+        } else {
+            Length::Fixed(32.0)
+        })
+        .padding([0, 9])
+        .style(styles::nav_item(p, surface, active))
+        .on_press_maybe(on_press)
         .into()
 }
 
-fn conversation_item<'a>(
+/// A `Recent chats` row: icon and title, and the branch below when it has one; a click opens it.
+fn chat_row<'a>(
+    p: &'static theme::Palette,
+    surface: styles::Surface,
     conversation: &'a Conversation,
     selected: Option<&str>,
 ) -> Element<'a, Message> {
-    let style = if selected == Some(conversation.id.as_str()) {
-        button::primary
+    let active = selected == Some(conversation.id.as_str());
+    let title = text(truncate(&conversation.title, SIDEBAR_TITLE_CHARS)).size(12);
+    let title = if active { title.font(medium()) } else { title };
+    // Talo's `ChatAgentMark`: OpenCode's mark once the chat has an OpenCode session, 12 pt in a
+    // 14 pt box, `muted-foreground` at 65 %.
+    let mark = if conversation.agent_id.as_deref() == Some("opencode") {
+        Icon::OpenCode
     } else {
-        button::text
+        Icon::Chat
     };
-    button(text(&conversation.title).size(13))
+    let mark = container(icon(mark, 12.0, surface.text(p.muted_foreground, 0.65))).center(14);
+    let branch_color = surface.text(p.muted_foreground, 0.75);
+    let mut content = column![row![mark, title].spacing(8).align_y(Center)].spacing(2);
+    if let Some(branch) = &conversation.branch {
+        content = content.push(
+            container(
+                row![
+                    icon(Icon::Branch, 14.0, branch_color),
+                    text(truncate(branch, SIDEBAR_TITLE_CHARS)).size(11)
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .style(styles::tinted(branch_color)),
+        );
+    }
+    button(content)
         .width(Fill)
-        .padding([2, 12])
-        .style(style)
+        .padding(8)
+        .style(styles::list_item(p, surface, active))
         .on_press(Message::Open(conversation.id.clone()))
+        .into()
+}
+
+/// Max width of the message column and the message field: Talo's chat transcript and composer
+/// area, `max-width: 42rem` (CA4: "unos 620 pt"; 672 pt measured in the reference capture).
+pub const CHAT_WIDTH: f32 = 672.0;
+
+/// Body text of messages and of the message field: 14 px on 24 px lines (`text-sm leading-6`).
+const BODY_LINE_HEIGHT: LineHeight = LineHeight::Absolute(Pixels(24.0));
+
+/// How a message is drawn: my messages as a bubble on the right; the rest as prose (markdown)
+/// on the left, without a bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageLayout {
+    Bubble,
+    Prose,
+}
+
+pub fn message_layout(role: MessageRole) -> MessageLayout {
+    match role {
+        MessageRole::User => MessageLayout::Bubble,
+        MessageRole::Assistant | MessageRole::System | MessageRole::Tool => MessageLayout::Prose,
+    }
+}
+
+/// The round button of the message field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerAction {
+    /// The up arrow: sends (Enter), when `enabled`.
+    Send { enabled: bool },
+    /// The square, while the reply runs: stops it (`Detener`, Esc).
+    Stop,
+}
+
+/// `content` centered in the panel, at most [`CHAT_WIDTH`] wide.
+fn centered<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(container(content).width(Fill).max_width(CHAT_WIDTH)).center_x(Fill)
+}
+
+/// Markdown of the replies, after Talo's `.chat-prose`: 14 px text, 12 px between blocks, inline
+/// code in monospace on `muted`, code blocks in 13 px monospace.
+fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
+    let mut settings = markdown::Settings::with_text_size(
+        14,
+        markdown::Style {
+            font: font::Font::DEFAULT,
+            inline_code_highlight: markdown::Highlight {
+                background: p.muted.into(),
+                border: border::rounded(4),
+            },
+            inline_code_padding: Padding {
+                top: 1.0,
+                right: 4.0,
+                bottom: 1.0,
+                left: 4.0,
+            },
+            inline_code_color: p.foreground,
+            inline_code_font: font::Font::MONOSPACE,
+            code_block_font: font::Font::MONOSPACE,
+            link_color: p.foreground,
+        },
+    );
+    settings.code_size = Pixels(13.0);
+    settings.spacing = Pixels(12.0);
+    settings
+}
+
+/// Draws a reply's markdown with Talo's paragraphs (24 px lines) and code blocks (a card with
+/// the language on top, `Code` without one).
+struct Prose {
+    palette: &'static theme::Palette,
+}
+
+impl<'a> markdown::Viewer<'a, Message> for Prose {
+    fn on_link_click(url: markdown::Uri) -> Message {
+        Message::Link(url)
+    }
+
+    fn paragraph(
+        &self,
+        settings: markdown::Settings,
+        text: &markdown::Text,
+    ) -> Element<'a, Message> {
+        rich_text(text.spans(settings.style))
+            .size(settings.text_size)
+            .line_height(BODY_LINE_HEIGHT)
+            .on_link_click(Self::on_link_click)
+            .into()
+    }
+
+    fn code_block(
+        &self,
+        settings: markdown::Settings,
+        language: Option<&'a str>,
+        _code: &'a str,
+        lines: &'a [markdown::Text],
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let code = column(lines.iter().map(|line| {
+            rich_text(line.spans(settings.style))
+                .font(settings.style.code_block_font)
+                .size(settings.code_size)
+                .line_height(LineHeight::Relative(1.6))
+                .into()
+        }));
+        container(column![
+            container(
+                text(language.unwrap_or("Code"))
+                    .size(11)
+                    .color(p.muted_foreground)
+            )
+            .padding([6, 12]),
+            container(code).padding(Padding {
+                top: 4.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            }),
+        ])
+        .width(Fill)
+        .style(styles::code_block(p))
+        .into()
+    }
+}
+
+/// An error or notice: Talo's translucent `destructive` card.
+fn banner_view<'a>(p: &'static theme::Palette, message: &'a str) -> Element<'a, Message> {
+    container(text(message).size(14))
+        .padding([8, 12])
+        .width(Fill)
+        .style(styles::banner(p))
         .into()
 }
 
