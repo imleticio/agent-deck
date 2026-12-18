@@ -6,6 +6,7 @@
 //! several can live in one window. The app owns the sessions and routes
 //! each [`Event`] back with [`TerminalSession::update`].
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -35,6 +36,9 @@ pub struct SessionOptions {
     pub shell: String,
     /// Its arguments: `-l` by default, a login shell like macOS terminals.
     pub args: Vec<String>,
+    /// The shell's working directory; `None` is `$HOME`. A leading `~` is
+    /// `$HOME`.
+    pub cwd: Option<PathBuf>,
     /// The grid until the widget reports its size.
     pub cols: u16,
     pub rows: u16,
@@ -48,6 +52,7 @@ impl Default for SessionOptions {
         SessionOptions {
             shell: user_shell(),
             args: vec!["-l".to_string()],
+            cwd: None,
             cols: 80,
             rows: 24,
             config: Config::default(),
@@ -107,7 +112,8 @@ impl TerminalSession {
         let queue = output.clone();
         let args: Vec<&str> = options.args.iter().map(String::as_str).collect();
         let (cols, rows) = (options.cols, options.rows);
-        let mut session = Session::start_with_config(&options.shell, &args, cols, rows, config, move |event| {
+        let cwd = options.cwd.as_deref();
+        let mut session = Session::start_in(&options.shell, &args, cwd, cols, rows, config, move |event| {
             if queue.push(event) {
                 let _ = tx.unbounded_send(());
             }

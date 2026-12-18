@@ -108,12 +108,26 @@ pub fn user_shell() -> String {
 }
 
 impl Pty {
-    /// Spawns `program args…` in a new PTY of `cols`×`rows` and starts the
-    /// reader thread, which calls `on_event` for every chunk of output and
-    /// once with [`PtyEvent::Closed`] at the end.
+    /// Spawns `program args…` in a new PTY of `cols`×`rows`, in `$HOME`,
+    /// and starts the reader thread, which calls `on_event` for every chunk
+    /// of output and once with [`PtyEvent::Closed`] at the end.
     pub fn spawn(
         program: &str,
         args: &[&str],
+        cols: u16,
+        rows: u16,
+        on_event: impl FnMut(PtyEvent) + Send + 'static,
+    ) -> Result<Pty, ShellError> {
+        Pty::spawn_in(program, args, None, cols, rows, on_event)
+    }
+
+    /// [`Pty::spawn`] in the directory `cwd` (`None`: `$HOME`). The caller
+    /// checks that `cwd` is a directory: portable-pty silently falls back
+    /// to `$HOME` otherwise.
+    pub fn spawn_in(
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
         cols: u16,
         rows: u16,
         mut on_event: impl FnMut(PtyEvent) + Send + 'static,
@@ -141,6 +155,9 @@ impl Pty {
 
         let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
+        if let Some(cwd) = cwd {
+            cmd.cwd(cwd);
+        }
         // xterm-ghostty is not in this machine's terminfo database
         // (`infocmp xterm-ghostty` fails outside Ghostty.app), so advertise
         // xterm-256color: its key caps (kcuu1=\EOA with smkx…) match what

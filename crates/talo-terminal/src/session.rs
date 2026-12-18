@@ -1,6 +1,8 @@
 //! A shell session: the PTY, the emulator and the grid, without any GUI.
 //! The app drives it from the UI thread; tests drive it headless.
 
+use std::path::{Path, PathBuf};
+
 use crate::config::Config;
 use crate::keys;
 use crate::pty::{Pty, PtyEvent};
@@ -40,6 +42,22 @@ impl Session {
         config: &Config,
         on_event: impl FnMut(PtyEvent) + Send + 'static,
     ) -> Session {
+        Session::start_in(program, args, None, cols, rows, config, on_event)
+    }
+
+    /// [`Session::start_with_config`] in the directory `cwd`; `None` is
+    /// `$HOME`, and a leading `~` is `$HOME`. If `cwd` is not a directory
+    /// the shell does not start and `El directorio no existe: <cwd>` (the
+    /// path as given) is written to the screen instead.
+    pub fn start_in(
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
+        cols: u16,
+        rows: u16,
+        config: &Config,
+        on_event: impl FnMut(PtyEvent) + Send + 'static,
+    ) -> Session {
         let term = Term::with_config(cols, rows, config).expect("libghostty-vt terminal");
         let mut session = Session {
             term,
@@ -47,11 +65,18 @@ impl Session {
             pty: None,
             key_event: ghostty_vt::key::Event::new().expect("libghostty-vt key event"),
         };
-        match Pty::spawn(program, args, cols, rows, on_event) {
-            Ok(pty) => session.pty = Some(pty),
-            Err(err) => {
-                session.term.feed(err.to_string().as_bytes());
+        let dir = cwd.map(expand_home);
+        match (cwd, &dir) {
+            (Some(given), Some(dir)) if !dir.is_dir() => {
+                let message = format!("El directorio no existe: {}", given.display());
+                session.term.feed(message.as_bytes());
             }
+            _ => match Pty::spawn_in(program, args, dir.as_deref(), cols, rows, on_event) {
+                Ok(pty) => session.pty = Some(pty),
+                Err(err) => {
+                    session.term.feed(err.to_string().as_bytes());
+                }
+            },
         }
         session.sync();
         session
@@ -122,5 +147,15 @@ impl Session {
     fn sync(&mut self) {
         // The render state only fails on allocation failure.
         let _ = self.term.sync(&mut self.grid);
+    }
+}
+
+/// `~` and `~/…` with `$HOME` in place of the `~`; any other path as is
+/// (`~user` is not expanded, nor is `~` when `$HOME` is unset).
+fn expand_home(path: &Path) -> PathBuf {
+    let home = std::env::var_os("HOME");
+    match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => path.to_path_buf(),
     }
 }
