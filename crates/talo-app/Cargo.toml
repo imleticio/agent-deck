@@ -19,7 +19,8 @@ talo-terminal = { path = "../talo-terminal" }
 # Same features as talo-terminal plus "tokio": talo-core's futures call
 # tokio::task::spawn_blocking, so iced's executor must be a tokio runtime
 # ("tokio" takes precedence over talo-terminal's "thread-pool").
-iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio"] }
+# "markdown" + "highlighter": assistant replies as markdown with highlighted code blocks (HU #15).
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio", "markdown", "highlighter"] }
 # Native folder picker for Cmd+N (async, in a Task).
 rfd = "0.18.0"
 

@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
 use iced::keyboard::{self, key};
+use iced::widget::text::LineHeight;
 use iced::widget::text_editor::{self, Binding, KeyPress};
-use iced::widget::{button, column, container, row, rule, scrollable, space, text};
-use iced::{Center, Element, Fill, Length, Padding, Subscription, Task, font};
+use iced::widget::{
+    button, column, container, markdown, rich_text, row, rule, scrollable, space, text,
+};
+use iced::{Center, Element, Fill, Length, Padding, Pixels, Subscription, Task, border, font};
 use talo_core::Core;
 use talo_core::agents::AgentEvent;
 use talo_core::models::{
@@ -84,6 +87,35 @@ pub struct Chat {
     pub activity: Vec<String>,
     /// Why the messages could not be loaded or sent.
     pub error: Option<String>,
+    /// The parsed markdown of each message (by index; empty for bubbles), see [`Chat::markdown`].
+    markdown: Vec<Vec<markdown::Item>>,
+}
+
+impl Chat {
+    /// The markdown items of message `index`, as drawn: a reply (and any [`MessageLayout::Prose`]
+    /// message) is parsed; my messages are bubbles of plain text, so they have none.
+    pub fn markdown(&self, index: usize) -> &[markdown::Item] {
+        self.markdown.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    fn parse_markdown(&mut self) {
+        self.markdown = self.messages.iter().map(parse_markdown).collect();
+    }
+
+    /// A streaming reply grows at the end: only the last message is parsed again (the whole
+    /// text, on every delta: linear in the reply's length, fine for chat replies).
+    fn parse_last(&mut self) {
+        if let (Some(message), Some(items)) = (self.messages.last(), self.markdown.last_mut()) {
+            *items = parse_markdown(message);
+        }
+    }
+}
+
+fn parse_markdown(message: &ChatMessage) -> Vec<markdown::Item> {
+    match message_layout(message.role) {
+        MessageLayout::Bubble => Vec::new(),
+        MessageLayout::Prose => markdown::parse(&message.content).collect(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +164,8 @@ pub enum Message {
     Terminal(talo_terminal::Event),
     /// The sidebar's top button: fold it to its icon column or unfold it.
     ToggleSidebar,
+    /// A click on a link in a reply. Links are not opened yet: it does nothing.
+    Link(markdown::Uri),
 }
 
 /// Title of a conversation created with Cmd+N.
@@ -258,6 +292,7 @@ impl App {
                     messages: Vec::new(),
                     activity: Vec::new(),
                     error: None,
+                    markdown: Vec::new(),
                 });
                 // With the panel shown, the conversation's terminal is shown too, not focused
                 // (the click that opened it was on the sidebar).
@@ -277,6 +312,7 @@ impl App {
                         Ok(mut messages) => {
                             messages.sort_by_key(|message| message.sequence);
                             chat.messages = messages;
+                            chat.parse_markdown();
                         }
                         Err(error) => chat.error = Some(error),
                     }
@@ -319,6 +355,7 @@ impl App {
                                     && message.status == MessageStatus::Streaming
                             }) {
                                 reply.content.push_str(&text);
+                                chat.parse_last();
                             }
                         }
                         event => chat.activity.extend(activity_line(&event)),
@@ -413,6 +450,7 @@ impl App {
                 }
             }
             Message::ToggleSidebar => self.sidebar_expanded = !self.sidebar_expanded,
+            Message::Link(_) => {}
             Message::Terminal(event) => {
                 if let Some(session) = self
                     .terminals
@@ -538,6 +576,7 @@ impl App {
                 updated_at: String::new(),
             });
         }
+        chat.parse_markdown();
         chat.activity.clear();
         chat.error = None;
         self.composer = text_editor::Content::new();
@@ -644,7 +683,10 @@ impl App {
         }
         let mut bottom = column![];
         if expanded {
-            bottom = bottom.push(rule::horizontal(1).style(styles::divider(p.sidebar_border)));
+            bottom = bottom.push(
+                rule::horizontal(1)
+                    .style(styles::divider(styles::over(p.sidebar, p.sidebar_border))),
+            );
         }
         bottom = bottom
             .push(
@@ -733,22 +775,23 @@ impl App {
             .into()
     }
 
-    /// Inside the central card: the banners and the chat, then the terminal panel (Cmd+J).
+    /// Inside the central card: the chat (or the banners), then the terminal panel (Cmd+J).
     fn panel_view(&self) -> Element<'_, Message> {
         let p = self.palette;
-        let mut center = column![].spacing(12);
-        for banner in [&self.agent_error, &self.sidebar_error, &self.notice]
+        let banners: Vec<&str> = [&self.agent_error, &self.sidebar_error, &self.notice]
             .into_iter()
             .flatten()
-        {
-            center = center.push(banner_view(p, banner));
-        }
-        center = center.push(match (&self.error, &self.chat) {
-            (Some(error), _) => banner_view(p, error),
-            (None, Some(chat)) => self.chat_view(chat),
-            (None, None) => space().into(),
-        });
-        let mut panel = column![container(center).padding(24).height(Fill)];
+            .map(String::as_str)
+            .collect();
+        let center: Element<'_, Message> = match (&self.error, &self.chat) {
+            (Some(error), _) => centered(banner_view(p, error)).into(),
+            (None, Some(chat)) => self.chat_view(chat, banners),
+            (None, None) => centered(
+                column(banners.into_iter().map(|banner| banner_view(p, banner))).spacing(12),
+            )
+            .into(),
+        };
+        let mut panel = column![container(center).padding([16, 24]).height(Fill)];
         if let Some(session) = self
             .selected()
             .filter(|_| self.terminal_visible && self.error.is_none())
@@ -764,72 +807,138 @@ impl App {
                     .width(Fill),
             );
             panel = panel
-                .push(rule::horizontal(1).style(styles::divider(p.border)))
+                .push(
+                    rule::horizontal(1)
+                        .style(styles::divider(styles::over(p.background, p.border))),
+                )
                 .push(container(terminal).padding([12, 18]));
         }
         panel.into()
     }
 
-    fn chat_view<'a>(&'a self, chat: &'a Chat) -> Element<'a, Message> {
+    /// Talo's chat page: the header, the messages in a centered column of [`CHAT_WIDTH`], and
+    /// below them the banners (`banners`, then the chat's own error) over the message field.
+    fn chat_view<'a>(&'a self, chat: &'a Chat, banners: Vec<&'a str>) -> Element<'a, Message> {
         let p = self.palette;
-        let bold = font::Font {
-            weight: font::Weight::Bold,
-            ..font::Font::DEFAULT
-        };
-        let mut header = column![text(&chat.conversation.title).size(20)].spacing(2);
+        let mut header = column![text(&chat.conversation.title).size(14).font(medium())].spacing(4);
         if let Some(location) = location(&chat.conversation) {
-            header = header.push(text(location).size(13).color(p.muted_foreground));
+            header = header.push(
+                container(
+                    row![icon(Icon::Branch, 12.0), text(location).size(12)]
+                        .spacing(6)
+                        .align_y(Center),
+                )
+                .style(styles::tinted(p.muted_foreground)),
+            );
         }
-        let mut messages = column![].spacing(12);
-        for message in &chat.messages {
-            let mut author = row![text(role_label(message.role)).font(bold)].spacing(8);
-            if let Some(label) = status_label(message.status) {
-                author = author.push(text(label).size(12).color(p.muted_foreground));
-            }
-            let entry = column![author, text(&message.content)].spacing(2);
-            // Replies are indented so user and assistant read apart.
-            let indent = if matches!(message.role, MessageRole::User) {
-                0.0
-            } else {
-                24.0
-            };
-            messages = messages.push(container(entry).padding(iced::Padding::ZERO.left(indent)));
+        let mut messages = column![].spacing(24);
+        for (index, message) in chat.messages.iter().enumerate() {
+            messages = messages.push(self.message_view(chat, index, message));
         }
         messages = messages.extend(
             chat.activity
                 .iter()
                 .map(|line| Element::from(text(line).size(12).color(p.muted_foreground))),
         );
-        if let Some(error) = &chat.error {
-            messages = messages.push(banner_view(p, error));
-        }
 
-        let mut composer = iced::widget::text_editor(&self.composer)
-            .placeholder("Escribe un mensaje…")
-            .height(80)
-            .padding(12)
-            .style(styles::composer(p))
-            .key_binding(composer_binding);
-        if self.composer_enabled() {
-            composer = composer.on_action(Message::Edit);
+        let mut bottom = column![].spacing(12);
+        for banner in banners.into_iter().chain(chat.error.as_deref()) {
+            bottom = bottom.push(banner_view(p, banner));
         }
-        let action = if self.is_running() {
-            button("Detener").on_press(Message::Stop)
-        } else {
-            button("Enviar").on_press_maybe(self.can_send().then_some(Message::Send))
-        };
+        bottom = bottom.push(self.composer_view());
         column![
-            header,
-            rule::horizontal(1).style(styles::divider(p.border)),
-            scrollable(messages)
-                .style(styles::scrollbar(p))
-                .height(Fill),
-            row![composer, action.padding([8, 14]).style(styles::primary(p))]
-                .spacing(8)
-                .align_y(Center)
+            centered(header),
+            scrollable(centered(messages.padding(Padding {
+                top: 12.0,
+                right: 0.0,
+                bottom: 24.0,
+                left: 0.0,
+            })))
+            .style(styles::scrollbar(p))
+            .height(Fill),
+            centered(bottom),
         ]
         .spacing(12)
         .into()
+    }
+
+    /// One message: my bubble on the right, or a reply as markdown on the left, with
+    /// `Interrumpido` below it when it applies.
+    fn message_view<'a>(
+        &'a self,
+        chat: &'a Chat,
+        index: usize,
+        message: &'a ChatMessage,
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let body: Element<'a, Message> = match message_layout(message.role) {
+            MessageLayout::Bubble => row![
+                space::horizontal(),
+                container(
+                    text(&message.content)
+                        .size(14)
+                        .line_height(BODY_LINE_HEIGHT)
+                )
+                .padding([8, 12])
+                .max_width(CHAT_WIDTH * 0.8)
+                .style(styles::bubble(p)),
+            ]
+            .into(),
+            MessageLayout::Prose => markdown::view_with(
+                chat.markdown(index),
+                markdown_settings(p),
+                &Prose { palette: p },
+            ),
+        };
+        match status_label(message.status) {
+            Some(label) => column![body, text(label).size(12).color(p.muted_foreground)]
+                .spacing(8)
+                .into(),
+            None => body,
+        }
+    }
+
+    /// Talo's composer: a card with the field on top and, below on the right, the round send
+    /// button, which is a stop button while the reply runs.
+    fn composer_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let mut field = iced::widget::text_editor(&self.composer)
+            .placeholder("Escribe un mensaje…")
+            .size(14)
+            .line_height(BODY_LINE_HEIGHT)
+            .padding(0)
+            .min_height(32)
+            .max_height(200)
+            .style(styles::composer(p))
+            .key_binding(composer_binding);
+        if self.composer_enabled() {
+            field = field.on_action(Message::Edit);
+        }
+        let (glyph, on_press) = match self.composer_action() {
+            ComposerAction::Stop => (Icon::Stop, Some(Message::Stop)),
+            ComposerAction::Send { enabled } => (Icon::ArrowUp, enabled.then_some(Message::Send)),
+        };
+        let action = button(container(icon(glyph, 14.0)).center(30))
+            .padding(0)
+            .style(styles::send(p))
+            .on_press_maybe(on_press);
+        container(column![field, row![space::horizontal(), action].align_y(Center)].spacing(8))
+            .padding(12)
+            .width(Fill)
+            .style(styles::composer_card(p))
+            .into()
+    }
+
+    /// What the round button of the message field does now: stop the running reply, or send
+    /// (enabled when [`can_send`](Self::can_send)).
+    pub fn composer_action(&self) -> ComposerAction {
+        if self.is_running() {
+            ComposerAction::Stop
+        } else {
+            ComposerAction::Send {
+                enabled: self.can_send(),
+            }
+        }
     }
 
     /// Project that receives a conversation created with Cmd+N (`None`: no project).
@@ -1090,7 +1199,8 @@ pub fn location(conversation: &Conversation) -> Option<String> {
     })
 }
 
-/// Who wrote a message, as shown above it.
+/// Who wrote a message, by name. Since HU #15 it is not drawn: my messages are bubbles and the
+/// replies are prose ([`message_layout`]).
 pub fn role_label(role: MessageRole) -> &'static str {
     match role {
         MessageRole::User => "Tú",
@@ -1100,7 +1210,7 @@ pub fn role_label(role: MessageRole) -> &'static str {
     }
 }
 
-/// Label shown next to a message's role: `Interrumpido` for an interrupted message.
+/// Label shown below a message: `Interrumpido` for an interrupted message.
 pub fn status_label(status: MessageStatus) -> Option<&'static str> {
     match status {
         MessageStatus::Interrupted => Some("Interrumpido"),
@@ -1150,6 +1260,8 @@ enum Icon {
     Folder,
     Branch,
     Settings,
+    ArrowUp,
+    Stop,
 }
 
 /// The one place icons are drawn, in the text color of their button or container. Placeholder
@@ -1165,6 +1277,8 @@ fn icon<'a>(kind: Icon, size: f32) -> Element<'a, Message> {
         Icon::Folder => "▭",
         Icon::Branch => "⑂",
         Icon::Settings => "⚙",
+        Icon::ArrowUp => "↑",
+        Icon::Stop => "■",
     };
     text(glyph).size(size).width(size).align_x(Center).into()
 }
@@ -1223,7 +1337,11 @@ fn chat_row<'a>(
                 .spacing(8)
                 .align_y(Center),
             )
-            .style(styles::tinted(styles::faded(p.muted_foreground, 0.75))),
+            .style(styles::tinted(styles::mix(
+                p.sidebar,
+                p.muted_foreground,
+                0.75,
+            ))),
         );
     }
     button(content)
@@ -1234,10 +1352,132 @@ fn chat_row<'a>(
         .into()
 }
 
-/// An error or notice in the central card.
+/// Max width of the message column and the message field: Talo's chat transcript and composer
+/// area, `max-width: 42rem` (CA4: "unos 620 pt"; 672 pt measured in the reference capture).
+pub const CHAT_WIDTH: f32 = 672.0;
+
+/// Body text of messages and of the message field: 14 px on 24 px lines (`text-sm leading-6`).
+const BODY_LINE_HEIGHT: LineHeight = LineHeight::Absolute(Pixels(24.0));
+
+/// How a message is drawn: my messages as a bubble on the right; the rest as prose (markdown)
+/// on the left, without a bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageLayout {
+    Bubble,
+    Prose,
+}
+
+pub fn message_layout(role: MessageRole) -> MessageLayout {
+    match role {
+        MessageRole::User => MessageLayout::Bubble,
+        MessageRole::Assistant | MessageRole::System | MessageRole::Tool => MessageLayout::Prose,
+    }
+}
+
+/// The round button of the message field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerAction {
+    /// The up arrow: sends (Enter), when `enabled`.
+    Send { enabled: bool },
+    /// The square, while the reply runs: stops it (`Detener`, Esc).
+    Stop,
+}
+
+/// `content` centered in the panel, at most [`CHAT_WIDTH`] wide.
+fn centered<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(container(content).width(Fill).max_width(CHAT_WIDTH)).center_x(Fill)
+}
+
+/// Markdown of the replies, after Talo's `.chat-prose`: 14 px text, 12 px between blocks, inline
+/// code in monospace on `muted`, code blocks in 13 px monospace.
+fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
+    let mut settings = markdown::Settings::with_text_size(
+        14,
+        markdown::Style {
+            font: font::Font::DEFAULT,
+            inline_code_highlight: markdown::Highlight {
+                background: p.muted.into(),
+                border: border::rounded(4),
+            },
+            inline_code_padding: Padding {
+                top: 1.0,
+                right: 4.0,
+                bottom: 1.0,
+                left: 4.0,
+            },
+            inline_code_color: p.foreground,
+            inline_code_font: font::Font::MONOSPACE,
+            code_block_font: font::Font::MONOSPACE,
+            link_color: p.foreground,
+        },
+    );
+    settings.code_size = Pixels(13.0);
+    settings.spacing = Pixels(12.0);
+    settings
+}
+
+/// Draws a reply's markdown with Talo's paragraphs (24 px lines) and code blocks (a card with
+/// the language on top, `Code` without one).
+struct Prose {
+    palette: &'static theme::Palette,
+}
+
+impl<'a> markdown::Viewer<'a, Message> for Prose {
+    fn on_link_click(url: markdown::Uri) -> Message {
+        Message::Link(url)
+    }
+
+    fn paragraph(
+        &self,
+        settings: markdown::Settings,
+        text: &markdown::Text,
+    ) -> Element<'a, Message> {
+        rich_text(text.spans(settings.style))
+            .size(settings.text_size)
+            .line_height(BODY_LINE_HEIGHT)
+            .on_link_click(Self::on_link_click)
+            .into()
+    }
+
+    fn code_block(
+        &self,
+        settings: markdown::Settings,
+        language: Option<&'a str>,
+        _code: &'a str,
+        lines: &'a [markdown::Text],
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let code = column(lines.iter().map(|line| {
+            rich_text(line.spans(settings.style))
+                .font(settings.style.code_block_font)
+                .size(settings.code_size)
+                .line_height(LineHeight::Relative(1.6))
+                .into()
+        }));
+        container(column![
+            container(
+                text(language.unwrap_or("Code"))
+                    .size(11)
+                    .color(p.muted_foreground)
+            )
+            .padding([6, 12]),
+            container(code).padding(Padding {
+                top: 4.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            }),
+        ])
+        .width(Fill)
+        .style(styles::code_block(p))
+        .into()
+    }
+}
+
+/// An error or notice: Talo's translucent `destructive` card.
 fn banner_view<'a>(p: &'static theme::Palette, message: &'a str) -> Element<'a, Message> {
-    container(text(message).size(13))
-        .padding([10, 14])
+    container(text(message).size(14))
+        .padding([8, 12])
         .width(Fill)
         .style(styles::banner(p))
         .into()

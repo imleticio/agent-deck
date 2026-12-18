@@ -519,3 +519,45 @@ async fn s3_esc_in_a_focused_terminal_goes_to_the_shell_not_to_stop() {
     }
     assert!(!app.is_running());
 }
+
+#[tokio::test]
+async fn s4_the_send_button_turns_into_stop_while_the_reply_runs() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Botón".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+    assert_eq!(
+        app.composer_action(),
+        talo_app::ComposerAction::Send { enabled: true }
+    );
+
+    type_text(&mut app, "algo lento");
+    let mut sending = outputs(app.update(Message::Send));
+    let mut follow_up = Vec::new();
+    while shown(&app).last().unwrap().1 != "Pensando" {
+        let message = sending
+            .next()
+            .await
+            .expect("the run streams before finishing");
+        follow_up.push(app.update(message));
+    }
+    assert_eq!(app.composer_action(), talo_app::ComposerAction::Stop);
+
+    let cancel = app.update(Message::Stop);
+    run(&mut app, cancel).await;
+    while let Some(message) = sending.next().await {
+        follow_up.push(app.update(message));
+    }
+    for task in follow_up {
+        run(&mut app, task).await;
+    }
+    assert_eq!(
+        app.composer_action(),
+        talo_app::ComposerAction::Send { enabled: true }
+    );
+}

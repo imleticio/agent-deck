@@ -9,11 +9,34 @@ use iced::{Background, Border, Color, Shadow, Theme, border};
 use crate::theme::{Palette, RADIUS, RADIUS_2XL, RADIUS_XL};
 
 /// `color` with its alpha scaled by `a` (Tailwind's opacity modifier, as in `/75`).
-pub fn faded(color: Color, a: f32) -> Color {
+fn faded(color: Color, a: f32) -> Color {
     Color {
         a: color.a * a,
         ..color
     }
+}
+
+/// `color` (with its alpha) composited over the opaque `base` in sRGB, as CSS does, giving an
+/// opaque color. iced's wgpu renderer blends alpha in linear space, where a light color at 5 %
+/// looks several times brighter than in the browser; so translucent Talo tokens and opacity
+/// modifiers are composited here over the surface they sit on.
+pub fn over(base: Color, color: Color) -> Color {
+    let mix = |b: f32, c: f32| b + (c - b) * color.a;
+    Color::from_rgb(
+        mix(base.r, color.r),
+        mix(base.g, color.g),
+        mix(base.b, color.b),
+    )
+}
+
+/// [`over`] with `color` at opacity `a` (Tailwind's `color/NN` on `base`).
+pub fn mix(base: Color, color: Color, a: f32) -> Color {
+    over(base, faded(color, a))
+}
+
+/// The message field card's fill, `card` at 84 % on `background`; the base of what sits on it.
+fn composer_fill(p: &Palette) -> Color {
+    mix(p.background, p.card, 0.84)
 }
 
 /// Only a text color, for the texts and icons inside (no background).
@@ -38,7 +61,9 @@ pub fn card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
         background: Some(p.background.into()),
-        border: border::rounded(RADIUS_2XL).width(1).color(p.border),
+        border: border::rounded(RADIUS_2XL)
+            .width(1)
+            .color(over(p.background, p.border)),
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
             offset: iced::Vector::new(0.0, 12.0),
@@ -48,14 +73,14 @@ pub fn card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// An error or notice banner: `destructive` border and background, translucent.
+/// An error or notice banner: Talo's `rounded-xl border-destructive/30 bg-destructive/10`.
 pub fn banner(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
-        background: Some(faded(p.destructive, 0.1).into()),
+        background: Some(mix(p.background, p.destructive, 0.1).into()),
         border: border::rounded(RADIUS_XL)
             .width(1)
-            .color(faded(p.destructive, 0.3)),
+            .color(mix(p.background, p.destructive, 0.3)),
         ..container::Style::default()
     }
 }
@@ -83,7 +108,10 @@ pub fn nav_item(
         let (background, text_color) = if active {
             (Some(p.sidebar_accent), p.sidebar_foreground)
         } else if hovered {
-            (Some(faded(p.sidebar_accent, 0.6)), p.sidebar_foreground)
+            (
+                Some(mix(p.sidebar, p.sidebar_accent, 0.6)),
+                p.sidebar_foreground,
+            )
         } else {
             (None, p.muted_foreground)
         };
@@ -108,7 +136,7 @@ pub fn list_item(
         let background = if active {
             Some(p.sidebar_accent)
         } else if hovered {
-            Some(faded(p.sidebar_accent, 0.5))
+            Some(mix(p.sidebar, p.sidebar_accent, 0.5))
         } else {
             None
         };
@@ -126,35 +154,78 @@ pub fn list_item(
     }
 }
 
-/// The send / stop button: `primary` on `primary-foreground`, faded when disabled.
-pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// The round send / stop button: a 30 pt `foreground` circle with a `background` glyph
+/// (Talo's `bg-foreground text-background`), faded when disabled.
+pub fn send(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let fade = match status {
-            button::Status::Disabled => 0.5,
+            button::Status::Disabled => 0.6,
             button::Status::Hovered | button::Status::Pressed => 0.9,
             button::Status::Active => 1.0,
         };
         button::Style {
-            background: Some(faded(p.primary, fade).into()),
-            text_color: p.primary_foreground,
-            border: border::rounded(RADIUS_XL),
+            background: Some(mix(composer_fill(p), p.foreground, fade).into()),
+            text_color: p.background,
+            border: border::rounded(15),
             shadow: Shadow::default(),
             snap: true,
         }
     }
 }
 
-/// The message field: transparent, `input` border, `muted-foreground` placeholder.
+/// The message field inside its card: no background or border of its own; the placeholder in
+/// `muted-foreground` at 80 %.
 pub fn composer(p: &'static Palette) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
-    move |_, status| text_editor::Style {
+    move |_, _| text_editor::Style {
         background: Color::TRANSPARENT.into(),
-        border: border::rounded(RADIUS_XL).width(1).color(match status {
-            text_editor::Status::Focused { .. } => p.ring,
-            _ => p.input,
-        }),
-        placeholder: p.muted_foreground,
+        border: Border::default(),
+        placeholder: mix(composer_fill(p), p.muted_foreground, 0.8),
         value: p.foreground,
         selection: faded(p.ring, 0.35),
+    }
+}
+
+/// The message field's card: `card` at 84 %, `input` border, radius `2xl`, a soft drop shadow.
+pub fn composer_card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(composer_fill(p).into()),
+        border: border::rounded(RADIUS_2XL)
+            .width(1)
+            .color(over(composer_fill(p), p.input)),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: iced::Vector::new(0.0, 12.0),
+            blur_radius: 24.0,
+        },
+        snap: true,
+    }
+}
+
+/// My message: `secondary` at 78 %, a `foreground` 9 % border, radius `xl`.
+pub fn bubble(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.secondary, 0.78).into()),
+        border: border::rounded(RADIUS_XL)
+            .width(1)
+            .color(mix(p.background, p.foreground, 0.09)),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.16),
+            offset: iced::Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        snap: true,
+    }
+}
+
+/// A code block of a reply: `foreground` at 5 %, radius 12 (Talo's `.chat-code-block`, 0.75rem).
+pub fn code_block(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.foreground, 0.05).into()),
+        border: border::rounded(12),
+        ..container::Style::default()
     }
 }
 
@@ -163,9 +234,9 @@ pub fn scrollbar(p: &'static Palette) -> impl Fn(&Theme, scrollable::Status) -> 
     move |_, status| {
         let scroller = match status {
             scrollable::Status::Dragged { .. } | scrollable::Status::Hovered { .. } => {
-                faded(p.muted_foreground, 0.5)
+                mix(p.background, p.muted_foreground, 0.5)
             }
-            scrollable::Status::Active { .. } => p.border,
+            scrollable::Status::Active { .. } => over(p.background, p.border),
         };
         let rail = scrollable::Rail {
             background: None,
@@ -182,7 +253,9 @@ pub fn scrollbar(p: &'static Palette) -> impl Fn(&Theme, scrollable::Status) -> 
             gap: None,
             auto_scroll: scrollable::AutoScroll {
                 background: p.card.into(),
-                border: border::rounded(u32::MAX).width(1).color(p.border),
+                border: border::rounded(u32::MAX)
+                    .width(1)
+                    .color(over(p.background, p.border)),
                 shadow: Shadow::default(),
                 icon: p.muted_foreground,
             },
