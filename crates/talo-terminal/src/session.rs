@@ -1,0 +1,126 @@
+//! A shell session: the PTY, the emulator and the grid, without any GUI.
+//! The app drives it from the UI thread; tests drive it headless.
+
+use crate::config::Config;
+use crate::keys;
+use crate::pty::{Pty, PtyEvent};
+use crate::term::{Grid, Term};
+use ghostty_vt::terminal::ScrollViewport;
+
+pub struct Session {
+    term: Term,
+    grid: Grid,
+    /// `None` when the shell failed to start; the error is on screen.
+    pty: Option<Pty>,
+    /// Reused for every key event.
+    key_event: ghostty_vt::key::Event,
+}
+
+impl Session {
+    /// Starts `program args…` in a `cols`×`rows` terminal. PTY output is
+    /// delivered to `on_event` from the reader thread; pass it back with
+    /// [`Session::on_output`]. If the shell cannot start, the error message
+    /// is written to the screen instead (S10).
+    pub fn start(
+        program: &str,
+        args: &[&str],
+        cols: u16,
+        rows: u16,
+        on_event: impl FnMut(PtyEvent) + Send + 'static,
+    ) -> Session {
+        Session::start_with_config(program, args, cols, rows, &Config::default(), on_event)
+    }
+
+    /// [`Session::start`] with the colors of `config` (S12).
+    pub fn start_with_config(
+        program: &str,
+        args: &[&str],
+        cols: u16,
+        rows: u16,
+        config: &Config,
+        on_event: impl FnMut(PtyEvent) + Send + 'static,
+    ) -> Session {
+        let term = Term::with_config(cols, rows, config).expect("libghostty-vt terminal");
+        let mut session = Session {
+            term,
+            grid: Grid::default(),
+            pty: None,
+            key_event: ghostty_vt::key::Event::new().expect("libghostty-vt key event"),
+        };
+        match Pty::spawn(program, args, cols, rows, on_event) {
+            Ok(pty) => session.pty = Some(pty),
+            Err(err) => {
+                session.term.feed(err.to_string().as_bytes());
+            }
+        }
+        session.sync();
+        session
+    }
+
+    pub fn grid(&self) -> &Grid {
+        &self.grid
+    }
+
+    /// Feeds shell output to the emulator, answers its queries and
+    /// refreshes the grid.
+    pub fn on_output(&mut self, bytes: &[u8]) {
+        let reply = self.term.feed(bytes);
+        if !reply.is_empty() {
+            self.input(&reply);
+        }
+        self.sync();
+    }
+
+    /// Sends bytes to the shell. Ignored when there is no shell.
+    pub fn input(&mut self, bytes: &[u8]) {
+        if let Some(pty) = &mut self.pty {
+            // A write error means the shell is gone; the reader thread
+            // reports that as `PtyEvent::Closed`.
+            let _ = pty.write(bytes);
+        }
+    }
+
+    /// The bytes libghostty-vt's key encoder produces for an iced key
+    /// event in the terminal's current modes (S3).
+    pub fn encode_key(&mut self, event: &iced::keyboard::Event) -> Vec<u8> {
+        if !keys::to_ghostty(event, &mut self.key_event) {
+            return Vec::new();
+        }
+        self.term.encode_key(&self.key_event)
+    }
+
+    /// Encodes a key event and sends it to the shell. A key that sends
+    /// something brings the viewport back to the bottom, like Ghostty's
+    /// default `scroll-to-bottom = keystroke` (S8).
+    pub fn send_key(&mut self, event: &iced::keyboard::Event) {
+        let bytes = self.encode_key(event);
+        if !bytes.is_empty() {
+            self.scroll(ScrollViewport::Bottom);
+            self.input(&bytes);
+        }
+    }
+
+    /// Resizes the emulator (reflow) and the PTY (S5). Cell sizes are in
+    /// physical pixels.
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_width: u32, cell_height: u32) {
+        // Only fails on allocation failure; the old size stays then.
+        let _ = self.term.resize(cols, rows, cell_width, cell_height);
+        if let Some(pty) = &self.pty {
+            let px = |cells: u16, cell: u32| (cells as u32 * cell).min(u16::MAX as u32) as u16;
+            // A failure means the shell is gone; the reader reports it.
+            let _ = pty.resize(cols, rows, px(cols, cell_width), px(rows, cell_height));
+        }
+        self.sync();
+    }
+
+    /// Moves the viewport through the scrollback (S8).
+    pub fn scroll(&mut self, scroll: ScrollViewport) {
+        self.term.scroll(scroll);
+        self.sync();
+    }
+
+    fn sync(&mut self) {
+        // The render state only fails on allocation failure.
+        let _ = self.term.sync(&mut self.grid);
+    }
+}
