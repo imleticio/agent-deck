@@ -1,0 +1,4 @@
+[workspace]
+resolver = "3"
+members = ["crates/talo-core"]
+exclude = ["spike/terminal-render"]  # el spike tiene su propio workspace y Cargo.lock

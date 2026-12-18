@@ -1,0 +1,220 @@
+//! Application entry point for UIs.
+//!
+//! Replaces the original desktop shell's `setup()` and its persistence commands:
+//! one [`Core`] owns the data directory, the SQLite [`Database`] and the [`AgentService`].
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::agents::opencode::OpenCodeAdapter;
+use crate::database::Database;
+use crate::errors::{AppError, AppResult};
+use crate::git;
+use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project};
+use crate::services::agent::AgentService;
+use crate::services::{chat_background, persistence};
+
+/// Same identifier as the original desktop app, so the old and new Talo share data.
+const APP_IDENTIFIER: &str = "app.talo.desktop";
+
+// Error kinds returned by Core itself. Values match the original desktop commands
+// (`commands/persistence.rs`, `commands/chat_background.rs`), so UIs keep the same contract.
+/// A blocking storage task failed to join.
+const STORAGE_ERROR: &str = "storage";
+/// The repository folder could not be resolved through git.
+const GIT_ERROR: &str = "git";
+/// The blocking chat-background copy task failed to join.
+const BACKGROUND_STORAGE_ERROR: &str = "background_storage";
+
+/// Default data directory: `dirs::data_dir()/app.talo.desktop`.
+///
+/// Returns `None` when the platform has no user data directory.
+pub fn default_data_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|directory| directory.join(APP_IDENTIFIER))
+}
+
+/// Talo backend handle. Cheap to clone; clones share the database and agent service.
+#[derive(Clone)]
+pub struct Core {
+    data_dir: PathBuf,
+    database: Database,
+    agents: Arc<AgentService>,
+}
+
+impl Core {
+    /// Opens (and migrates) the database in `data_dir` and starts the OpenCode agent service.
+    pub fn initialize(data_dir: PathBuf) -> AppResult<Self> {
+        let database = Database::initialize(&data_dir)?;
+        let adapter = OpenCodeAdapter::new(data_dir.clone())?;
+        let agents = Arc::new(AgentService::new(database.clone(), Arc::new(adapter)));
+        Ok(Self {
+            data_dir,
+            database,
+            agents,
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+
+    /// Agent service (OpenCode): status, models, skills, files, sessions, send and cancel.
+    ///
+    /// Agent progress is delivered through the callback passed to
+    /// [`AgentService::send_with_context`] and [`AgentService::cancel`]. Each call receives an
+    /// [`AgentNotification`](crate::services::agent::AgentNotification) (conversation id,
+    /// message id and event). The original desktop app forwarded these as `agent:update`
+    /// window events; a UI now consumes them directly from the callback.
+    pub fn agents(&self) -> &AgentService {
+        &self.agents
+    }
+
+    // `Database` only holds the database file path, so each call clones that handle and moves it
+    // onto a blocking thread, which opens its own SQLite connection off the Tokio workers.
+    async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(Database) -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let database = self.database.clone();
+        tokio::task::spawn_blocking(move || operation(database))
+            .await
+            .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
+    }
+
+    pub async fn create_project(
+        &self,
+        name: String,
+        description: Option<String>,
+    ) -> AppResult<Project> {
+        self.run(move |db| persistence::create_project(&db, name, description))
+            .await
+    }
+
+    pub async fn list_projects(&self) -> AppResult<Vec<Project>> {
+        self.run(move |db| persistence::list_projects(&db)).await
+    }
+
+    pub async fn get_project(&self, project_id: String) -> AppResult<Project> {
+        self.run(move |db| persistence::get_project(&db, project_id))
+            .await
+    }
+
+    pub async fn update_project(
+        &self,
+        project_id: String,
+        name: String,
+        description: Option<String>,
+    ) -> AppResult<Project> {
+        self.run(move |db| persistence::update_project(&db, project_id, name, description))
+            .await
+    }
+
+    pub async fn delete_project(&self, project_id: String) -> AppResult<()> {
+        self.run(move |db| persistence::delete_project(&db, project_id))
+            .await
+    }
+
+    /// Creates a conversation. With `repository_path`, the repository root and current branch
+    /// (or short revision when detached) are resolved through git and stored with it.
+    pub async fn create_conversation(
+        &self,
+        project_id: Option<String>,
+        title: String,
+        repository_path: Option<String>,
+    ) -> AppResult<Conversation> {
+        let repository = match repository_path {
+            Some(path) => Some(
+                git::git_repository(path)
+                    .await
+                    .map_err(|message| AppError::new(GIT_ERROR, message))?,
+            ),
+            None => None,
+        };
+        self.run(move |db| {
+            persistence::create_conversation_with_repository(
+                &db,
+                project_id,
+                title,
+                repository.as_ref().map(|repo| repo.path.as_str()),
+                repository
+                    .as_ref()
+                    .map(|repo| repo.branch.as_deref().unwrap_or(&repo.revision)),
+            )
+        })
+        .await
+    }
+
+    pub async fn list_conversations(
+        &self,
+        project_id: Option<String>,
+    ) -> AppResult<Vec<Conversation>> {
+        self.run(move |db| persistence::list_conversations(&db, project_id))
+            .await
+    }
+
+    pub async fn get_conversation(&self, conversation_id: String) -> AppResult<Conversation> {
+        self.run(move |db| persistence::get_conversation(&db, conversation_id))
+            .await
+    }
+
+    pub async fn rename_conversation(
+        &self,
+        conversation_id: String,
+        title: String,
+    ) -> AppResult<Conversation> {
+        self.run(move |db| persistence::rename_conversation(&db, conversation_id, title))
+            .await
+    }
+
+    pub async fn delete_conversation(&self, conversation_id: String) -> AppResult<()> {
+        self.run(move |db| persistence::delete_conversation(&db, conversation_id))
+            .await
+    }
+
+    pub async fn create_message(
+        &self,
+        conversation_id: String,
+        role: MessageRole,
+        content: String,
+        status: MessageStatus,
+    ) -> AppResult<Message> {
+        self.run(move |db| persistence::create_message(&db, conversation_id, role, content, status))
+            .await
+    }
+
+    pub async fn list_messages(&self, conversation_id: String) -> AppResult<Vec<Message>> {
+        self.run(move |db| persistence::list_messages(&db, conversation_id))
+            .await
+    }
+
+    pub async fn update_message(
+        &self,
+        message_id: String,
+        content: String,
+        status: MessageStatus,
+    ) -> AppResult<Message> {
+        self.run(move |db| persistence::update_message(&db, message_id, content, status))
+            .await
+    }
+
+    pub async fn recover_interrupted_message(
+        &self,
+        message_id: String,
+        content: String,
+    ) -> AppResult<Message> {
+        self.run(move |db| persistence::recover_interrupted_message(&db, message_id, content))
+            .await
+    }
+
+    /// Copies a background image into `data_dir/backgrounds` and returns the stored path.
+    pub async fn save_chat_background(&self, source: PathBuf) -> AppResult<String> {
+        let data_dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || chat_background::save(&data_dir, &source))
+            .await
+            .map_err(|error| AppError::new(BACKGROUND_STORAGE_ERROR, error.to_string()))?
+    }
+}
