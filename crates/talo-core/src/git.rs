@@ -2,6 +2,10 @@ use crate::errors::{AppError, AppResult};
 use std::path::Path;
 use std::process::Command;
 
+/// A resolved git repository.
+///
+/// `path`, `branch` and `revision` are public for Core and UI consumers; `branches` stays
+/// private because only the git module uses it.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Repository {

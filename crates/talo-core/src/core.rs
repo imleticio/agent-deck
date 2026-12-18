@@ -17,6 +17,15 @@ use crate::services::{chat_background, persistence};
 /// Same identifier as the original desktop app, so the old and new Talo share data.
 const APP_IDENTIFIER: &str = "app.talo.desktop";
 
+// Error kinds returned by Core itself. Values match the original desktop commands
+// (`commands/persistence.rs`, `commands/chat_background.rs`), so UIs keep the same contract.
+/// A blocking storage task failed to join.
+const STORAGE_ERROR: &str = "storage";
+/// The repository folder could not be resolved through git.
+const GIT_ERROR: &str = "git";
+/// The blocking chat-background copy task failed to join.
+const BACKGROUND_STORAGE_ERROR: &str = "background_storage";
+
 /// Default data directory: `dirs::data_dir()/app.talo.desktop`.
 ///
 /// Returns `None` when the platform has no user data directory.
@@ -64,7 +73,8 @@ impl Core {
         &self.agents
     }
 
-    // Each call owns a database path, not a shared Connection. SQLite work stays off Tokio threads.
+    // `Database` only holds the database file path, so each call clones that handle and moves it
+    // onto a blocking thread, which opens its own SQLite connection off the Tokio workers.
     async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(Database) -> AppResult<T> + Send + 'static,
@@ -72,7 +82,7 @@ impl Core {
         let database = self.database.clone();
         tokio::task::spawn_blocking(move || operation(database))
             .await
-            .map_err(|error| AppError::new("storage", error.to_string()))?
+            .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
     }
 
     pub async fn create_project(
@@ -120,7 +130,7 @@ impl Core {
             Some(path) => Some(
                 git::git_repository(path)
                     .await
-                    .map_err(|message| AppError::new("git", message))?,
+                    .map_err(|message| AppError::new(GIT_ERROR, message))?,
             ),
             None => None,
         };
@@ -205,6 +215,6 @@ impl Core {
         let data_dir = self.data_dir.clone();
         tokio::task::spawn_blocking(move || chat_background::save(&data_dir, &source))
             .await
-            .map_err(|error| AppError::new("background_storage", error.to_string()))?
+            .map_err(|error| AppError::new(BACKGROUND_STORAGE_ERROR, error.to_string()))?
     }
 }

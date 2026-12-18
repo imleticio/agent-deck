@@ -285,7 +285,7 @@ async fn sends_streaming_reply_and_recovers_external_session_after_restart() {
         .unwrap();
     assert_eq!(result.content, "Hello world");
     assert_eq!(result.status, MessageStatus::Completed);
-    let notifications = notifications.lock().unwrap();
+    let notifications = notifications.into_inner().unwrap();
     assert!(
         notifications
             .iter()
