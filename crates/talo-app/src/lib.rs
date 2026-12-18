@@ -229,6 +229,8 @@ pub enum Message {
     ToggleSidebar,
     /// The window opened: with glass, the effect view goes behind it.
     WindowOpened(iced::window::Id),
+    /// [`glass::install`] returned: on an error the app falls back to the solid sidebar.
+    GlassInstalled(Result<(), String>),
     /// A click on a link in a reply. Links are not opened yet: it does nothing.
     Link(markdown::Uri),
     /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
@@ -522,10 +524,14 @@ impl App {
                 }
             }
             Message::ToggleSidebar => self.sidebar_expanded = !self.sidebar_expanded,
-            Message::Link(_) => {}
+            Message::Link(_) | Message::GlassInstalled(Ok(())) => {}
+            Message::GlassInstalled(Err(reason)) => {
+                eprintln!("{}", glass::failure(&reason));
+                self.backdrop = glass::Backdrop::Solid;
+            }
             Message::WindowOpened(id) => {
                 if self.backdrop == glass::Backdrop::Glass {
-                    return iced::window::run(id, glass::install).discard();
+                    return iced::window::run(id, glass::install).map(Message::GlassInstalled);
                 }
             }
             Message::FlushMarkdown => {

@@ -37,6 +37,15 @@ pub fn backdrop(macos: bool, mode: Mode, reduce_transparency: bool) -> Backdrop 
 /// Talo's glass tint of the window (`rgb(13 15 20 / var(--window-glass-opacity, 0.85))`).
 pub const TINT: Color = Color::from_rgba8(13, 15, 20, 0.85);
 
+/// The stderr line when the glass could not be put in (the app then stays solid).
+pub fn failure(reason: &str) -> String {
+    format!("No se pudo activar el vidrio: {reason}")
+}
+
+/// Identifier of the effect view, as Talo's `BACKING_ID`: a second install finds it and adds
+/// nothing.
+pub const BACKING_ID: &str = "talo.glass-backing";
+
 /// Whether macOS asks apps to reduce transparency (Accessibility › Display).
 #[cfg(target_os = "macos")]
 pub fn reduce_transparency() -> bool {
@@ -48,37 +57,46 @@ pub fn reduce_transparency() -> bool {
     false
 }
 
-/// Puts the `NSVisualEffectView` behind the content view of `window`. Runs on the main thread
-/// (iced's `window::run`). It is added to the window's frame view, below the content view, so
-/// it stays under wgpu's layer; it resizes with the window.
+/// Puts the `NSVisualEffectView` behind the content view of `window`, or says why it could not.
+/// Runs on the main thread (iced's `window::run`). It is added to the window's frame view, below
+/// the content view, so it stays under wgpu's layer; it resizes with the window. Idempotent: if a
+/// view tagged [`BACKING_ID`] is already there, nothing is added. Not unit-testable headless (it
+/// needs a real AppKit window); [`Message::GlassInstalled`](crate::Message::GlassInstalled)
+/// carries the result, and an error makes the app solid.
 #[cfg(target_os = "macos")]
-pub fn install(window: &dyn iced::window::Window) {
+pub fn install(window: &dyn iced::window::Window) -> Result<(), String> {
     use iced::window::raw_window_handle::RawWindowHandle;
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
-        NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-        NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
+        NSAutoresizingMaskOptions, NSUserInterfaceItemIdentification, NSView,
+        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSVisualEffectView, NSWindowOrderingMode,
     };
+    use objc2_foundation::NSString;
 
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    let Ok(handle) = window.window_handle() else {
-        return;
-    };
+    let mtm = MainThreadMarker::new().ok_or("no corre en el hilo principal")?;
+    let handle = window.window_handle().map_err(|error| error.to_string())?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return;
+        return Err("la ventana no es de AppKit".into());
     };
     // SAFETY: an AppKit window handle's `ns_view` is a live `NSView` while the handle is borrowed.
     let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
-    let Some(content) = view.window().and_then(|window| window.contentView()) else {
-        return;
-    };
+    let content = view
+        .window()
+        .and_then(|window| window.contentView())
+        .ok_or("la ventana no tiene vista de contenido")?;
     // SAFETY: plain AppKit getter on the main thread.
-    let Some(frame) = (unsafe { content.superview() }) else {
-        return;
-    };
+    let frame = unsafe { content.superview() }.ok_or("la ventana no tiene vista de marco")?;
+    let identifier = NSString::from_str(BACKING_ID);
+    if frame
+        .subviews()
+        .iter()
+        .any(|view| view.identifier().as_deref() == Some(&*identifier))
+    {
+        return Ok(());
+    }
     let effect = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame.bounds());
+    effect.setIdentifier(Some(&identifier));
     effect.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
     effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
     effect.setState(NSVisualEffectState::Active);
@@ -86,7 +104,10 @@ pub fn install(window: &dyn iced::window::Window) {
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     frame.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, Some(&content));
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn install(_window: &dyn iced::window::Window) {}
+pub fn install(_window: &dyn iced::window::Window) -> Result<(), String> {
+    Err("solo en macOS".into())
+}

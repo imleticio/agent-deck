@@ -43,3 +43,25 @@ fn s6_with_glass_the_window_is_transparent_and_the_sidebar_lets_it_through() {
     assert_eq!(app.shell_fill(), Color::from_rgba8(13, 15, 20, 0.85));
     assert_eq!(app.window_style().text_color, theme::DARK.foreground);
 }
+
+#[test]
+fn s6_if_the_glass_cannot_be_installed_the_app_falls_back_to_solid() {
+    let (_dir, mut app) = app(Some(Backdrop::Glass));
+    let _ = app.update(talo_app::Message::GlassInstalled(Err(
+        "la ventana no es de AppKit".into(),
+    )));
+    assert_eq!(app.shell_fill(), theme::DARK.sidebar);
+    assert_eq!(app.window_style().background_color, theme::DARK.background);
+    assert_eq!(
+        glass::failure("la ventana no es de AppKit"),
+        "No se pudo activar el vidrio: la ventana no es de AppKit"
+    );
+}
+
+#[test]
+fn s6_once_installed_the_glass_stays() {
+    let (_dir, mut app) = app(Some(Backdrop::Glass));
+    let _ = app.update(talo_app::Message::GlassInstalled(Ok(())));
+    assert_eq!(app.shell_fill(), Color::from_rgba8(13, 15, 20, 0.85));
+    assert_eq!(app.window_style().background_color, Color::TRANSPARENT);
+}

@@ -9,9 +9,11 @@ Captures of the Tauri Talo to compare the native app with, screen by screen
 | --- | --- |
 | `talo-tauri-initial.png` | Tauri Talo at startup, dark: sidebar folded to its icon column, a `New chat` (welcome screen, out of scope) and the message field card. |
 | `talo-tauri-dark-conversation.png` | Tauri Talo, dark, with the `Extraer talo-core` conversation open (code block, interrupted reply). |
-| `seed.sql` | The test data of both captures: one project (`Talo nativo`), three conversations (two in the project, `Ideas sueltas` without one), one with a `toml` code block and an interrupted assistant message. |
+| `native-initial.png` | The native app at startup with the same data, dark, glass on: sidebar unfolded, no conversation open (an empty card). |
+| `native-dark-conversation.png` | The native app with `Extraer talo-core` open, same data and window size as `talo-tauri-dark-conversation.png`. |
+| `seed.sql` | The test data of all captures: one project (`agent-deck`, description `Talo nativo`), three conversations (two in the project, `Ideas sueltas` without one), one with a `toml` code block and an interrupted assistant message. |
 
-Both captures were downscaled from Retina (2x) to 1470 px wide (1x) with
+The Tauri captures were downscaled from Retina (2x) to 1470 px wide (1x) with
 `sips --resampleWidth 1470` to keep the repo light; `talo-tauri-dark-conversation.png` is still
 about 1 MB because of the photo background.
 
@@ -36,6 +38,49 @@ it into the real data (`~/Library/Application Support/app.talo.desktop`). The co
 at `/Users/leonel/Developer/terminal` as their repo; on another machine the repo path is shown
 as is.
 
+The native captures were taken the same way: `cargo run -p talo-app` (debug) with
+`TALO_DATA_DIR` on a fresh folder loaded with `seed.sql`, the window resized to the Tauri capture's
+1470×923 pt, captured on a Retina screen with `screencapture -R` and downscaled to 1470 px wide.
+Both apps put the message column at the same place (x 505–1176).
+
 ## Differences with the native app
 
-To be filled with the native captures (task T6).
+Compare `talo-tauri-dark-conversation.png` with `native-dark-conversation.png`, and
+`talo-tauri-initial.png` with `native-initial.png`. Each difference is marked **intencional / fuera
+de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendiente** (still to do).
+
+| Area | Tauri Talo | Native app | Status |
+| --- | --- | --- | --- |
+| Sidebar | Starts folded to its icon column (`talo-tauri-initial.png`). | Starts unfolded; the top button folds it to the same icon column. | intencional (decided in T2) |
+| Sidebar | `Projects` always says `No projects yet`. | One row per project (`agent-deck`); with no projects, `No projects yet`. | intencional (CA3) |
+| Sidebar | Only the open chat is highlighted. | The project of the open chat (where Cmd+N creates) is highlighted too. | intencional (Cmd+N of #13) |
+| Sidebar | `New chat` row, empty-list text and a delete button per chat in `Recent chats`. | Not there. | pendiente (not asked in CA3) |
+| Sidebar | Hover tints the icon and the label. | Hover tints the label; the icon keeps its color. | pendiente |
+| Sidebar | Titles cut to the row width. | Titles cut at 20 characters with `…`. | pendiente (iced 0.14 text has no ellipsis) |
+| Card | With no chat open, the welcome screen (`Good afternoon`, `Make room for what's next.`). | An empty card. | intencional / fuera de alcance (welcome screen) |
+| Card | Rocket image behind the chat. | `background` color. | intencional / fuera de alcance (custom chat backgrounds) |
+| Card | Over the glass, the card is 4 % white (translucent). | Opaque `background`. | intencional (decided in T5) |
+| Card | The title lives in the chat tab. | A header with the title and the branch icon with `~/repo · branch` on top of the column. | intencional (tabs are out of scope; #13 CA2 shows title, repo and branch) |
+| Messages | User bubble radius `2xl`. | Radius `xl`. | intencional (CA4) |
+| Messages | `Interrupted`. | `Interrumpido`. | intencional (#13 label) |
+| Messages | Error card with `Retry` and `New chat` actions. | Error card without actions. | pendiente |
+| Messages | `agent-pulse` / `chat-thinking` animations while a reply runs. | One text line per tool, task or status event. | intencional / fuera de alcance (animations) |
+| Code | Inline code at 0.85em. | Inline code at the text size. | pendiente (iced 0.14 markdown has no inline-code size) |
+| Code | Code block lines unhighlighted, horizontal scroll for long lines. | Highlighted (`Base16Ocean`), long lines wrap. | intencional (highlighting, technical notes) / pendiente (scroll) |
+| Code | WebKit's monospace and SF text. | cosmic-text's system fonts; slightly different metrics. | intencional (accepted risk in the issue) |
+| Composer | `Ask anything… @ files, $ skills`. | `Escribe un mensaje…`. | intencional (#13 placeholder; mentions and skills are not in this app) |
+| Composer | `Repository unavailable` toolbar, model and reasoning pickers, `Check again`. | Not there. | intencional / fuera de alcance (pickers, branch picker) |
+| Icons | Lucide (`lucide-react` 1.48.0), Talo's branch and OpenCode marks. | The same SVGs (`assets/icons/`), stroke 1.8 in the sidebar. | igual |
+| Glass | Private WindowServer blur (radius 24, adjustable), opacity setting. | Public `NSVisualEffectView` blur, fixed tint `rgb(13 15 20 / 0.85)`; no settings. | intencional (no private APIs) / fuera de alcance (settings screen) |
+| Glass | Follows Reduce Transparency changes. | Reads Reduce Transparency at launch only. | pendiente |
+| Title bar | Hidden title bar with chat tabs, `+` and the split button. | The system title bar with `Talo`. | intencional / fuera de alcance (chat tabs, split view) |
+| Terminal | `Shell` handle under the card. | Cmd+J shows the terminal inside the card, under the chat. | intencional (CA3) |
+
+### Manual checks still pending
+
+- **Reduce Transparency**: System Settings › Accessibility › Display › Reduce transparency on, relaunch
+  the app: the sidebar and the card's margins are the solid `sidebar` color, no glass.
+- **Light palette**: `TALO_THEME=light`: the light tokens, a solid window (no glass, as in Talo).
+- **Terminal over glass**: Cmd+J with a conversation open: the terminal is opaque inside the card.
+- **Stop button**: while a reply streams, the round button shows the filled square and stops it
+  (also Esc).
