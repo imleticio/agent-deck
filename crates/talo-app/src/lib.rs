@@ -13,8 +13,8 @@ use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
 use iced::keyboard::{self, key};
 use iced::widget::text_editor::{self, Binding, KeyPress};
-use iced::widget::{button, column, container, row, rule, scrollable, text};
-use iced::{Element, Fill, Subscription, Task, font};
+use iced::widget::{button, column, container, row, rule, scrollable, space, text};
+use iced::{Center, Element, Fill, Length, Padding, Subscription, Task, font};
 use talo_core::Core;
 use talo_core::agents::AgentEvent;
 use talo_core::models::{
@@ -23,9 +23,11 @@ use talo_core::models::{
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
+mod styles;
 pub mod theme;
 
-/// Sidebar heading for the conversations that belong to no project.
+/// Name of the group of conversations without a project ([`Sidebar::unassigned`]). Since HU #15
+/// they are listed under `Recent chats` with the others, without a heading.
 pub const UNASSIGNED: &str = "Sin proyecto";
 
 /// Data directory: `TALO_DATA_DIR` when set (pass `std::env::var_os("TALO_DATA_DIR")`), else
@@ -50,6 +52,19 @@ pub struct ProjectEntry {
 }
 
 impl Sidebar {
+    /// `Recent chats`: every conversation, with a project or not, last updated first
+    /// (`updated_at` descending; ties keep the load order, projects first).
+    pub fn recent_chats(&self) -> Vec<&Conversation> {
+        let mut chats: Vec<&Conversation> = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.conversations)
+            .chain(&self.unassigned)
+            .collect();
+        chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        chats
+    }
+
     fn conversation(&self, id: &str) -> Option<&Conversation> {
         self.projects
             .iter()
@@ -115,6 +130,8 @@ pub enum Message {
     ToggleTerminal,
     /// An event of a terminal session, routed to it by its id.
     Terminal(talo_terminal::Event),
+    /// The sidebar's top button: fold it to its icon column or unfold it.
+    ToggleSidebar,
 }
 
 /// Title of a conversation created with Cmd+N.
@@ -147,6 +164,11 @@ pub struct App {
     error: Option<String>,
     /// Built once: [`App::theme`] is called on every frame.
     theme: iced::Theme,
+    /// Talo's tokens for the widget styles: the palette of `theme`.
+    palette: &'static theme::Palette,
+    sidebar_expanded: bool,
+    /// The startup OpenCode check answered (`AgentStatus`).
+    agent_checked: bool,
 }
 
 impl App {
@@ -182,6 +204,9 @@ impl App {
             notice: None,
             error: None,
             theme: theme::Mode::default().theme(),
+            palette: theme::Mode::default().palette(),
+            sidebar_expanded: true,
+            agent_checked: false,
         };
         let Some(data_dir) = data_dir else {
             app.error = Some("No se encontró la carpeta de datos del usuario".into());
@@ -219,7 +244,10 @@ impl App {
             }
             // Not fatal: keep the previous sidebar and the open chat.
             Message::SidebarLoaded(Err(error)) => self.sidebar_error = Some(error),
-            Message::AgentStatus(error) => self.agent_error = error,
+            Message::AgentStatus(error) => {
+                self.agent_checked = true;
+                self.agent_error = error;
+            }
             Message::Open(id) => {
                 let Some(conversation) = self.sidebar.conversation(&id) else {
                     return Task::none();
@@ -384,6 +412,7 @@ impl App {
                     session.set_focused(false);
                 }
             }
+            Message::ToggleSidebar => self.sidebar_expanded = !self.sidebar_expanded,
             Message::Terminal(event) => {
                 if let Some(session) = self
                     .terminals
@@ -524,6 +553,7 @@ impl App {
     /// The app with the `mode` palette instead of the default (dark).
     pub fn with_theme(mut self, mode: theme::Mode) -> Self {
         self.theme = mode.theme();
+        self.palette = mode.palette();
         self
     }
 
@@ -533,82 +563,228 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let selected = self.selected();
-        let selected_project = self.selected_project.as_deref();
-        let mut list = column![].spacing(4);
-        for entry in &self.sidebar.projects {
-            list = list.push(project_header(
-                &entry.project.name,
-                Some(entry.project.id.as_str()),
-                selected_project,
+        let p = self.palette;
+        let card = container(self.panel_view())
+            .style(styles::card(p))
+            .width(Fill)
+            .height(Fill);
+        container(row![
+            self.sidebar_view(),
+            container(card).padding(Padding {
+                top: 8.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 0.0,
+            })
+        ])
+        .style(styles::shell(p))
+        .width(Fill)
+        .height(Fill)
+        .into()
+    }
+
+    /// Talo's `talo-sidebar`, on the window background: the fold button, the sections, then
+    /// (unfolded) `Projects` and `Recent chats`, and at the bottom the OpenCode status line and
+    /// `Settings`. Folded, it is the column of icons.
+    fn sidebar_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let expanded = self.sidebar_expanded;
+        let label = |name| expanded.then_some(name);
+        let fold = if expanded {
+            Icon::PanelClose
+        } else {
+            Icon::PanelOpen
+        };
+        let mut sidebar = column![
+            container(nav_button(
+                p,
+                fold,
+                None,
+                false,
+                Some(Message::ToggleSidebar)
+            ))
+            .height(40)
+            .padding([0, 8])
+            .align_y(Center),
+            column![
+                // Only `Chat` exists in this app: it is the active section.
+                nav_button(p, Icon::Chat, label("Chat"), true, None),
+                nav_button(p, Icon::Repository, label("Repository"), false, None),
+                nav_button(p, Icon::Agents, label("Agents"), false, None),
+                nav_button(p, Icon::Projects, label("Projects"), false, None),
+            ]
+            .spacing(4)
+            .padding([0, 8]),
+        ];
+        sidebar = if expanded {
+            sidebar.push(
+                scrollable(self.sidebar_details())
+                    .style(styles::scrollbar(p))
+                    .height(Fill),
+            )
+        } else {
+            sidebar.push(space::vertical())
+        };
+
+        let dot = if self.opencode_state() == "ready" {
+            styles::EMERALD_400
+        } else {
+            p.muted_foreground
+        };
+        let mut status = row![
+            container(space())
+                .width(6)
+                .height(6)
+                .style(styles::dot(dot))
+        ]
+        .spacing(21)
+        .align_y(Center);
+        if expanded {
+            status = status.push(text(self.opencode_label()).size(12));
+        }
+        let mut bottom = column![];
+        if expanded {
+            bottom = bottom.push(rule::horizontal(1).style(styles::divider(p.sidebar_border)));
+        }
+        bottom = bottom
+            .push(
+                container(status)
+                    .height(32)
+                    .padding([0, 13])
+                    .align_y(Center)
+                    .style(styles::tinted(p.muted_foreground)),
+            )
+            .push(nav_button(
+                p,
+                Icon::Settings,
+                label("Settings"),
+                false,
+                None,
             ));
-            list = list.extend(
-                entry
-                    .conversations
-                    .iter()
-                    .map(|conversation| conversation_item(conversation, selected)),
+        sidebar = sidebar.push(container(bottom).padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        }));
+        container(sidebar)
+            .width(if expanded {
+                SIDEBAR_EXPANDED
+            } else {
+                SIDEBAR_FOLDED
+            })
+            .height(Fill)
+            .into()
+    }
+
+    /// The unfolded sidebar's `Projects` and `Recent chats`.
+    fn sidebar_details(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let heading = |label| {
+            text(label)
+                .size(12)
+                .font(medium())
+                .color(p.sidebar_foreground)
+        };
+        let selected_project = self.selected_project.as_deref();
+        let mut projects = column![heading("Projects"), space().height(12)].spacing(2);
+        if self.sidebar.projects.is_empty() {
+            projects = projects.push(
+                container(
+                    row![icon(Icon::Folder, 14.0), text("No projects yet").size(12)]
+                        .spacing(8)
+                        .align_y(Center),
+                )
+                .padding([0, 2])
+                .style(styles::tinted(p.muted_foreground)),
             );
         }
-        list = list.push(project_header(UNASSIGNED, None, selected_project));
-        list = list.extend(
+        for entry in &self.sidebar.projects {
+            let id = entry.project.id.as_str();
+            projects = projects.push(
+                button(
+                    row![
+                        icon(Icon::Folder, 14.0),
+                        text(truncate(&entry.project.name, SIDEBAR_TITLE_CHARS)).size(12)
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .width(Fill)
+                .padding([6, 8])
+                .style(styles::list_item(p, selected_project == Some(id)))
+                .on_press(project_click(id, selected_project)),
+            );
+        }
+        let mut recent = column![heading("Recent chats"), space().height(8)].spacing(2);
+        recent = recent.extend(
             self.sidebar
-                .unassigned
-                .iter()
-                .map(|conversation| conversation_item(conversation, selected)),
+                .recent_chats()
+                .into_iter()
+                .map(|conversation| chat_row(p, conversation, self.selected())),
         );
-        let sidebar = container(scrollable(list.padding(12)))
-            .width(260)
-            .height(Fill);
+        column![projects, space().height(32), recent]
+            .padding(Padding {
+                top: 36.0,
+                right: 20.0,
+                bottom: 4.0,
+                left: 20.0,
+            })
+            .into()
+    }
 
+    /// Inside the central card: the banners and the chat, then the terminal panel (Cmd+J).
+    fn panel_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
         let mut center = column![].spacing(12);
         for banner in [&self.agent_error, &self.sidebar_error, &self.notice]
             .into_iter()
             .flatten()
         {
-            center = center.push(text(banner));
+            center = center.push(banner_view(p, banner));
         }
-        let mut center = center.push(match (&self.error, &self.chat) {
-            (Some(error), _) => text(error).into(),
+        center = center.push(match (&self.error, &self.chat) {
+            (Some(error), _) => banner_view(p, error),
             (None, Some(chat)) => self.chat_view(chat),
-            (None, None) => Element::from(text("")),
+            (None, None) => space().into(),
         });
+        let mut panel = column![container(center).padding(24).height(Fill)];
         if let Some(session) = self
             .selected()
             .filter(|_| self.terminal_visible && self.error.is_none())
             .and_then(|id| self.terminals.get(id))
         {
-            center = center.push(rule::horizontal(1));
+            let mut terminal = column![].spacing(6);
             if session.is_closed() {
-                center = center.push(text(TERMINAL_CLOSED).size(12));
+                terminal = terminal.push(text(TERMINAL_CLOSED).size(12).color(p.muted_foreground));
             }
-            center = center.push(
+            terminal = terminal.push(
                 container(terminal_view(session).map(Message::Terminal))
                     .height(280)
                     .width(Fill),
             );
+            panel = panel
+                .push(rule::horizontal(1).style(styles::divider(p.border)))
+                .push(container(terminal).padding([12, 18]));
         }
-        row![
-            sidebar,
-            rule::vertical(1),
-            container(center).padding(12).width(Fill)
-        ]
-        .into()
+        panel.into()
     }
 
     fn chat_view<'a>(&'a self, chat: &'a Chat) -> Element<'a, Message> {
+        let p = self.palette;
         let bold = font::Font {
             weight: font::Weight::Bold,
             ..font::Font::DEFAULT
         };
         let mut header = column![text(&chat.conversation.title).size(20)].spacing(2);
         if let Some(location) = location(&chat.conversation) {
-            header = header.push(text(location).size(13));
+            header = header.push(text(location).size(13).color(p.muted_foreground));
         }
         let mut messages = column![].spacing(12);
         for message in &chat.messages {
             let mut author = row![text(role_label(message.role)).font(bold)].spacing(8);
             if let Some(label) = status_label(message.status) {
-                author = author.push(text(label).size(12));
+                author = author.push(text(label).size(12).color(p.muted_foreground));
             }
             let entry = column![author, text(&message.content)].spacing(2);
             // Replies are indented so user and assistant read apart.
@@ -622,15 +798,17 @@ impl App {
         messages = messages.extend(
             chat.activity
                 .iter()
-                .map(|line| Element::from(text(line).size(12))),
+                .map(|line| Element::from(text(line).size(12).color(p.muted_foreground))),
         );
         if let Some(error) = &chat.error {
-            messages = messages.push(text(error));
+            messages = messages.push(banner_view(p, error));
         }
 
         let mut composer = iced::widget::text_editor(&self.composer)
             .placeholder("Escribe un mensaje…")
             .height(80)
+            .padding(12)
+            .style(styles::composer(p))
             .key_binding(composer_binding);
         if self.composer_enabled() {
             composer = composer.on_action(Message::Edit);
@@ -642,9 +820,13 @@ impl App {
         };
         column![
             header,
-            rule::horizontal(1),
-            scrollable(messages).height(Fill),
-            row![composer, action].spacing(8)
+            rule::horizontal(1).style(styles::divider(p.border)),
+            scrollable(messages)
+                .style(styles::scrollbar(p))
+                .height(Fill),
+            row![composer, action.padding([8, 14]).style(styles::primary(p))]
+                .spacing(8)
+                .align_y(Center)
         ]
         .spacing(12)
         .into()
@@ -720,6 +902,25 @@ impl App {
     /// The `OpenCode no está disponible: <error>` banner, if shown.
     pub fn agent_error(&self) -> Option<&str> {
         self.agent_error.as_deref()
+    }
+
+    /// Whether the sidebar is unfolded (the default) or folded to its icon column.
+    pub fn sidebar_expanded(&self) -> bool {
+        self.sidebar_expanded
+    }
+
+    /// The sidebar's status line, `OpenCode · <estado>`: `checking` until the startup check
+    /// answers, then `ready`, or `error` when the `OpenCode no está disponible` banner shows.
+    pub fn opencode_label(&self) -> String {
+        format!("OpenCode · {}", self.opencode_state())
+    }
+
+    fn opencode_state(&self) -> &'static str {
+        match (self.agent_checked, &self.agent_error) {
+            (false, _) => "checking",
+            (true, None) => "ready",
+            (true, Some(_)) => "error",
+        }
     }
 
     /// The error shown in the window, if any.
@@ -907,39 +1108,138 @@ pub fn status_label(status: MessageStatus) -> Option<&'static str> {
     }
 }
 
-/// A project header; a click selects it as the project of new conversations.
-fn project_header<'a>(
-    name: &'a str,
-    project_id: Option<&str>,
-    selected_project: Option<&str>,
-) -> Element<'a, Message> {
-    let style = if project_id == selected_project {
-        button::secondary
-    } else {
-        button::text
+/// Width of the unfolded sidebar (Talo's `.talo-sidebar-slot[data-expanded]`: 14rem) and of the
+/// folded icon column (48 px).
+const SIDEBAR_EXPANDED: f32 = 224.0;
+const SIDEBAR_FOLDED: f32 = 48.0;
+
+/// Characters of a sidebar title (project, conversation, branch) before it is cut with `…`.
+pub const SIDEBAR_TITLE_CHARS: usize = 20;
+
+/// `text` cut to `max_chars` characters (not bytes), the last one `…`; unchanged if it fits.
+/// iced 0.14 text has no ellipsis, so the sidebar cuts by characters.
+pub fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// The message of a click on a project row: it selects that project for Cmd+N, or no project
+/// when it was already selected (#13's `Sin proyecto` header is gone).
+pub fn project_click(project_id: &str, selected_project: Option<&str>) -> Message {
+    Message::SelectProject((selected_project != Some(project_id)).then(|| project_id.to_owned()))
+}
+
+fn medium() -> font::Font {
+    font::Font {
+        weight: font::Weight::Medium,
+        ..font::Font::DEFAULT
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Icon {
+    PanelClose,
+    PanelOpen,
+    Chat,
+    Repository,
+    Agents,
+    Projects,
+    Folder,
+    Branch,
+    Settings,
+}
+
+/// The one place icons are drawn, in the text color of their button or container. Placeholder
+/// glyphs for now; HU #15 T4 draws Talo's Lucide SVGs here.
+fn icon<'a>(kind: Icon, size: f32) -> Element<'a, Message> {
+    let glyph = match kind {
+        Icon::PanelClose => "⇤",
+        Icon::PanelOpen => "⇥",
+        Icon::Chat => "▢",
+        Icon::Repository => "⑂",
+        Icon::Agents => "◎",
+        Icon::Projects => "▦",
+        Icon::Folder => "▭",
+        Icon::Branch => "⑂",
+        Icon::Settings => "⚙",
     };
-    button(text(name).size(15))
-        .width(Fill)
-        .padding([2, 4])
-        .style(style)
-        .on_press(Message::SelectProject(project_id.map(str::to_owned)))
+    text(glyph).size(size).width(size).align_x(Center).into()
+}
+
+/// A sidebar section, the fold button or `Settings`: 32 pt high, icon then label; without a
+/// label (folded sidebar, fold button) a 32 pt square.
+fn nav_button<'a>(
+    p: &'static theme::Palette,
+    kind: Icon,
+    label: Option<&'a str>,
+    active: bool,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let mut content = row![icon(kind, 14.0)]
+        .spacing(18)
+        .height(Fill)
+        .align_y(Center);
+    if let Some(label) = label {
+        content = content.push(text(label).size(13).font(medium()));
+    }
+    button(content)
+        .height(32)
+        .width(if label.is_some() {
+            Length::Fill
+        } else {
+            Length::Fixed(32.0)
+        })
+        .padding([0, 9])
+        .style(styles::nav_item(p, active))
+        .on_press_maybe(on_press)
         .into()
 }
 
-fn conversation_item<'a>(
+/// A `Recent chats` row: icon and title, and the branch below when it has one; a click opens it.
+fn chat_row<'a>(
+    p: &'static theme::Palette,
     conversation: &'a Conversation,
     selected: Option<&str>,
 ) -> Element<'a, Message> {
-    let style = if selected == Some(conversation.id.as_str()) {
-        button::primary
-    } else {
-        button::text
-    };
-    button(text(&conversation.title).size(13))
+    let active = selected == Some(conversation.id.as_str());
+    let title = text(truncate(&conversation.title, SIDEBAR_TITLE_CHARS)).size(12);
+    let title = if active { title.font(medium()) } else { title };
+    let mut content = column![
+        row![icon(Icon::Chat, 14.0), title]
+            .spacing(8)
+            .align_y(Center)
+    ]
+    .spacing(2);
+    if let Some(branch) = &conversation.branch {
+        content = content.push(
+            container(
+                row![
+                    icon(Icon::Branch, 14.0),
+                    text(truncate(branch, SIDEBAR_TITLE_CHARS)).size(11)
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .style(styles::tinted(styles::faded(p.muted_foreground, 0.75))),
+        );
+    }
+    button(content)
         .width(Fill)
-        .padding([2, 12])
-        .style(style)
+        .padding(8)
+        .style(styles::list_item(p, active))
         .on_press(Message::Open(conversation.id.clone()))
+        .into()
+}
+
+/// An error or notice in the central card.
+fn banner_view<'a>(p: &'static theme::Palette, message: &'a str) -> Element<'a, Message> {
+    container(text(message).size(13))
+        .padding([10, 14])
+        .width(Fill)
+        .style(styles::banner(p))
         .into()
 }
 

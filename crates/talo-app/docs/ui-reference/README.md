@@ -11,6 +11,10 @@ Captures of the Tauri Talo to compare the native app with, screen by screen
 | `talo-tauri-dark-conversation.png` | Tauri Talo, dark, with the `Extraer talo-core` conversation open (code block, interrupted reply). |
 | `seed.sql` | The test data of both captures: one project (`Talo nativo`), three conversations (two in the project, `Ideas sueltas` without one), one with a `toml` code block and an interrupted assistant message. |
 
+Both captures were downscaled from Retina (2x) to 1470 px wide (1x) with
+`sips --resampleWidth 1470` to keep the repo light; `talo-tauri-dark-conversation.png` is still
+about 1 MB because of the photo background.
+
 The captures come from an isolated build of Talo (commit `ab2ebb1`) with another bundle
 identifier (`app.talo.desktop.reference`), so they did not touch real data. That Talo stays dark
 even with macOS in light mode. The rocket image behind the chat is a chat background chosen by the

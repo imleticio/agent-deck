@@ -3,8 +3,8 @@
 The native Talo app ([#13](https://github.com/imleticio/agent-deck/issues/13)): a window on
 [iced](https://iced.rs) 0.14 that joins [`talo-core`](../talo-core) (projects, conversations,
 messages and the OpenCode agent) and [`talo-terminal`](../talo-terminal) (a libghostty-vt terminal).
-It is the functional skeleton: sidebar, chat and a terminal per conversation. The visual design
-comes later.
+Sidebar, chat and a terminal per conversation, with Talo's look being added in
+[#15](https://github.com/imleticio/agent-deck/issues/15) (colors, `app-shell` layout).
 
 ## Run
 
@@ -23,9 +23,14 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
 
 ## What it does
 
-- **Sidebar**: the projects with their conversations, and `Sin proyecto` for the rest. A click on
-  a conversation opens it; a click on a project header (or `Sin proyecto`) selects where new
-  conversations go.
+- **Sidebar** (Talo's `app-shell`): the fold button on top (unfolded by default; folded it is a
+  column of icons), the sections `Chat` (active), `Repository`, `Agents` and `Projects` (no
+  action yet), then `Projects` (or `No projects yet`) and `Recent chats`: every conversation, with
+  or without a project, last updated first, its title cut with `…` and its branch below. At the
+  bottom, `OpenCode · checking|ready|error` and `Settings` (no action yet). A click on a
+  conversation opens it (highlighted); a click on a project selects it for new conversations, a
+  second click selects no project.
+- **Central panel**: a card with Talo's radius and border, holding the chat and the terminal.
 - **Chat**: title, repo and branch (`~/dev/api · main`), and the messages in order (`Tú`,
   `Asistente`; `Interrumpido` on interrupted replies). The reply streams in while OpenCode writes
   it; tool, task, status and attention events show as one line each.
@@ -73,7 +78,7 @@ drawing of the terminal are checked by hand.
 
 ## Out of scope
 
-The visual design (colors, type, icons, chat backgrounds); creating, renaming or deleting projects;
+Chat backgrounds and the other parts of #15's out of scope; creating, renaming or deleting projects;
 renaming or deleting conversations; model picker, skills, file mentions and the GitHub panel;
 switching branches; detailed tool/task/attention views; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications
