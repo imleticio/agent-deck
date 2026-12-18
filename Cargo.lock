@@ -3161,8 +3161,11 @@ dependencies = [
 name = "talo-app"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
+ "axum",
  "iced",
  "iced_runtime",
+ "serde_json",
  "talo-core",
  "talo-terminal",
  "tempfile",

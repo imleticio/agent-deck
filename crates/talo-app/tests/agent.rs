@@ -1,0 +1,363 @@
+//! S3/S7: sending a message and stopping a run, against a fake OpenCode server.
+//!
+//! `TALO_OPENCODE_ENDPOINT` is process-wide and read by `Core::initialize`, so every test that
+//! talks to OpenCode lives in this binary and shares one fake server, started once (see
+//! [`fake`]) before any test creates a `Core`. The unavailable case needs a different endpoint
+//! and `PATH`, so it has its own binary (`tests/opencode_unavailable.rs`).
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use axum::Router;
+use axum::response::sse::{Event, Sse};
+use axum::routing::{get, post};
+use common::{boot, run};
+use iced::Task;
+use iced::futures::stream::{self, BoxStream};
+use iced::futures::{StreamExt, future};
+use iced::keyboard::{Key, Modifiers, key};
+use iced::widget::text_editor::{self, Binding, Edit, KeyPress, Status};
+use iced_runtime::Action;
+use serde_json::json;
+use talo_app::{App, Message, composer_binding, status_label};
+use talo_core::Core;
+use talo_core::models::{MessageRole, MessageStatus};
+use tempfile::tempdir;
+use tokio::sync::broadcast;
+
+struct Fake {
+    aborted: Arc<Mutex<Vec<String>>>,
+}
+
+/// Fake OpenCode on its own thread and runtime, so it outlives each test's runtime. Each
+/// `POST /session` gets a new id. A prompt streams `Hola` and ` mundo` and goes idle, except a
+/// prompt containing `lento`, which streams `Pensando` and never finishes (until aborted).
+fn fake() -> &'static Fake {
+    static FAKE: OnceLock<Fake> = OnceLock::new();
+    FAKE.get_or_init(|| {
+        let aborted = Arc::new(Mutex::new(Vec::new()));
+        let recorded = aborted.clone();
+        let (url_sender, url) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                url_sender
+                    .send(format!("http://{}", listener.local_addr().unwrap()))
+                    .unwrap();
+                axum::serve(listener, router(recorded)).await.unwrap();
+            });
+        });
+        let url = url.recv().unwrap();
+        // SAFETY: set once, inside the OnceLock, before any test of this binary creates a Core
+        // (every test calls `fake()` first); nothing else in this process reads it meanwhile.
+        unsafe { std::env::set_var("TALO_OPENCODE_ENDPOINT", &url) };
+        Fake { aborted }
+    })
+}
+
+fn router(aborted: Arc<Mutex<Vec<String>>>) -> Router {
+    let (events, _) = broadcast::channel::<String>(64);
+    let prompt_events = events.clone();
+    let sessions = Arc::new(AtomicUsize::new(0));
+    Router::new()
+        .route(
+            "/global/health",
+            get(|| async { axum::Json(json!({"healthy": true, "version": "test"})) }),
+        )
+        .route(
+            "/session",
+            post(move || {
+                let id = sessions.fetch_add(1, Ordering::SeqCst) + 1;
+                async move { axum::Json(json!({"id": format!("ses_{id}")})) }
+            }),
+        )
+        .route(
+            "/session/{id}",
+            get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                axum::Json(json!({"id": id}))
+            }),
+        )
+        .route(
+            "/session/{id}/prompt_async",
+            post(
+                move |axum::extract::Path(id): axum::extract::Path<String>, body: String| async move {
+                    let message = format!("msg_{id}");
+                    let info = json!({"id": message, "sessionID": id, "role": "assistant"});
+                    let delta = |text: &str| json!({"type":"message.part.delta","properties":{"sessionID": id,"messageID": message,"partID":"part_1","field":"text","delta": text}});
+                    let mut sent = vec![json!({"type":"message.updated","properties":{"info": info}})];
+                    if body.contains("lento") {
+                        sent.push(delta("Pensando"));
+                    } else {
+                        sent.push(delta("Hola"));
+                        sent.push(delta(" mundo"));
+                        sent.push(json!({"type":"session.idle","properties":{"sessionID": id}}));
+                    }
+                    for event in sent {
+                        let _ = prompt_events.send(event.to_string());
+                    }
+                    axum::http::StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .route(
+            "/session/{id}/abort",
+            post(move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                aborted.lock().unwrap().push(id);
+                axum::Json(json!(true))
+            }),
+        )
+        .route(
+            "/event",
+            get(move || {
+                let mut receiver = events.subscribe();
+                async move {
+                    Sse::new(async_stream::stream! {
+                        yield Ok::<_, std::convert::Infallible>(Event::default().data(json!({"type":"server.connected","properties":{}}).to_string()));
+                        while let Ok(event) = receiver.recv().await {
+                            yield Ok(Event::default().data(event));
+                        }
+                    })
+                }
+            }),
+        )
+}
+
+fn outputs(task: Task<Message>) -> BoxStream<'static, Message> {
+    match iced_runtime::task::into_stream(task) {
+        Some(actions) => actions
+            .filter_map(|action| {
+                future::ready(match action {
+                    Action::Output(message) => Some(message),
+                    _ => None,
+                })
+            })
+            .boxed(),
+        None => stream::empty().boxed(),
+    }
+}
+
+fn type_text(app: &mut App, value: &str) {
+    let _ = app.update(Message::Edit(text_editor::Action::Edit(Edit::Paste(
+        Arc::new(value.to_owned()),
+    ))));
+}
+
+fn shown(app: &App) -> Vec<(MessageRole, String, MessageStatus)> {
+    app.chat()
+        .unwrap()
+        .messages
+        .iter()
+        .map(|message| (message.role, message.content.clone(), message.status))
+        .collect()
+}
+
+fn roles_and_text(app: &App) -> Vec<(&'static str, String)> {
+    shown(app)
+        .into_iter()
+        .map(|(role, content, _)| (talo_app::role_label(role), content))
+        .collect()
+}
+
+async fn open(app: &mut App, id: &str) {
+    let task = app.update(Message::Open(id.to_owned()));
+    run(app, task).await;
+}
+
+#[tokio::test]
+async fn s3_sending_shows_my_message_at_once_streams_the_reply_and_keeps_both_saved() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Charla".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    assert_eq!(app.agent_error(), None);
+    open(&mut app, &chat.id).await;
+    assert!(app.can_send());
+
+    type_text(&mut app, "hola");
+    assert_eq!(app.composer_text(), "hola");
+    let mut sending = outputs(app.update(Message::Send));
+
+    // My message is shown before anything comes back, and the reply starts empty.
+    assert_eq!(
+        roles_and_text(&app),
+        vec![("Tú", "hola".into()), ("Asistente", String::new())]
+    );
+    assert_eq!(app.composer_text(), "");
+    assert!(app.is_running());
+    assert!(!app.can_send());
+
+    // The reply grows with each Delta.
+    let mut replies = Vec::new();
+    let mut follow_up = Vec::new();
+    while let Some(message) = sending.next().await {
+        follow_up.push(app.update(message));
+        let reply = shown(&app).last().unwrap().1.clone();
+        if replies.last() != Some(&reply) {
+            replies.push(reply);
+        }
+    }
+    assert_eq!(replies, vec!["", "Hola", "Hola mundo"]);
+    for task in follow_up {
+        run(&mut app, task).await;
+    }
+
+    assert!(!app.is_running());
+    assert!(app.can_send());
+    assert_eq!(app.chat().unwrap().error, None);
+    let expected = vec![
+        (
+            MessageRole::User,
+            "hola".to_owned(),
+            MessageStatus::Completed,
+        ),
+        (
+            MessageRole::Assistant,
+            "Hola mundo".to_owned(),
+            MessageStatus::Completed,
+        ),
+    ];
+    let as_tuple = |messages: Vec<talo_core::models::Message>| {
+        messages
+            .into_iter()
+            .map(|message| (message.role, message.content, message.status))
+            .collect::<Vec<_>>()
+    };
+    let saved = core.list_messages(chat.id.clone()).await.unwrap();
+    assert_eq!(format!("{:?}", as_tuple(saved)), format!("{expected:?}"));
+    assert_eq!(format!("{:?}", shown(&app)), format!("{expected:?}"));
+
+    // A fresh app shows the same conversation.
+    let mut reopened = boot(dir.path().to_path_buf()).await;
+    open(&mut reopened, &chat.id).await;
+    assert_eq!(format!("{:?}", shown(&reopened)), format!("{expected:?}"));
+}
+
+#[tokio::test]
+async fn s3_stop_cancels_the_run_and_leaves_the_reply_interrupted() {
+    let fake = fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Lenta".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+
+    type_text(&mut app, "algo lento");
+    let mut sending = outputs(app.update(Message::Send));
+    let mut follow_up = Vec::new();
+    while shown(&app).last().unwrap().1 != "Pensando" {
+        let message = sending
+            .next()
+            .await
+            .expect("the run streams before finishing");
+        follow_up.push(app.update(message));
+    }
+    assert!(app.is_running());
+
+    let cancel = app.update(Message::Stop);
+    run(&mut app, cancel).await;
+    while let Some(message) = sending.next().await {
+        follow_up.push(app.update(message));
+    }
+    for task in follow_up {
+        run(&mut app, task).await;
+    }
+
+    let session = core.agents().get_session(chat.id.clone()).await.unwrap();
+    assert_eq!(*fake.aborted.lock().unwrap(), vec![session.external_id]);
+    assert!(!app.is_running());
+    assert!(app.can_send());
+    assert_eq!(app.chat().unwrap().error, None);
+    let reply = app.chat().unwrap().messages.last().unwrap().clone();
+    assert_eq!(reply.content, "Pensando");
+    assert_eq!(status_label(reply.status), Some("Interrumpido"));
+    let saved = core.list_messages(chat.id.clone()).await.unwrap();
+    assert_eq!(saved.last().unwrap().status, MessageStatus::Interrupted);
+}
+
+#[tokio::test]
+async fn s3_stop_does_nothing_when_no_run_is_active() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Quieta".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+
+    let stop = app.update(Message::Stop);
+    run(&mut app, stop).await;
+
+    assert!(!app.is_running());
+    assert_eq!(app.chat().unwrap().error, None);
+}
+
+#[tokio::test]
+async fn s3_an_empty_message_is_not_sent() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Vacía".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+
+    type_text(&mut app, "  \n ");
+    let send = app.update(Message::Send);
+    run(&mut app, send).await;
+
+    assert!(shown(&app).is_empty());
+    assert!(!app.is_running());
+    assert!(
+        core.list_messages(chat.id.clone())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn press(named: key::Named, modifiers: Modifiers) -> KeyPress {
+    KeyPress {
+        key: Key::Named(named),
+        modified_key: Key::Named(named),
+        physical_key: key::Physical::Code(match named {
+            key::Named::Enter => key::Code::Enter,
+            _ => key::Code::Escape,
+        }),
+        modifiers,
+        text: None,
+        status: Status::Focused { is_hovered: false },
+    }
+}
+
+#[test]
+fn s3_enter_sends_shift_enter_adds_a_line_and_escape_stops() {
+    assert!(matches!(
+        composer_binding(press(key::Named::Enter, Modifiers::empty())),
+        Some(Binding::Custom(Message::Send))
+    ));
+    assert!(matches!(
+        composer_binding(press(key::Named::Enter, Modifiers::SHIFT)),
+        Some(Binding::Enter)
+    ));
+    assert!(matches!(
+        composer_binding(press(key::Named::Escape, Modifiers::empty())),
+        Some(Binding::Custom(Message::Stop))
+    ));
+}

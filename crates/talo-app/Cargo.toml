@@ -23,6 +23,10 @@ iced = { version = "0.14.0", default-features = false, features = ["wgpu", "adva
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
+# Fake OpenCode server, as in talo-core/tests/core.rs.
+axum = "0.8"
+async-stream = "0.3"
+serde_json = "1"
 # Runs the app's Tasks in tests without a window (iced does not re-export it).
 iced_runtime = "0.14.0"
