@@ -32,6 +32,11 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   conversation opens it (highlighted); a click on a project selects it for new conversations, a
   second click selects no project.
 - **Central panel**: a card with Talo's radius and border, holding the chat and the terminal.
+- **Glass** (macOS, dark palette): like Talo, the window is transparent over an
+  `NSVisualEffectView`, and the sidebar and the margins around the card are tinted
+  `rgb(13 15 20 / 0.85)`, so the blurred desktop shows through them. With "Reducir transparencia"
+  on (read at launch), in the light palette or on other systems, they are the solid `sidebar`
+  color.
 - **Chat** (Talo's `chat-message`): title, repo and branch (`~/dev/api · main`), and the messages
   in order in a centered column (672 pt at most): mine as bubbles on the right, the replies as
   markdown on the left (inline code, code blocks with their language, highlighted);

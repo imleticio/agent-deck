@@ -25,6 +25,11 @@ iced = { version = "0.14.0", default-features = false, features = ["wgpu", "adva
 # Native folder picker for Cmd+N (async, in a Task).
 rfd = "0.18.0"
 
+# The macOS glass (HU #15 CA6): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSGraphics", "NSResponder", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
+
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }

@@ -26,6 +26,7 @@ use talo_core::models::{
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
+pub mod glass;
 pub mod icons;
 mod styles;
 
@@ -226,6 +227,8 @@ pub enum Message {
     Terminal(talo_terminal::Event),
     /// The sidebar's top button: fold it to its icon column or unfold it.
     ToggleSidebar,
+    /// The window opened: with glass, the effect view goes behind it.
+    WindowOpened(iced::window::Id),
     /// A click on a link in a reply. Links are not opened yet: it does nothing.
     Link(markdown::Uri),
     /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
@@ -267,6 +270,8 @@ pub struct App {
     sidebar_expanded: bool,
     /// The startup OpenCode check answered (`AgentStatus`).
     agent_checked: bool,
+    /// What is behind the content: the macOS glass or the solid sidebar color.
+    backdrop: glass::Backdrop,
 }
 
 impl App {
@@ -305,6 +310,7 @@ impl App {
             palette: theme::Mode::default().palette(),
             sidebar_expanded: true,
             agent_checked: false,
+            backdrop: glass::Backdrop::default(),
         };
         let Some(data_dir) = data_dir else {
             app.error = Some("No se encontró la carpeta de datos del usuario".into());
@@ -517,6 +523,11 @@ impl App {
             }
             Message::ToggleSidebar => self.sidebar_expanded = !self.sidebar_expanded,
             Message::Link(_) => {}
+            Message::WindowOpened(id) => {
+                if self.backdrop == glass::Backdrop::Glass {
+                    return iced::window::run(id, glass::install).discard();
+                }
+            }
             Message::FlushMarkdown => {
                 if let Some(chat) = self.chat.as_mut().filter(|chat| chat.pending() > 0) {
                     chat.parse_last();
@@ -656,17 +667,17 @@ impl App {
     }
 
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
-    /// While a streaming reply has an unparsed tail, a [`MARKDOWN_FLUSH`] tick parses it.
+    /// While a streaming reply has an unparsed tail, a [`MARKDOWN_FLUSH`] tick parses it; with
+    /// glass, the window's opening puts the effect view in.
     pub fn subscription(&self) -> Subscription<Message> {
-        let keys = keyboard::listen().filter_map(shortcut);
+        let mut subscriptions = vec![keyboard::listen().filter_map(shortcut)];
         if self.markdown_pending() {
-            Subscription::batch([
-                keys,
-                iced::time::every(MARKDOWN_FLUSH).map(|_| Message::FlushMarkdown),
-            ])
-        } else {
-            keys
+            subscriptions.push(iced::time::every(MARKDOWN_FLUSH).map(|_| Message::FlushMarkdown));
         }
+        if self.backdrop == glass::Backdrop::Glass {
+            subscriptions.push(iced::window::open_events().map(Message::WindowOpened));
+        }
+        Subscription::batch(subscriptions)
     }
 
     /// The open conversation's streaming reply has text not parsed as markdown yet.
@@ -679,6 +690,46 @@ impl App {
         self.theme = mode.theme();
         self.palette = mode.palette();
         self
+    }
+
+    /// The app over `backdrop` (default: [`glass::Backdrop::Solid`]). With glass, the window must
+    /// be transparent; the effect view is put in when the window opens ([`Message::WindowOpened`]).
+    pub fn with_backdrop(mut self, backdrop: glass::Backdrop) -> Self {
+        self.backdrop = backdrop;
+        self
+    }
+
+    /// The window's clear color and default text: transparent over the glass, else `background`.
+    pub fn window_style(&self) -> iced::theme::Style {
+        iced::theme::Style {
+            background_color: match self.backdrop {
+                glass::Backdrop::Glass => iced::Color::TRANSPARENT,
+                glass::Backdrop::Solid => self.palette.background,
+            },
+            text_color: self.palette.foreground,
+        }
+    }
+
+    /// What the sidebar and the card's margins sit on: Talo's glass tint, or the solid `sidebar`.
+    fn sidebar_surface(&self) -> styles::Surface {
+        match self.backdrop {
+            glass::Backdrop::Glass => styles::Surface {
+                color: iced::Color {
+                    a: 1.0,
+                    ..glass::TINT
+                },
+                alpha: glass::TINT.a,
+            },
+            glass::Backdrop::Solid => styles::Surface {
+                color: self.palette.sidebar,
+                alpha: 1.0,
+            },
+        }
+    }
+
+    /// The fill of the window under the sidebar and around the central card.
+    pub fn shell_fill(&self) -> iced::Color {
+        self.sidebar_surface().fill()
     }
 
     /// Talo's theme ([`theme::Mode::theme`]): the window background and text colors.
@@ -701,7 +752,7 @@ impl App {
                 left: 0.0,
             })
         ])
-        .style(styles::shell(p))
+        .style(styles::shell(p, self.sidebar_surface()))
         .width(Fill)
         .height(Fill)
         .into()
@@ -712,6 +763,7 @@ impl App {
     /// `Settings`. Folded, it is the column of icons.
     fn sidebar_view(&self) -> Element<'_, Message> {
         let p = self.palette;
+        let surface = self.sidebar_surface();
         let expanded = self.sidebar_expanded;
         let label = |name| expanded.then_some(name);
         let fold = if expanded {
@@ -722,6 +774,7 @@ impl App {
         let mut sidebar = column![
             container(nav_button(
                 p,
+                surface,
                 fold,
                 None,
                 false,
@@ -732,10 +785,17 @@ impl App {
             .align_y(Center),
             column![
                 // Only `Chat` exists in this app: it is the active section.
-                nav_button(p, Icon::Chat, label("Chat"), true, None),
-                nav_button(p, Icon::Repository, label("Repository"), false, None),
-                nav_button(p, Icon::Agents, label("Agents"), false, None),
-                nav_button(p, Icon::Projects, label("Projects"), false, None),
+                nav_button(p, surface, Icon::Chat, label("Chat"), true, None),
+                nav_button(
+                    p,
+                    surface,
+                    Icon::Repository,
+                    label("Repository"),
+                    false,
+                    None
+                ),
+                nav_button(p, surface, Icon::Agents, label("Agents"), false, None),
+                nav_button(p, surface, Icon::Projects, label("Projects"), false, None),
             ]
             .spacing(4)
             .padding([0, 8]),
@@ -768,10 +828,8 @@ impl App {
         }
         let mut bottom = column![];
         if expanded {
-            bottom = bottom.push(
-                rule::horizontal(1)
-                    .style(styles::divider(styles::over(p.sidebar, p.sidebar_border))),
-            );
+            bottom = bottom
+                .push(rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))));
         }
         bottom = bottom
             .push(
@@ -783,6 +841,7 @@ impl App {
             )
             .push(nav_button(
                 p,
+                surface,
                 Icon::Settings,
                 label("Settings"),
                 false,
@@ -807,6 +866,7 @@ impl App {
     /// The unfolded sidebar's `Projects` and `Recent chats`.
     fn sidebar_details(&self) -> Element<'_, Message> {
         let p = self.palette;
+        let surface = self.sidebar_surface();
         let heading = |label| {
             text(label)
                 .size(12)
@@ -848,7 +908,7 @@ impl App {
                 )
                 .width(Fill)
                 .padding([6, 8])
-                .style(styles::list_item(p, selected))
+                .style(styles::list_item(p, surface, selected))
                 .on_press(project_click(id, selected_project)),
             );
         }
@@ -857,7 +917,7 @@ impl App {
             self.sidebar
                 .recent_chats()
                 .into_iter()
-                .map(|conversation| chat_row(p, conversation, self.selected())),
+                .map(|conversation| chat_row(p, surface, conversation, self.selected())),
         );
         column![projects, space().height(32), recent]
             .padding(Padding {
@@ -1348,6 +1408,7 @@ fn medium() -> font::Font {
 /// label (folded sidebar, fold button) a 32 pt square.
 fn nav_button<'a>(
     p: &'static theme::Palette,
+    surface: styles::Surface,
     kind: Icon,
     label: Option<&'a str>,
     active: bool,
@@ -1373,7 +1434,7 @@ fn nav_button<'a>(
             Length::Fixed(32.0)
         })
         .padding([0, 9])
-        .style(styles::nav_item(p, active))
+        .style(styles::nav_item(p, surface, active))
         .on_press_maybe(on_press)
         .into()
 }
@@ -1381,6 +1442,7 @@ fn nav_button<'a>(
 /// A `Recent chats` row: icon and title, and the branch below when it has one; a click opens it.
 fn chat_row<'a>(
     p: &'static theme::Palette,
+    surface: styles::Surface,
     conversation: &'a Conversation,
     selected: Option<&str>,
 ) -> Element<'a, Message> {
@@ -1394,13 +1456,8 @@ fn chat_row<'a>(
     } else {
         Icon::Chat
     };
-    let mark = container(icon(
-        mark,
-        12.0,
-        styles::mix(p.sidebar, p.muted_foreground, 0.65),
-    ))
-    .center(14);
-    let branch_color = styles::mix(p.sidebar, p.muted_foreground, 0.75);
+    let mark = container(icon(mark, 12.0, surface.text(p.muted_foreground, 0.65))).center(14);
+    let branch_color = surface.text(p.muted_foreground, 0.75);
     let mut content = column![row![mark, title].spacing(8).align_y(Center)].spacing(2);
     if let Some(branch) = &conversation.branch {
         content = content.push(
@@ -1418,7 +1475,7 @@ fn chat_row<'a>(
     button(content)
         .width(Fill)
         .padding(8)
-        .style(styles::list_item(p, active))
+        .style(styles::list_item(p, surface, active))
         .on_press(Message::Open(conversation.id.clone()))
         .into()
 }

@@ -34,6 +34,43 @@ pub fn mix(base: Color, color: Color, a: f32) -> Color {
     over(base, faded(color, a))
 }
 
+/// What the sidebar sits on: the solid `sidebar` color, or (glass) Talo's translucent tint over
+/// the macOS glass ([`crate::glass`]). Colors drawn on it are composited in sRGB over its color
+/// and keep its alpha, so the glass shows through them as much as through the sidebar itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surface {
+    pub color: Color,
+    pub alpha: f32,
+}
+
+impl Surface {
+    /// The fill of the surface itself.
+    pub fn fill(self) -> Color {
+        Color {
+            a: self.alpha,
+            ..self.color
+        }
+    }
+
+    /// `color` (with its alpha) on this surface: [`over`] its color, at its alpha.
+    pub fn on(self, color: Color) -> Color {
+        Color {
+            a: self.alpha,
+            ..over(self.color, color)
+        }
+    }
+
+    /// [`Surface::on`] with `color` at opacity `a`.
+    pub fn mix(self, color: Color, a: f32) -> Color {
+        self.on(faded(color, a))
+    }
+
+    /// An opaque text or icon color: `color` at opacity `a` over the surface's color.
+    pub fn text(self, color: Color, a: f32) -> Color {
+        mix(self.color, color, a)
+    }
+}
+
 /// The message field card's fill, `card` at 84 % on `background`; the base of what sits on it.
 fn composer_fill(p: &Palette) -> Color {
     mix(p.background, p.card, 0.84)
@@ -47,11 +84,12 @@ pub fn tinted(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The window: `talo-shell`'s `bg-sidebar`, under the sidebar and around the central card.
-pub fn shell(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+/// The window: `talo-shell`'s `bg-sidebar` (or the glass tint), under the sidebar and around the
+/// central card.
+pub fn shell(p: &'static Palette, surface: Surface) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.sidebar_foreground),
-        background: Some(p.sidebar.into()),
+        background: Some(surface.fill().into()),
         ..container::Style::default()
     }
 }
@@ -101,15 +139,16 @@ pub const EMERALD_400: Color = Color::from_rgb8(0, 212, 146);
 /// `sidebar-accent`, the rest `muted-foreground` with `sidebar-accent/60` on hover.
 pub fn nav_item(
     p: &'static Palette,
+    surface: Surface,
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (background, text_color) = if active {
-            (Some(p.sidebar_accent), p.sidebar_foreground)
+            (Some(surface.on(p.sidebar_accent)), p.sidebar_foreground)
         } else if hovered {
             (
-                Some(mix(p.sidebar, p.sidebar_accent, 0.6)),
+                Some(surface.mix(p.sidebar_accent, 0.6)),
                 p.sidebar_foreground,
             )
         } else {
@@ -129,14 +168,15 @@ pub fn nav_item(
 /// with `sidebar-accent/50` on hover.
 pub fn list_item(
     p: &'static Palette,
+    surface: Surface,
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let background = if active {
-            Some(p.sidebar_accent)
+            Some(surface.on(p.sidebar_accent))
         } else if hovered {
-            Some(mix(p.sidebar, p.sidebar_accent, 0.5))
+            Some(surface.mix(p.sidebar_accent, 0.5))
         } else {
             None
         };
