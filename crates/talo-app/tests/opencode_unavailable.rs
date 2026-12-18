@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{boot, run};
+use common::{boot_with_agent_check, run};
 use iced::widget::text_editor::{Action, Edit};
 use std::sync::Arc;
 use talo_app::Message;
@@ -36,7 +36,7 @@ async fn s6_without_opencode_the_banner_shows_and_sending_is_disabled_but_the_re
     .await
     .unwrap();
 
-    let mut app = boot(dir.path().to_path_buf()).await;
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
 
     assert_eq!(
         app.agent_error(),

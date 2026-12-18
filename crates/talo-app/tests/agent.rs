@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
-use common::{boot, run};
+use common::{boot_with_agent_check, run};
 use iced::Task;
 use iced::futures::stream::{self, BoxStream};
 use iced::futures::{StreamExt, future};
@@ -178,7 +178,7 @@ async fn s3_sending_shows_my_message_at_once_streams_the_reply_and_keeps_both_sa
         .create_conversation(None, "Charla".into(), None)
         .await
         .unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
     assert_eq!(app.agent_error(), None);
     open(&mut app, &chat.id).await;
     assert!(app.can_send());
@@ -237,7 +237,7 @@ async fn s3_sending_shows_my_message_at_once_streams_the_reply_and_keeps_both_sa
     assert_eq!(format!("{:?}", shown(&app)), format!("{expected:?}"));
 
     // A fresh app shows the same conversation.
-    let mut reopened = boot(dir.path().to_path_buf()).await;
+    let mut reopened = boot_with_agent_check(dir.path().to_path_buf()).await;
     open(&mut reopened, &chat.id).await;
     assert_eq!(format!("{:?}", shown(&reopened)), format!("{expected:?}"));
 }
@@ -251,7 +251,7 @@ async fn s3_stop_cancels_the_run_and_leaves_the_reply_interrupted() {
         .create_conversation(None, "Lenta".into(), None)
         .await
         .unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
     open(&mut app, &chat.id).await;
 
     type_text(&mut app, "algo lento");
@@ -296,7 +296,7 @@ async fn s3_stop_does_nothing_when_no_run_is_active() {
         .create_conversation(None, "Quieta".into(), None)
         .await
         .unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
     open(&mut app, &chat.id).await;
 
     let stop = app.update(Message::Stop);
@@ -315,7 +315,7 @@ async fn s3_an_empty_message_is_not_sent() {
         .create_conversation(None, "Vacía".into(), None)
         .await
         .unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
     open(&mut app, &chat.id).await;
 
     type_text(&mut app, "  \n ");

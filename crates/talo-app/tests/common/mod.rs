@@ -1,4 +1,6 @@
 //! Drives the app the way iced would, without a window.
+// Each test binary uses only some of these helpers.
+#![allow(dead_code)]
 
 use std::path::PathBuf;
 
@@ -22,8 +24,16 @@ pub async fn run(app: &mut App, task: Task<Message>) {
     }
 }
 
-/// `App::new` on `dir`, with its startup tasks run.
+/// The app on `dir` with its startup tasks run, without the OpenCode check: it never runs
+/// `opencode` nor contacts an OpenCode server, so tests do not depend on this machine.
 pub async fn boot(dir: PathBuf) -> App {
+    let (mut app, task) = App::without_agent_check(Some(dir));
+    run(&mut app, task).await;
+    app
+}
+
+/// `App::new` on `dir`, OpenCode check included, with its startup tasks run.
+pub async fn boot_with_agent_check(dir: PathBuf) -> App {
     let (mut app, task) = App::new(Some(dir));
     run(&mut app, task).await;
     app

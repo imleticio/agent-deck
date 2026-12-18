@@ -100,7 +100,17 @@ pub enum Message {
         conversation_id: String,
         error: Option<String>,
     },
+    /// A click on a project header (`None`: on `Sin proyecto`).
+    SelectProject(Option<String>),
+    /// Cmd+N: open the folder picker.
+    NewConversation,
+    /// The folder picker closed: the chosen folder, or `None` if cancelled.
+    FolderPicked(Option<PathBuf>),
+    ConversationCreated(Result<Conversation, String>),
 }
+
+/// Title of a conversation created with Cmd+N.
+pub const NEW_CONVERSATION: &str = "Nueva conversación";
 
 pub struct App {
     core: Option<Core>,
@@ -110,6 +120,11 @@ pub struct App {
     /// Conversations with a run in progress.
     running: HashSet<String>,
     agent_error: Option<String>,
+    /// Project that receives a new conversation: that of the open conversation or of the last
+    /// clicked project header, whichever happened last. `None`: no project.
+    selected_project: Option<String>,
+    /// Banner for a conversation that could not be created (talo-core's message).
+    notice: Option<String>,
     error: Option<String>,
 }
 
@@ -117,6 +132,16 @@ impl App {
     /// Opens the data in `data_dir`, starts loading the sidebar and checks OpenCode. If there is
     /// no data dir or it cannot be opened, the app starts anyway and shows the error.
     pub fn new(data_dir: Option<PathBuf>) -> (Self, Task<Message>) {
+        Self::start(data_dir, true)
+    }
+
+    /// [`App::new`] without the OpenCode check: it never runs `opencode` nor contacts an OpenCode
+    /// server at startup. For tests that must not depend on the machine's OpenCode.
+    pub fn without_agent_check(data_dir: Option<PathBuf>) -> (Self, Task<Message>) {
+        Self::start(data_dir, false)
+    }
+
+    fn start(data_dir: Option<PathBuf>, check_agent: bool) -> (Self, Task<Message>) {
         let mut app = Self {
             core: None,
             sidebar: Sidebar::default(),
@@ -124,6 +149,8 @@ impl App {
             composer: text_editor::Content::new(),
             running: HashSet::new(),
             agent_error: None,
+            selected_project: None,
+            notice: None,
             error: None,
         };
         let Some(data_dir) = data_dir else {
@@ -132,10 +159,15 @@ impl App {
         };
         match Core::initialize(data_dir.clone()) {
             Ok(core) => {
-                let task = Task::batch([
-                    Task::perform(load_sidebar(core.clone()), Message::SidebarLoaded),
-                    Task::perform(agent_status(core.clone()), Message::AgentStatus),
-                ]);
+                let sidebar = Task::perform(load_sidebar(core.clone()), Message::SidebarLoaded);
+                let task = if check_agent {
+                    Task::batch([
+                        sidebar,
+                        Task::perform(agent_status(core.clone()), Message::AgentStatus),
+                    ])
+                } else {
+                    sidebar
+                };
                 app.core = Some(core);
                 (app, task)
             }
@@ -158,6 +190,7 @@ impl App {
                 let Some(conversation) = self.sidebar.conversation(&id) else {
                     return Task::none();
                 };
+                self.selected_project = conversation.project_id.clone();
                 self.chat = Some(Chat {
                     conversation: conversation.clone(),
                     messages: Vec::new(),
@@ -240,6 +273,50 @@ impl App {
                 }
             }
             Message::Cancelled { error: None, .. } => {}
+            Message::SelectProject(project_id) => self.selected_project = project_id,
+            Message::NewConversation => {
+                if self.core.is_some() {
+                    return Task::perform(
+                        async {
+                            rfd::AsyncFileDialog::new()
+                                .set_title(NEW_CONVERSATION)
+                                .pick_folder()
+                                .await
+                                .map(|folder| folder.path().to_path_buf())
+                        },
+                        Message::FolderPicked,
+                    );
+                }
+            }
+            Message::FolderPicked(None) => {}
+            Message::FolderPicked(Some(folder)) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                self.notice = None;
+                let project_id = self.selected_project.clone();
+                return Task::perform(
+                    async move {
+                        core.create_conversation(
+                            project_id,
+                            NEW_CONVERSATION.to_owned(),
+                            Some(folder.to_string_lossy().into_owned()),
+                        )
+                        .await
+                        .map_err(|error| error.to_string())
+                    },
+                    Message::ConversationCreated,
+                );
+            }
+            Message::ConversationCreated(Ok(conversation)) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                // Refresh the sidebar, then open the new conversation from it.
+                return Task::perform(load_sidebar(core), Message::SidebarLoaded)
+                    .chain(Task::done(Message::Open(conversation.id)));
+            }
+            Message::ConversationCreated(Err(error)) => self.notice = Some(error),
         }
         Task::none()
     }
@@ -316,22 +393,21 @@ impl App {
         Task::stream(run_agent(core, id, content))
     }
 
-    /// Esc anywhere stops the open conversation's run (the message field handles its own Esc).
+    /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
     pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().filter_map(|event| match event {
-            keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(key::Named::Escape),
-                ..
-            } => Some(Message::Stop),
-            _ => None,
-        })
+        keyboard::listen().filter_map(shortcut)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
         let selected = self.selected();
+        let selected_project = self.selected_project.as_deref();
         let mut list = column![].spacing(4);
         for entry in &self.sidebar.projects {
-            list = list.push(text(&entry.project.name).size(15));
+            list = list.push(project_header(
+                &entry.project.name,
+                Some(entry.project.id.as_str()),
+                selected_project,
+            ));
             list = list.extend(
                 entry
                     .conversations
@@ -339,7 +415,7 @@ impl App {
                     .map(|conversation| conversation_item(conversation, selected)),
             );
         }
-        list = list.push(text(UNASSIGNED).size(15));
+        list = list.push(project_header(UNASSIGNED, None, selected_project));
         list = list.extend(
             self.sidebar
                 .unassigned
@@ -351,7 +427,7 @@ impl App {
             .height(Fill);
 
         let mut center = column![].spacing(12);
-        if let Some(banner) = &self.agent_error {
+        for banner in [&self.agent_error, &self.notice].into_iter().flatten() {
             center = center.push(text(banner));
         }
         let center = center.push(match (&self.error, &self.chat) {
@@ -422,6 +498,16 @@ impl App {
         .into()
     }
 
+    /// Project that receives a conversation created with Cmd+N (`None`: no project).
+    pub fn selected_project(&self) -> Option<&str> {
+        self.selected_project.as_deref()
+    }
+
+    /// Banner with talo-core's error when a new conversation could not be created.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     pub fn sidebar(&self) -> &Sidebar {
         &self.sidebar
     }
@@ -466,10 +552,39 @@ impl App {
     }
 }
 
+/// Window shortcuts: Cmd+N opens the folder picker, Esc stops the run.
+pub fn shortcut(event: keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if is_new_conversation(&key, physical_key, modifiers) {
+        return Some(Message::NewConversation);
+    }
+    matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Stop)
+}
+
+/// Cmd+N, by the key's latin letter so it works on any keyboard layout (as iced does for Cmd+C).
+fn is_new_conversation(
+    key: &keyboard::Key,
+    physical_key: key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> bool {
+    modifiers.command() && key.to_latin(physical_key) == Some('n')
+}
+
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
-/// binding), Esc stops the run.
+/// binding), Esc stops the run, Cmd+N opens the folder picker.
 pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
+        if is_new_conversation(&press.key, press.physical_key, press.modifiers) {
+            return Some(Binding::Custom(Message::NewConversation));
+        }
         match press.key.as_ref() {
             keyboard::Key::Named(key::Named::Enter) if !press.modifiers.shift() => {
                 return Some(Binding::Custom(Message::Send));
@@ -601,6 +716,25 @@ pub fn status_label(status: MessageStatus) -> Option<&'static str> {
         MessageStatus::Interrupted => Some("Interrumpido"),
         MessageStatus::Completed | MessageStatus::Streaming | MessageStatus::Failed => None,
     }
+}
+
+/// A project header; a click selects it as the project of new conversations.
+fn project_header<'a>(
+    name: &'a str,
+    project_id: Option<&str>,
+    selected_project: Option<&str>,
+) -> Element<'a, Message> {
+    let style = if project_id == selected_project {
+        button::secondary
+    } else {
+        button::text
+    };
+    button(text(name).size(15))
+        .width(Fill)
+        .padding([2, 4])
+        .style(style)
+        .on_press(Message::SelectProject(project_id.map(str::to_owned)))
+        .into()
 }
 
 fn conversation_item<'a>(

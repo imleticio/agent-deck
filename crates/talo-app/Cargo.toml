@@ -20,6 +20,8 @@ talo-terminal = { path = "../talo-terminal" }
 # tokio::task::spawn_blocking, so iced's executor must be a tokio runtime
 # ("tokio" takes precedence over talo-terminal's "thread-pool").
 iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio"] }
+# Native folder picker for Cmd+N (async, in a Task).
+rfd = "0.18.0"
 
 [dev-dependencies]
 tempfile = "3"
