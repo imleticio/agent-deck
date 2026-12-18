@@ -3,9 +3,10 @@
 //! temp home; the real home is never read.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use ghostty_vt::style::Palette;
@@ -305,6 +306,76 @@ fn s14_print_config_of_the_defaults() {
         &c,
     );
     assert_eq!(c.print(), expected);
+}
+
+/// The `standalone` example binary. Cargo gives tests the path of `[[bin]]`
+/// targets only (`CARGO_BIN_EXE_*`), not of examples, so build it once per
+/// test run with the same cargo and profile as this test and take the path
+/// cargo reports for it.
+fn standalone() -> &'static Path {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    EXE.get_or_init(|| {
+        // target/<profile dir>/deps/<this test>
+        let me = std::env::current_exe().unwrap();
+        let profile = match me.parent().and_then(Path::parent).and_then(Path::file_name) {
+            Some(dir) if dir == "debug" => "dev".to_string(),
+            Some(dir) => dir.to_string_lossy().into_owned(),
+            None => "dev".to_string(),
+        };
+        let out = Command::new(env!("CARGO"))
+            .args(["build", "--quiet", "-p", "talo-terminal", "--example", "standalone"])
+            .args(["--profile", &profile, "--message-format=json"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "building the standalone example failed:\n{stdout}\n{stderr}");
+        // The compiler-artifact message of the example carries its path.
+        let exe = stdout
+            .lines()
+            .filter(|l| l.contains("\"reason\":\"compiler-artifact\"") && l.contains("\"name\":\"standalone\""))
+            .find_map(|l| l.split("\"executable\":\"").nth(1)?.split('"').next())
+            .expect("cargo reports the standalone executable");
+        PathBuf::from(exe)
+    })
+}
+
+#[test]
+fn s14_binary_print_config_prints_and_exits_without_a_window() {
+    let home = Home::new();
+    home.write(XDG, ISSUE_XDG).write(APP, &issue_app_support());
+    let exe = standalone();
+    let started = Instant::now();
+    let out = Command::new(exe)
+        .arg("--print-config")
+        .env("HOME", &home.0)
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5), "it must exit, not open a window");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), home.load().print());
+}
+
+#[test]
+fn s15_binary_warns_on_stderr_and_prints_the_default() {
+    let home = Home::new();
+    home.write(XDG, "\nfont-size = abc\n");
+    let out = Command::new(standalone())
+        .arg("--print-config")
+        .env("HOME", &home.0)
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "Valor inválido en ~/.config/ghostty/config:2: font-size = abc\n"
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("font-size   = 13                          (default)\n"), "{stdout}");
 }
 
 #[test]
