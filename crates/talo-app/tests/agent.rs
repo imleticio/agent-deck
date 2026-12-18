@@ -56,7 +56,13 @@ fn fake() -> &'static Fake {
         let url = url.recv().unwrap();
         // SAFETY: set once, inside the OnceLock, before any test of this binary creates a Core
         // (every test calls `fake()` first); nothing else in this process reads it meanwhile.
-        unsafe { std::env::set_var("TALO_OPENCODE_ENDPOINT", &url) };
+        // The terminal test below starts a shell: /bin/sh with an empty HOME, so no user rc or
+        // terminal config is read.
+        unsafe {
+            std::env::set_var("TALO_OPENCODE_ENDPOINT", &url);
+            std::env::set_var("SHELL", "/bin/sh");
+            std::env::set_var("HOME", "/var/empty");
+        }
         Fake { aborted }
     })
 }
@@ -475,4 +481,41 @@ async fn s3_a_failed_send_gives_the_text_back_and_shows_the_error() {
         error.starts_with("No se pudo enviar el mensaje: "),
         "error: {error}"
     );
+}
+
+#[tokio::test]
+async fn s3_esc_in_a_focused_terminal_goes_to_the_shell_not_to_stop() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Terminal".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+    let (mut sending, mut follow_up) = start_slow_run(&mut app, "lento con terminal").await;
+
+    // The terminal's wake-ups are not needed here.
+    let _terminal = app.update(Message::ToggleTerminal);
+    let session = app.terminal(&chat.id).unwrap().id();
+    assert!(app.terminal(&chat.id).unwrap().is_focused());
+    let stop = app.update(Message::Stop);
+    assert!(iced_runtime::task::into_stream(stop).is_none());
+    assert!(app.is_running());
+
+    // A click outside the terminal blurs it (talo-terminal); then Stop (the button) cancels.
+    let _ = app.update(Message::Terminal(talo_terminal::Event {
+        id: session,
+        kind: talo_terminal::EventKind::Blur,
+    }));
+    let cancel = app.update(Message::Stop);
+    run(&mut app, cancel).await;
+    while let Some(message) = sending.next().await {
+        follow_up.push(app.update(message));
+    }
+    for task in follow_up {
+        run(&mut app, task).await;
+    }
+    assert!(!app.is_running());
 }

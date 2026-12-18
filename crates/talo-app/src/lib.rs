@@ -20,6 +20,8 @@ use talo_core::agents::AgentEvent;
 use talo_core::models::{
     Conversation, Message as ChatMessage, MessageRole, MessageStatus, Project,
 };
+use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
+use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 /// Sidebar heading for the conversations that belong to no project.
 pub const UNASSIGNED: &str = "Sin proyecto";
@@ -107,6 +109,10 @@ pub enum Message {
     /// The folder picker closed: the chosen folder, or `None` if cancelled.
     FolderPicked(Option<PathBuf>),
     ConversationCreated(Result<Conversation, String>),
+    /// Cmd+J: show or hide the terminal panel.
+    ToggleTerminal,
+    /// An event of a terminal session, routed to it by its id.
+    Terminal(talo_terminal::Event),
 }
 
 /// Title of a conversation created with Cmd+N.
@@ -124,6 +130,13 @@ pub struct App {
     sidebar_error: Option<String>,
     /// The folder picker is open, so Cmd+N does not open another one.
     picking_folder: bool,
+    /// One terminal per conversation (by id), started the first time it is shown and kept while
+    /// the app runs, also when another conversation is open.
+    terminals: HashMap<String, TerminalSession>,
+    /// Whether the terminal panel is shown (for every conversation).
+    terminal_visible: bool,
+    /// Terminal font and colors, loaded when the first terminal starts.
+    terminal_config: Option<TerminalConfig>,
     /// Project that receives a new conversation: that of the open conversation or of the last
     /// clicked project header, whichever happened last. `None`: no project.
     selected_project: Option<String>,
@@ -158,6 +171,9 @@ impl App {
             agent_error: None,
             sidebar_error: None,
             picking_folder: false,
+            terminals: HashMap::new(),
+            terminal_visible: false,
+            terminal_config: None,
             selected_project: None,
             notice: None,
             error: None,
@@ -210,7 +226,14 @@ impl App {
                     activity: Vec::new(),
                     error: None,
                 });
-                return self.load_messages(id);
+                // With the panel shown, the conversation's terminal is shown too, not focused
+                // (the click that opened it was on the sidebar).
+                let terminal = if self.terminal_visible {
+                    self.show_terminal(false)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([self.load_messages(id), terminal]);
             }
             Message::MessagesLoaded {
                 conversation_id,
@@ -229,6 +252,10 @@ impl App {
             Message::Edit(action) => self.composer.perform(action),
             Message::Send => return self.send(),
             Message::Stop => {
+                // Esc in a focused terminal belongs to its shell (vim, less, …).
+                if self.terminal_focused() {
+                    return Task::none();
+                }
                 let (Some(core), Some(id)) = (&self.core, self.selected()) else {
                     return Task::none();
                 };
@@ -340,8 +367,76 @@ impl App {
                     .chain(Task::done(Message::Open(conversation.id)));
             }
             Message::ConversationCreated(Err(error)) => self.notice = Some(error),
+            Message::ToggleTerminal => {
+                if self.chat.is_none() {
+                    return Task::none();
+                }
+                self.terminal_visible = !self.terminal_visible;
+                if self.terminal_visible {
+                    return self.show_terminal(true);
+                }
+                for session in self.terminals.values_mut() {
+                    session.set_focused(false);
+                }
+            }
+            Message::Terminal(event) => {
+                if let Some(session) = self
+                    .terminals
+                    .values_mut()
+                    .find(|session| session.id() == event.id)
+                {
+                    return session.update(event).map(Message::Terminal);
+                }
+            }
         }
         Task::none()
+    }
+
+    /// Shows the open conversation's terminal, starting it if it has none or its shell exited:
+    /// in the conversation's repo, or `$HOME` without one. Only that terminal may be focused;
+    /// `focus` also takes the keyboard from the message field, so keys go to one place.
+    fn show_terminal(&mut self, focus: bool) -> Task<Message> {
+        let Some(conversation) = self.chat.as_ref().map(|chat| &chat.conversation) else {
+            return Task::none();
+        };
+        let id = conversation.id.clone();
+        let mut started = Task::none();
+        if self
+            .terminals
+            .get(&id)
+            .is_none_or(TerminalSession::is_closed)
+        {
+            let config = self
+                .terminal_config
+                .get_or_insert_with(|| terminal_config::load(&Paths::from_env()))
+                .clone();
+            let (session, output) = TerminalSession::spawn(SessionOptions {
+                cwd: conversation.repository_path.as_ref().map(PathBuf::from),
+                config,
+                ..SessionOptions::default()
+            });
+            self.terminals.insert(id.clone(), session);
+            started = output.map(Message::Terminal);
+        }
+        for (conversation_id, session) in &mut self.terminals {
+            session.set_focused(focus && *conversation_id == id);
+        }
+        if focus {
+            let unfocus = iced::advanced::widget::operate(
+                iced::advanced::widget::operation::focusable::unfocus(),
+            );
+            return Task::batch([started, unfocus]);
+        }
+        started
+    }
+
+    /// The panel is shown and the open conversation's terminal has the keyboard.
+    fn terminal_focused(&self) -> bool {
+        self.terminal_visible
+            && self
+                .selected()
+                .and_then(|id| self.terminals.get(id))
+                .is_some_and(TerminalSession::is_focused)
     }
 
     /// The open chat, if it is `conversation_id`; results for another conversation are dropped.
@@ -456,11 +551,26 @@ impl App {
         {
             center = center.push(text(banner));
         }
-        let center = center.push(match (&self.error, &self.chat) {
+        let mut center = center.push(match (&self.error, &self.chat) {
             (Some(error), _) => text(error).into(),
             (None, Some(chat)) => self.chat_view(chat),
             (None, None) => Element::from(text("")),
         });
+        if let Some(session) = self
+            .selected()
+            .filter(|_| self.terminal_visible && self.error.is_none())
+            .and_then(|id| self.terminals.get(id))
+        {
+            center = center.push(rule::horizontal(1));
+            if session.is_closed() {
+                center = center.push(text(TERMINAL_CLOSED).size(12));
+            }
+            center = center.push(
+                container(terminal_view(session).map(Message::Terminal))
+                    .height(280)
+                    .width(Fill),
+            );
+        }
         row![
             sidebar,
             rule::vertical(1),
@@ -561,6 +671,16 @@ impl App {
         self.sidebar_error.as_deref()
     }
 
+    /// Whether the terminal panel is shown.
+    pub fn terminal_visible(&self) -> bool {
+        self.terminal_visible
+    }
+
+    /// The terminal session of a conversation, if it was ever shown.
+    pub fn terminal(&self, conversation_id: &str) -> Option<&TerminalSession> {
+        self.terminals.get(conversation_id)
+    }
+
     /// Text of the message field.
     pub fn composer_text(&self) -> String {
         self.composer.text()
@@ -592,7 +712,11 @@ impl App {
     }
 }
 
-/// Window shortcuts: Cmd+N opens the folder picker (not on key repeat), Esc stops the run.
+/// Shown above a terminal whose shell exited.
+pub const TERMINAL_CLOSED: &str = "La terminal terminó. Cmd+J dos veces abre otra.";
+
+/// Window shortcuts: Cmd+N opens the folder picker and Cmd+J shows or hides the terminal (not
+/// on key repeat); Esc stops the run.
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -604,28 +728,35 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     else {
         return None;
     };
-    if !repeat && is_new_conversation(&key, physical_key, modifiers) {
-        return Some(Message::NewConversation);
+    if !repeat && let Some(message) = command_shortcut(&key, physical_key, modifiers) {
+        return Some(message);
     }
     matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Stop)
 }
 
-/// Plain Cmd+N (no Shift, Alt or Ctrl), by the key's latin letter so it works on any keyboard
-/// layout (as iced does for Cmd+C).
-fn is_new_conversation(
+/// Plain Cmd+N and Cmd+J (no Shift, Alt or Ctrl), by the key's latin letter so they work on any
+/// keyboard layout (as iced does for Cmd+C).
+fn command_shortcut(
     key: &keyboard::Key,
     physical_key: key::Physical,
     modifiers: keyboard::Modifiers,
-) -> bool {
-    modifiers == keyboard::Modifiers::COMMAND && key.to_latin(physical_key) == Some('n')
+) -> Option<Message> {
+    if modifiers != keyboard::Modifiers::COMMAND {
+        return None;
+    }
+    match key.to_latin(physical_key)? {
+        'n' => Some(Message::NewConversation),
+        'j' => Some(Message::ToggleTerminal),
+        _ => None,
+    }
 }
 
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
-/// binding), Esc stops the run, Cmd+N opens the folder picker.
+/// binding), Esc stops the run, Cmd+N opens the folder picker, Cmd+J the terminal.
 pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
-        if is_new_conversation(&press.key, press.physical_key, press.modifiers) {
-            return Some(Binding::Custom(Message::NewConversation));
+        if let Some(message) = command_shortcut(&press.key, press.physical_key, press.modifiers) {
+            return Some(Binding::Custom(message));
         }
         match press.key.as_ref() {
             keyboard::Key::Named(key::Named::Enter) if !press.modifiers.shift() => {
