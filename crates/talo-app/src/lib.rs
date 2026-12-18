@@ -5,7 +5,7 @@
 //! [`App::view`]. Every effect is a [`Task`] whose output goes back through `update`, so tests
 //! drive the app without opening a window.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -117,9 +117,13 @@ pub struct App {
     sidebar: Sidebar,
     chat: Option<Chat>,
     composer: text_editor::Content,
-    /// Conversations with a run in progress.
-    running: HashSet<String>,
+    /// Conversations with a run in progress, with the text sent (given back if the send fails).
+    running: HashMap<String, String>,
     agent_error: Option<String>,
+    /// Why the last sidebar load failed; the previous sidebar stays. Cleared by the next load.
+    sidebar_error: Option<String>,
+    /// The folder picker is open, so Cmd+N does not open another one.
+    picking_folder: bool,
     /// Project that receives a new conversation: that of the open conversation or of the last
     /// clicked project header, whichever happened last. `None`: no project.
     selected_project: Option<String>,
@@ -131,6 +135,9 @@ pub struct App {
 impl App {
     /// Opens the data in `data_dir`, starts loading the sidebar and checks OpenCode. If there is
     /// no data dir or it cannot be opened, the app starts anyway and shows the error.
+    ///
+    /// OpenCode is checked once, here: the `OpenCode no está disponible` banner stays until the
+    /// app restarts, even if OpenCode becomes available meanwhile.
     pub fn new(data_dir: Option<PathBuf>) -> (Self, Task<Message>) {
         Self::start(data_dir, true)
     }
@@ -147,8 +154,10 @@ impl App {
             sidebar: Sidebar::default(),
             chat: None,
             composer: text_editor::Content::new(),
-            running: HashSet::new(),
+            running: HashMap::new(),
             agent_error: None,
+            sidebar_error: None,
+            picking_folder: false,
             selected_project: None,
             notice: None,
             error: None,
@@ -183,8 +192,12 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::SidebarLoaded(Ok(sidebar)) => self.sidebar = sidebar,
-            Message::SidebarLoaded(Err(error)) => self.error = Some(error),
+            Message::SidebarLoaded(Ok(sidebar)) => {
+                self.sidebar = sidebar;
+                self.sidebar_error = None;
+            }
+            // Not fatal: keep the previous sidebar and the open chat.
+            Message::SidebarLoaded(Err(error)) => self.sidebar_error = Some(error),
             Message::AgentStatus(error) => self.agent_error = error,
             Message::Open(id) => {
                 let Some(conversation) = self.sidebar.conversation(&id) else {
@@ -219,7 +232,7 @@ impl App {
                 let (Some(core), Some(id)) = (&self.core, self.selected()) else {
                     return Task::none();
                 };
-                if !self.running.contains(id) {
+                if !self.running.contains_key(id) {
                     return Task::none();
                 }
                 let (core, id) = (core.clone(), id.to_owned());
@@ -256,13 +269,21 @@ impl App {
                 conversation_id,
                 error,
             } => {
-                self.running.remove(&conversation_id);
-                if let Some(chat) = self.open_chat(&conversation_id) {
-                    chat.error =
-                        error.map(|error| format!("No se pudo enviar el mensaje: {error}"));
-                    // Show what was saved, not what was streamed.
-                    return self.load_messages(conversation_id);
+                let sent = self.running.remove(&conversation_id);
+                let Some(chat) = self.open_chat(&conversation_id) else {
+                    return Task::none();
+                };
+                chat.error = error
+                    .as_ref()
+                    .map(|error| format!("No se pudo enviar el mensaje: {error}"));
+                // A failed send gives the text back, unless something else was typed meanwhile.
+                if let (Some(_), Some(sent)) = (error, sent)
+                    && self.composer.text().trim().is_empty()
+                {
+                    self.composer = text_editor::Content::with_text(&sent);
                 }
+                // Show what was saved, not what was streamed.
+                return self.load_messages(conversation_id);
             }
             Message::Cancelled {
                 conversation_id,
@@ -275,7 +296,8 @@ impl App {
             Message::Cancelled { error: None, .. } => {}
             Message::SelectProject(project_id) => self.selected_project = project_id,
             Message::NewConversation => {
-                if self.core.is_some() {
+                if self.core.is_some() && !self.picking_folder {
+                    self.picking_folder = true;
                     return Task::perform(
                         async {
                             rfd::AsyncFileDialog::new()
@@ -288,8 +310,9 @@ impl App {
                     );
                 }
             }
-            Message::FolderPicked(None) => {}
+            Message::FolderPicked(None) => self.picking_folder = false,
             Message::FolderPicked(Some(folder)) => {
+                self.picking_folder = false;
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
@@ -389,7 +412,7 @@ impl App {
         chat.activity.clear();
         chat.error = None;
         self.composer = text_editor::Content::new();
-        self.running.insert(id.clone());
+        self.running.insert(id.clone(), content.clone());
         Task::stream(run_agent(core, id, content))
     }
 
@@ -427,7 +450,10 @@ impl App {
             .height(Fill);
 
         let mut center = column![].spacing(12);
-        for banner in [&self.agent_error, &self.notice].into_iter().flatten() {
+        for banner in [&self.agent_error, &self.sidebar_error, &self.notice]
+            .into_iter()
+            .flatten()
+        {
             center = center.push(text(banner));
         }
         let center = center.push(match (&self.error, &self.chat) {
@@ -480,7 +506,7 @@ impl App {
             .placeholder("Escribe un mensaje…")
             .height(80)
             .key_binding(composer_binding);
-        if self.can_send() {
+        if self.composer_enabled() {
             composer = composer.on_action(Message::Edit);
         }
         let action = if self.is_running() {
@@ -522,6 +548,19 @@ impl App {
         self.chat.as_ref().map(|chat| chat.conversation.id.as_str())
     }
 
+    /// Whether the message field takes input: a conversation is open and OpenCode is available.
+    /// It stays enabled while a run is in progress, so Esc in the field reaches `Stop` (an iced
+    /// `text_editor` without `on_action` ignores every key) and the next message can be typed;
+    /// [`can_send`](Self::can_send) still blocks sending it.
+    pub fn composer_enabled(&self) -> bool {
+        self.core.is_some() && self.agent_error.is_none() && self.chat.is_some()
+    }
+
+    /// Why the last sidebar reload failed, shown as a banner until the next successful load.
+    pub fn sidebar_error(&self) -> Option<&str> {
+        self.sidebar_error.as_deref()
+    }
+
     /// Text of the message field.
     pub fn composer_text(&self) -> String {
         self.composer.text()
@@ -529,7 +568,8 @@ impl App {
 
     /// Whether the open conversation has a run in progress.
     pub fn is_running(&self) -> bool {
-        self.selected().is_some_and(|id| self.running.contains(id))
+        self.selected()
+            .is_some_and(|id| self.running.contains_key(id))
     }
 
     /// Whether a message can be sent now: a conversation is open, OpenCode is available and the
@@ -552,30 +592,32 @@ impl App {
     }
 }
 
-/// Window shortcuts: Cmd+N opens the folder picker, Esc stops the run.
+/// Window shortcuts: Cmd+N opens the folder picker (not on key repeat), Esc stops the run.
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
         physical_key,
         modifiers,
+        repeat,
         ..
     } = event
     else {
         return None;
     };
-    if is_new_conversation(&key, physical_key, modifiers) {
+    if !repeat && is_new_conversation(&key, physical_key, modifiers) {
         return Some(Message::NewConversation);
     }
     matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Stop)
 }
 
-/// Cmd+N, by the key's latin letter so it works on any keyboard layout (as iced does for Cmd+C).
+/// Plain Cmd+N (no Shift, Alt or Ctrl), by the key's latin letter so it works on any keyboard
+/// layout (as iced does for Cmd+C).
 fn is_new_conversation(
     key: &keyboard::Key,
     physical_key: key::Physical,
     modifiers: keyboard::Modifiers,
 ) -> bool {
-    modifiers.command() && key.to_latin(physical_key) == Some('n')
+    modifiers == keyboard::Modifiers::COMMAND && key.to_latin(physical_key) == Some('n')
 }
 
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default

@@ -21,7 +21,7 @@ use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::text_editor::{self, Binding, Edit, KeyPress, Status};
 use iced_runtime::Action;
 use serde_json::json;
-use talo_app::{App, Message, composer_binding, status_label};
+use talo_app::{App, Message, composer_binding, shortcut, status_label};
 use talo_core::Core;
 use talo_core::models::{MessageRole, MessageStatus};
 use tempfile::tempdir;
@@ -91,6 +91,9 @@ fn router(aborted: Arc<Mutex<Vec<String>>>) -> Router {
                     let info = json!({"id": message, "sessionID": id, "role": "assistant"});
                     let delta = |text: &str| json!({"type":"message.part.delta","properties":{"sessionID": id,"messageID": message,"partID":"part_1","field":"text","delta": text}});
                     let mut sent = vec![json!({"type":"message.updated","properties":{"info": info}})];
+                    if body.contains("falla") {
+                        return axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                    }
                     if body.contains("lento") {
                         sent.push(delta("Pensando"));
                     } else {
@@ -276,7 +279,8 @@ async fn s3_stop_cancels_the_run_and_leaves_the_reply_interrupted() {
     }
 
     let session = core.agents().get_session(chat.id.clone()).await.unwrap();
-    assert_eq!(*fake.aborted.lock().unwrap(), vec![session.external_id]);
+    // Other tests of this binary abort their own sessions on the same server.
+    assert!(fake.aborted.lock().unwrap().contains(&session.external_id));
     assert!(!app.is_running());
     assert!(app.can_send());
     assert_eq!(app.chat().unwrap().error, None);
@@ -360,4 +364,115 @@ fn s3_enter_sends_shift_enter_adds_a_line_and_escape_stops() {
         composer_binding(press(key::Named::Escape, Modifiers::empty())),
         Some(Binding::Custom(Message::Stop))
     ));
+}
+
+/// Starts a \`lento\` run and drives it until the reply shows \`Pensando\`.
+async fn start_slow_run(
+    app: &mut App,
+    text: &str,
+) -> (BoxStream<'static, Message>, Vec<Task<Message>>) {
+    type_text(app, text);
+    let mut sending = outputs(app.update(Message::Send));
+    let mut follow_up = Vec::new();
+    while shown(app).last().unwrap().1 != "Pensando" {
+        let message = sending
+            .next()
+            .await
+            .expect("the run streams before finishing");
+        follow_up.push(app.update(message));
+    }
+    (sending, follow_up)
+}
+
+#[tokio::test]
+async fn s3_while_running_the_field_stays_enabled_esc_stops_and_enter_does_not_send() {
+    let fake = fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Esc".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+    let (mut sending, mut follow_up) = start_slow_run(&mut app, "otro lento").await;
+    assert!(app.is_running());
+
+    // The field stays enabled (an iced text_editor without on_action ignores every key, Esc
+    // included), so I can type the next message; Enter does not send it while running.
+    assert!(app.composer_enabled());
+    type_text(&mut app, "siguiente");
+    let before = shown(&app).len();
+    let send = app.update(Message::Send);
+    assert!(iced_runtime::task::into_stream(send).is_none());
+    assert_eq!(shown(&app).len(), before);
+    assert_eq!(app.composer_text(), "siguiente");
+
+    // Esc, in the focused field or anywhere in the window, is Stop, and Stop cancels.
+    let esc = KeyPress {
+        key: Key::Named(key::Named::Escape),
+        modified_key: Key::Named(key::Named::Escape),
+        physical_key: key::Physical::Code(key::Code::Escape),
+        modifiers: Modifiers::empty(),
+        text: None,
+        status: Status::Focused { is_hovered: false },
+    };
+    let Some(Binding::Custom(in_field)) = composer_binding(esc) else {
+        panic!("Esc in the field is a message");
+    };
+    assert!(matches!(in_field, Message::Stop));
+    let window_esc = iced::keyboard::Event::KeyPressed {
+        key: Key::Named(key::Named::Escape),
+        modified_key: Key::Named(key::Named::Escape),
+        physical_key: key::Physical::Code(key::Code::Escape),
+        location: iced::keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: None,
+        repeat: false,
+    };
+    assert!(matches!(shortcut(window_esc), Some(Message::Stop)));
+    let cancel = app.update(in_field);
+    run(&mut app, cancel).await;
+    while let Some(message) = sending.next().await {
+        follow_up.push(app.update(message));
+    }
+    for task in follow_up {
+        run(&mut app, task).await;
+    }
+
+    let session = core.agents().get_session(chat.id.clone()).await.unwrap();
+    assert!(fake.aborted.lock().unwrap().contains(&session.external_id));
+    assert!(!app.is_running());
+    assert_eq!(app.composer_text(), "siguiente");
+}
+
+#[tokio::test]
+async fn s3_a_failed_send_gives_the_text_back_and_shows_the_error() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Falla".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+
+    type_text(&mut app, "esto falla");
+    let send = app.update(Message::Send);
+    assert_eq!(app.composer_text(), "");
+    run(&mut app, send).await;
+
+    assert!(!app.is_running());
+    assert_eq!(app.composer_text(), "esto falla");
+    let error = app
+        .chat()
+        .unwrap()
+        .error
+        .clone()
+        .expect("the error is shown");
+    assert!(
+        error.starts_with("No se pudo enviar el mensaje: "),
+        "error: {error}"
+    );
 }

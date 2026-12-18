@@ -238,3 +238,65 @@ fn s4_cmd_n_opens_the_folder_picker_from_anywhere_and_from_the_message_field() {
     };
     assert!(matches!(shortcut(escape), Some(Message::Stop)));
 }
+
+fn cmd_n_event(modifiers: Modifiers, repeat: bool) -> keyboard::Event {
+    let (key, physical_key, _) = cmd_n();
+    keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key,
+        location: Location::Standard,
+        modifiers,
+        text: None,
+        repeat,
+    }
+}
+
+#[test]
+fn s4_only_plain_cmd_n_without_repeat_is_the_shortcut() {
+    assert!(matches!(
+        shortcut(cmd_n_event(Modifiers::COMMAND, false)),
+        Some(Message::NewConversation)
+    ));
+    assert!(shortcut(cmd_n_event(Modifiers::COMMAND, true)).is_none());
+    for extra in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL] {
+        let modifiers = Modifiers::COMMAND | extra;
+        assert!(
+            shortcut(cmd_n_event(modifiers, false)).is_none(),
+            "{modifiers:?}"
+        );
+        let (key, physical_key, _) = cmd_n();
+        let in_field = KeyPress {
+            key: key.clone(),
+            modified_key: key,
+            physical_key,
+            modifiers,
+            text: None,
+            status: Status::Focused { is_hovered: false },
+        };
+        assert!(
+            !matches!(
+                composer_binding(in_field),
+                Some(Binding::Custom(Message::NewConversation))
+            ),
+            "{modifiers:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s4_a_second_cmd_n_while_the_picker_is_open_does_nothing() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+
+    // The picker task is not run here (it would open the native dialog); only whether one is
+    // started is checked.
+    let first = app.update(Message::NewConversation);
+    assert!(iced_runtime::task::into_stream(first).is_some());
+    let second = app.update(Message::NewConversation);
+    assert!(iced_runtime::task::into_stream(second).is_none());
+
+    pick(&mut app, None).await;
+    let again = app.update(Message::NewConversation);
+    assert!(iced_runtime::task::into_stream(again).is_some());
+}

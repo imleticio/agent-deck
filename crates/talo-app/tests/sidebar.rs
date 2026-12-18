@@ -5,7 +5,8 @@ mod common;
 use std::path::PathBuf;
 
 use common::{boot, run};
-use talo_app::App;
+use iced::Task;
+use talo_app::{App, Message};
 use talo_core::Core;
 use tempfile::tempdir;
 
@@ -109,4 +110,34 @@ fn s1_talo_data_dir_overrides_the_default_data_dir() {
 #[test]
 fn s1_without_talo_data_dir_the_default_data_dir_is_used() {
     assert_eq!(talo_app::data_dir(None), talo_core::default_data_dir());
+}
+
+#[tokio::test]
+async fn s1_a_failed_sidebar_reload_keeps_the_open_chat_and_clears_on_the_next_load() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Abierta".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    let open = app.update(Message::Open(chat.id.clone()));
+    run(&mut app, open).await;
+
+    let _ = app.update(Message::SidebarLoaded(Err(
+        "No se pudo cargar la sidebar: disco lleno".into(),
+    )));
+
+    assert_eq!(app.error(), None);
+    assert_eq!(
+        app.sidebar_error(),
+        Some("No se pudo cargar la sidebar: disco lleno")
+    );
+    assert_eq!(app.chat().unwrap().conversation.id, chat.id);
+    assert_eq!(app.sidebar().unassigned.len(), 1);
+
+    let reload = Task::perform(talo_app::load_sidebar(core.clone()), Message::SidebarLoaded);
+    run(&mut app, reload).await;
+    assert_eq!(app.sidebar_error(), None);
+    assert_eq!(app.chat().unwrap().conversation.id, chat.id);
 }
