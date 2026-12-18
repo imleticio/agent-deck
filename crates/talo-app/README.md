@@ -15,7 +15,11 @@ TALO_DATA_DIR=/tmp/talo-demo cargo run -p talo-app # separate data, to try it wi
 
 Without `TALO_DATA_DIR` the app uses the same data as the Tauri Talo
 (`~/Library/Application Support/app.talo.desktop` on macOS). `TALO_OPENCODE_ENDPOINT` points the
-agent at another OpenCode server, as in talo-core.
+agent at another OpenCode server, as in talo-core. `TALO_THEME=light` or `TALO_THEME=dark` picks Talo's
+palette (dark by default, as Talo, whatever macOS's appearance); another value prints
+`Tema desconocido: <valor>. Usá light o dark` on stderr and uses dark. The colors and radii are
+Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to compare with are in
+[`docs/ui-reference/`](docs/ui-reference/README.md).
 
 ## What it does
 

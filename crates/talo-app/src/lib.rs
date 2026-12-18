@@ -23,6 +23,8 @@ use talo_core::models::{
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
+pub mod theme;
+
 /// Sidebar heading for the conversations that belong to no project.
 pub const UNASSIGNED: &str = "Sin proyecto";
 
@@ -143,6 +145,8 @@ pub struct App {
     /// Banner for a conversation that could not be created (talo-core's message).
     notice: Option<String>,
     error: Option<String>,
+    /// Built once: [`App::theme`] is called on every frame.
+    theme: iced::Theme,
 }
 
 impl App {
@@ -177,6 +181,7 @@ impl App {
             selected_project: None,
             notice: None,
             error: None,
+            theme: theme::Mode::default().theme(),
         };
         let Some(data_dir) = data_dir else {
             app.error = Some("No se encontró la carpeta de datos del usuario".into());
@@ -514,6 +519,17 @@ impl App {
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
     pub fn subscription(&self) -> Subscription<Message> {
         keyboard::listen().filter_map(shortcut)
+    }
+
+    /// The app with the `mode` palette instead of the default (dark).
+    pub fn with_theme(mut self, mode: theme::Mode) -> Self {
+        self.theme = mode.theme();
+        self
+    }
+
+    /// Talo's theme ([`theme::Mode::theme`]): the window background and text colors.
+    pub fn theme(&self) -> iced::Theme {
+        self.theme.clone()
     }
 
     pub fn view(&self) -> Element<'_, Message> {
