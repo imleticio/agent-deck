@@ -8,10 +8,10 @@ use ghostty_vt::terminal::ScrollViewport;
 use iced::keyboard::key::{Code, Physical};
 use iced::keyboard::{Event, Key, Location, Modifiers};
 use iced::mouse::ScrollDelta;
-use terminal_render::app::Wheel;
-use terminal_render::pty::PtyEvent;
-use terminal_render::session::Session;
-use terminal_render::term::{Grid, Term};
+use talo_terminal::widget::Wheel;
+use talo_terminal::pty::PtyEvent;
+use talo_terminal::session::Session;
+use talo_terminal::term::{Grid, Term};
 
 const SH: &str = "/usr/bin/env";
 const SH_ARGS: &[&str] = &["PS1=$ ", "BASH_SILENCE_DEPRECATION_WARNING=1", "/bin/sh"];

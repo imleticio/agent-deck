@@ -5,8 +5,12 @@
 //! pass into iced's frame. The blit is where HU #2 plugs in post-processing
 //! shaders.
 //!
+//! iced keeps one [`TermPipeline`] per renderer, shared by every terminal
+//! widget, so the per-terminal GPU state (offscreen texture, glyph atlas,
+//! row cache, quads) lives in an `Instance` per session.
+//!
 //! Glyphs: cryoglyph, iced's glyphon fork on iced's wgpu (cosmic-text shaping
-//! + a wgpu glyph atlas). Each row is split into segments: runs of ASCII
+//! and a wgpu glyph atlas). Each row is split into segments: runs of ASCII
 //! cells share one cosmic-text buffer (`monospace_width` = cell width, one
 //! span per style), and every other cell (accents, CJK, emoji) gets its own
 //! buffer placed at its cell, so fallback fonts (PingFang, Apple Color Emoji)
@@ -17,6 +21,8 @@
 //! backgrounds and underlines are quads. The block cursor is an opaque quad
 //! in `cursor-color` with its cell's text in `cursor-text` (S12).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cryoglyph::{
@@ -24,9 +30,9 @@ use cryoglyph::{
     Style, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport as GlyphViewport,
     Weight,
 };
+use iced::Rectangle;
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
-use iced::{Rectangle, mouse};
 
 use crate::config::{DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE};
 use crate::term::{Grid, GridCell, GridRow};
@@ -159,28 +165,16 @@ fn measure(fs: &mut FontSystem, face: &Face, scale: f32) -> CellSize {
     }
 }
 
-/// The iced shader program: turns the current grid into a [`TermPrimitive`].
-pub struct TermView {
-    pub grid: Arc<Grid>,
-    pub fonts: Fonts,
-}
-
-impl<Message> shader::Program<Message> for TermView {
-    type State = ();
-    type Primitive = TermPrimitive;
-
-    fn draw(&self, _state: &(), _cursor: mouse::Cursor, _bounds: Rectangle) -> TermPrimitive {
-        TermPrimitive {
-            grid: self.grid.clone(),
-            fonts: self.fonts.clone(),
-        }
-    }
-}
-
+/// One frame of one terminal for iced's wgpu renderer.
 #[derive(Debug)]
 pub struct TermPrimitive {
-    grid: Arc<Grid>,
-    fonts: Fonts,
+    /// The session it belongs to: the key of its [`Instance`].
+    pub(crate) id: u64,
+    pub(crate) grid: Arc<Grid>,
+    pub(crate) fonts: Fonts,
+    /// `prepare` stores the display's scale factor here (`f32` bits) so
+    /// the widget can size the grid in physical pixels.
+    pub(crate) scale: Arc<AtomicU32>,
 }
 
 /// One rectangle in offscreen pixels: x, y, w, h and a linear RGBA color.
@@ -258,8 +252,20 @@ fn shape_row(fs: &mut FontSystem, face: &Face, row: &GridRow, cell: CellSize, sc
     segments
 }
 
+/// What every terminal shares: the shaders and pipelines.
 pub struct TermPipeline {
     format: wgpu::TextureFormat,
+    cache: Cache,
+    rect_layout: wgpu::BindGroupLayout,
+    rect_pipeline: wgpu::RenderPipeline,
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    instances: HashMap<u64, Instance>,
+}
+
+/// The GPU state of one terminal.
+struct Instance {
     // Glyphs.
     atlas: TextAtlas,
     glyph_viewport: GlyphViewport,
@@ -269,17 +275,15 @@ pub struct TermPipeline {
     scale: f32,
     cell: CellSize,
     // Background / cursor quads.
-    rect_pipeline: wgpu::RenderPipeline,
     rect_globals: wgpu::Buffer,
     rect_bind_group: wgpu::BindGroup,
     rect_buffer: wgpu::Buffer,
     rect_capacity: usize,
     rect_count: u32,
-    // Offscreen texture and its presentation.
-    blit_pipeline: wgpu::RenderPipeline,
-    blit_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    // Offscreen texture, presented by the shared blit pipeline.
     offscreen: Option<Offscreen>,
+    /// Prepared since the last `trim`; unused instances are dropped there.
+    used: bool,
 }
 
 const RECT_SHADER: &str = r#"
@@ -317,18 +321,8 @@ fn fs(i: Out) -> @location(0) vec4<f32> { return textureSample(tex, samp, i.uv);
 "#;
 
 impl shader::Pipeline for TermPipeline {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let cache = Cache::new(device);
-        // The offscreen texture uses iced's surface format; pick the glyph
-        // blending that matches it.
-        let mode = if format.is_srgb() {
-            ColorMode::Accurate
-        } else {
-            ColorMode::Web
-        };
-        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, mode);
-        let text = TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
-        let glyph_viewport = GlyphViewport::new(device, &cache);
 
         let target = [Some(wgpu::ColorTargetState {
             format,
@@ -352,20 +346,6 @@ impl shader::Pipeline for TermPipeline {
                     min_binding_size: None,
                 },
                 count: None,
-            }],
-        });
-        let rect_globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("term rect globals"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let rect_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("term rects"),
-            layout: &rect_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: rect_globals.as_entire_binding(),
             }],
         });
         let rect_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -464,9 +444,56 @@ impl shader::Pipeline for TermPipeline {
             ..Default::default()
         });
 
-        let rect_capacity = 64;
         TermPipeline {
             format,
+            cache,
+            rect_layout,
+            rect_pipeline,
+            blit_pipeline,
+            blit_layout,
+            sampler,
+            instances: HashMap::new(),
+        }
+    }
+
+    /// Runs after every frame: drops the GPU state of terminals that were
+    /// not drawn in it (closed sessions), and trims the glyph atlases.
+    fn trim(&mut self) {
+        self.instances.retain(|_, instance| std::mem::take(&mut instance.used));
+        for instance in self.instances.values_mut() {
+            instance.atlas.trim();
+        }
+    }
+}
+
+impl Instance {
+    fn new(p: &TermPipeline, device: &wgpu::Device, queue: &wgpu::Queue) -> Instance {
+        // The offscreen texture uses iced's surface format; pick the glyph
+        // blending that matches it.
+        let mode = if p.format.is_srgb() {
+            ColorMode::Accurate
+        } else {
+            ColorMode::Web
+        };
+        let mut atlas = TextAtlas::with_color_mode(device, queue, &p.cache, p.format, mode);
+        let text = TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+        let glyph_viewport = GlyphViewport::new(device, &p.cache);
+        let rect_globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("term rect globals"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let rect_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("term rects"),
+            layout: &p.rect_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: rect_globals.as_entire_binding(),
+            }],
+        });
+        let rect_capacity = 64;
+        Instance {
             atlas,
             glyph_viewport,
             text,
@@ -478,21 +505,14 @@ impl shader::Pipeline for TermPipeline {
                 height: 0.0,
                 baseline: 0.0,
             },
-            rect_pipeline,
             rect_globals,
             rect_bind_group,
             rect_buffer: rect_buffer(device, rect_capacity),
             rect_capacity,
             rect_count: 0,
-            blit_pipeline,
-            blit_layout,
-            sampler,
             offscreen: None,
+            used: false,
         }
-    }
-
-    fn trim(&mut self) {
-        self.atlas.trim();
     }
 }
 
@@ -506,8 +526,11 @@ fn rect_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
 }
 
 impl TermPipeline {
-    fn ensure_offscreen(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if self.offscreen.as_ref().is_some_and(|o| o.size == size) {
+    fn ensure_offscreen(&mut self, id: u64, device: &wgpu::Device, size: (u32, u32)) {
+        let Some(instance) = self.instances.get_mut(&id) else {
+            return;
+        };
+        if instance.offscreen.as_ref().is_some_and(|o| o.size == size) {
             return;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -539,24 +562,25 @@ impl TermPipeline {
                 },
             ],
         });
-        self.offscreen = Some(Offscreen {
+        instance.offscreen = Some(Offscreen {
             size,
             view,
             bind_group,
         });
     }
+}
 
-    fn color(&self, [r, g, b]: [u8; 3]) -> [f32; 4] {
-        let c = |v: u8| {
-            let v = v as f32 / 255.0;
-            if self.format.is_srgb() {
-                srgb_to_linear(v)
-            } else {
-                v
-            }
-        };
-        [c(r), c(g), c(b), 1.0]
-    }
+/// A color for the quads: linear when the target format is sRGB.
+fn color(format: wgpu::TextureFormat, [r, g, b]: [u8; 3]) -> [f32; 4] {
+    let c = |v: u8| {
+        let v = v as f32 / 255.0;
+        if format.is_srgb() {
+            srgb_to_linear(v)
+        } else {
+            v
+        }
+    };
+    [c(r), c(g), c(b), 1.0]
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -578,12 +602,22 @@ impl shader::Primitive for TermPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        let scale = viewport.scale_factor() as f32;
+        let scale = viewport.scale_factor();
+        self.scale.store(scale.to_bits(), Ordering::Relaxed);
         let size = (
             ((bounds.width * scale).round() as u32).max(1),
             ((bounds.height * scale).round() as u32).max(1),
         );
-        p.ensure_offscreen(device, size);
+        if !p.instances.contains_key(&self.id) {
+            let instance = Instance::new(p, device, queue);
+            p.instances.insert(self.id, instance);
+        }
+        p.ensure_offscreen(self.id, device, size);
+        let format = p.format;
+        let rect_pipeline = &p.rect_pipeline;
+        let p = p.instances.get_mut(&self.id).expect("terminal instance");
+        p.used = true;
+        let color = |rgb| color(format, rgb);
 
         let mut fs = self.fonts.system.lock().unwrap();
         let fs = &mut *fs;
@@ -675,15 +709,14 @@ impl shader::Primitive for TermPrimitive {
             for (x, c) in row.cells.iter().enumerate() {
                 if let Some(bg) = c.bg {
                     let left = x as f32 * cell.width;
-                    rects.push(Rect([left, top, cell.width, cell.height], p.color(bg)));
+                    rects.push(Rect([left, top, cell.width, cell.height], color(bg)));
                 }
             }
         }
         if let Some((x, y)) = grid.cursor {
-            let color = p.color(grid.cursor_color.unwrap_or(grid.fg));
             rects.push(Rect(
                 [x as f32 * cell.width, y as f32 * cell.height, cell.width, cell.height],
-                color,
+                color(grid.cursor_color.unwrap_or(grid.fg)),
             ));
         }
         for (y, row) in grid.rows.iter().enumerate() {
@@ -692,7 +725,7 @@ impl shader::Primitive for TermPrimitive {
                 if c.underline && !c.text.is_empty() {
                     let width = if c.wide { 2.0 } else { 1.0 } * cell.width;
                     let left = x as f32 * cell.width;
-                    rects.push(Rect([left, top, width, thickness], p.color(c.fg)));
+                    rects.push(Rect([left, top, width, thickness], color(c.fg)));
                 }
             }
         }
@@ -713,7 +746,7 @@ impl shader::Primitive for TermPrimitive {
         p.rect_count = rects.len() as u32;
 
         // Draw the grid into the offscreen texture.
-        let bg = p.color(grid.bg);
+        let bg = color(grid.bg);
         let offscreen = p.offscreen.as_ref().expect("offscreen texture");
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -737,7 +770,7 @@ impl shader::Primitive for TermPrimitive {
                 occlusion_query_set: None,
             });
             if p.rect_count > 0 {
-                pass.set_pipeline(&p.rect_pipeline);
+                pass.set_pipeline(rect_pipeline);
                 pass.set_bind_group(0, &p.rect_bind_group, &[]);
                 pass.set_vertex_buffer(0, p.rect_buffer.slice(..));
                 pass.draw(0..4, 0..p.rect_count);
@@ -750,7 +783,7 @@ impl shader::Primitive for TermPrimitive {
     }
 
     fn draw(&self, p: &TermPipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
-        let Some(offscreen) = &p.offscreen else {
+        let Some(offscreen) = p.instances.get(&self.id).and_then(|i| i.offscreen.as_ref()) else {
             return true;
         };
         pass.set_pipeline(&p.blit_pipeline);

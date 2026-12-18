@@ -4,7 +4,7 @@
 
 use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{Event, Key, Location, Modifiers};
-use terminal_render::session::Session;
+use talo_terminal::session::Session;
 
 fn session() -> Session {
     Session::start("/no/existe", &[], 80, 24, |_| {})

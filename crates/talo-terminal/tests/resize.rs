@@ -4,11 +4,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use iced::Size;
-use terminal_render::app::grid_size;
-use terminal_render::pty::PtyEvent;
-use terminal_render::render::{CellSize, Fonts};
-use terminal_render::session::Session;
-use terminal_render::term::{Grid, Term};
+use talo_terminal::widget::grid_size;
+use talo_terminal::pty::PtyEvent;
+use talo_terminal::render::{CellSize, Fonts};
+use talo_terminal::session::Session;
+use talo_terminal::term::{Grid, Term};
 
 const SH: &str = "/usr/bin/env";
 const SH_ARGS: &[&str] = &["PS1=$ ", "BASH_SILENCE_DEPRECATION_WARNING=1", "/bin/sh"];

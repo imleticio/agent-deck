@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use terminal_render::pty::{OUTPUT_BUDGET, OutputQueue, PtyEvent};
-use terminal_render::session::Session;
+use talo_terminal::pty::{OUTPUT_BUDGET, OutputQueue, PtyEvent};
+use talo_terminal::session::Session;
 
 const SH: &str = "/usr/bin/env";
 const SH_ARGS: &[&str] = &["PS1=$ ", "BASH_SILENCE_DEPRECATION_WARNING=1", "/bin/sh"];

@@ -4,16 +4,15 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ghostty_vt::style::Palette;
-use terminal_render::config::{self, Config, Paths, Rgb, Source};
-use terminal_render::pty::PtyEvent;
-use terminal_render::render::Fonts;
-use terminal_render::session::Session;
+use talo_terminal::config::{self, Config, Paths, Rgb, Source};
+use talo_terminal::pty::PtyEvent;
+use talo_terminal::render::Fonts;
+use talo_terminal::session::Session;
 
 const XDG: &str = ".config/ghostty/config";
 const XDG_NEW: &str = ".config/ghostty/config.ghostty";
@@ -306,42 +305,6 @@ fn s14_print_config_of_the_defaults() {
         &c,
     );
     assert_eq!(c.print(), expected);
-}
-
-#[test]
-fn s14_binary_print_config_prints_and_exits_without_a_window() {
-    let home = Home::new();
-    home.write(XDG, ISSUE_XDG).write(APP, &issue_app_support());
-    let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_terminal-render"))
-        .arg("--print-config")
-        .env("HOME", &home.0)
-        .env_remove("XDG_CONFIG_HOME")
-        .output()
-        .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(5), "it must exit, not open a window");
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), home.load().print());
-}
-
-#[test]
-fn s15_binary_warns_on_stderr_and_prints_the_default() {
-    let home = Home::new();
-    home.write(XDG, "\nfont-size = abc\n");
-    let out = Command::new(env!("CARGO_BIN_EXE_terminal-render"))
-        .arg("--print-config")
-        .env("HOME", &home.0)
-        .env_remove("XDG_CONFIG_HOME")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "Valor inválido en ~/.config/ghostty/config:2: font-size = abc\n"
-    );
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.contains("font-size   = 13                          (default)\n"), "{stdout}");
 }
 
 #[test]

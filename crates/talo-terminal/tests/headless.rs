@@ -4,8 +4,8 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use terminal_render::pty::{Pty, PtyEvent};
-use terminal_render::session::Session;
+use talo_terminal::pty::{Pty, PtyEvent};
+use talo_terminal::session::Session;
 
 /// A deterministic interactive shell: plain `sh` with a fixed prompt.
 const SH: &str = "/usr/bin/env";

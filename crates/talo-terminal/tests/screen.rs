@@ -5,9 +5,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ghostty_vt::style::{Palette, PaletteIndex};
-use terminal_render::pty::PtyEvent;
-use terminal_render::session::Session;
-use terminal_render::term::{DEFAULT_BG, DEFAULT_FG, GridCell};
+use talo_terminal::pty::PtyEvent;
+use talo_terminal::session::Session;
+use talo_terminal::term::{DEFAULT_BG, DEFAULT_FG, GridCell};
 
 const SH: &str = "/usr/bin/env";
 const SH_ARGS: &[&str] = &["PS1=$ ", "BASH_SILENCE_DEPRECATION_WARNING=1", "/bin/sh"];

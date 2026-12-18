@@ -124,10 +124,10 @@ impl Pty {
         };
         // Check a path ourselves so the reason is the OS one
         // ("No such file or directory"); portable-pty wraps it in its own text.
-        if program.contains('/') {
-            if let Err(err) = std::fs::metadata(Path::new(program)) {
-                return Err(fail(os_reason(&err)));
-            }
+        if program.contains('/')
+            && let Err(err) = std::fs::metadata(Path::new(program))
+        {
+            return Err(fail(os_reason(&err)));
         }
 
         let pair = native_pty_system()
