@@ -76,6 +76,10 @@ pub enum EventKind {
     Wheel(ScrollDelta),
     /// The widget's bounds in logical points and the display's scale.
     Resized { size: Size, scale: f32 },
+    /// A click inside the widget: the session takes the focus.
+    Focus,
+    /// A click outside the widget: the session loses the focus.
+    Blur,
 }
 
 /// A shell in a PTY with its emulator, driven from the UI thread. The PTY
@@ -96,6 +100,8 @@ pub struct TerminalSession {
     grid: (u16, u16),
     wheel: Wheel,
     closed: bool,
+    /// Only a focused session gets keys.
+    focused: bool,
 }
 
 impl TerminalSession {
@@ -134,6 +140,7 @@ impl TerminalSession {
             grid: (cols, rows),
             wheel: Wheel::default(),
             closed: false,
+            focused: true,
         };
         let task = Task::run(rx, move |()| Event {
             id,
@@ -154,6 +161,17 @@ impl TerminalSession {
     /// The shell exited and all its output was shown.
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// Whether the session gets keys. A new session is focused; with
+    /// several, unfocus all but one with [`TerminalSession::set_focused`].
+    /// A click on a widget focuses its session and blurs the others.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
     }
 
     /// Sends bytes to the shell, as if typed.
@@ -199,6 +217,8 @@ impl TerminalSession {
                 }
                 self.relayout(size);
             }
+            EventKind::Focus => self.focused = true,
+            EventKind::Blur => self.focused = false,
         }
         Task::none()
     }
@@ -233,6 +253,7 @@ pub struct TermView {
     grid: Arc<Grid>,
     fonts: Fonts,
     drawn_scale: Arc<AtomicU32>,
+    focused: bool,
 }
 
 impl TermView {
@@ -242,6 +263,7 @@ impl TermView {
             grid: session.frame.clone(),
             fonts: session.fonts.clone(),
             drawn_scale: session.drawn_scale.clone(),
+            focused: session.focused,
         }
     }
 
@@ -294,7 +316,19 @@ impl shader::Program<Event> for TermView {
                 }
                 again.then(Action::request_redraw)
             }
-            iced::Event::Keyboard(key) => Some(Action::publish(self.event(EventKind::Key(key.clone())))),
+            iced::Event::Keyboard(key) if self.focused => {
+                Some(Action::publish(self.event(EventKind::Key(key.clone()))))
+            }
+            // Every widget sees every click: the one under it takes the
+            // focus, the others lose it.
+            iced::Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+                let inside = cursor.is_over(bounds);
+                match (inside, self.focused) {
+                    (true, false) => Some(Action::publish(self.event(EventKind::Focus))),
+                    (false, true) => Some(Action::publish(self.event(EventKind::Blur))),
+                    _ => None,
+                }
+            }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 Some(Action::publish(self.event(EventKind::Wheel(*delta))).and_capture())
             }
@@ -308,6 +342,7 @@ impl shader::Program<Event> for TermView {
             grid: self.grid.clone(),
             fonts: self.fonts.clone(),
             scale: self.drawn_scale.clone(),
+            focused: self.focused,
         }
     }
 }

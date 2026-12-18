@@ -175,6 +175,8 @@ pub struct TermPrimitive {
     /// `prepare` stores the display's scale factor here (`f32` bits) so
     /// the widget can size the grid in physical pixels.
     pub(crate) scale: Arc<AtomicU32>,
+    /// Unfocused terminals draw a hollow cursor, like Ghostty.
+    pub(crate) focused: bool,
 }
 
 /// One rectangle in offscreen pixels: x, y, w, h and a linear RGBA color.
@@ -640,7 +642,11 @@ impl shader::Primitive for TermPrimitive {
                     segments: Vec::new(),
                 });
             }
-            let cursor = grid.cursor.filter(|&(_, cy)| cy as usize == y).map(|(x, _)| x);
+            // Only the block cursor recolors the text under it.
+            let cursor = grid
+                .cursor
+                .filter(|&(_, cy)| self.focused && cy as usize == y)
+                .map(|(x, _)| x);
             let cache = &mut p.rows[y];
             if cache.version != row.version || cache.cursor != cursor {
                 let face = &self.fonts.face;
@@ -714,10 +720,18 @@ impl shader::Primitive for TermPrimitive {
             }
         }
         if let Some((x, y)) = grid.cursor {
-            rects.push(Rect(
-                [x as f32 * cell.width, y as f32 * cell.height, cell.width, cell.height],
-                color(grid.cursor_color.unwrap_or(grid.fg)),
-            ));
+            let (left, top) = (x as f32 * cell.width, y as f32 * cell.height);
+            let c = color(grid.cursor_color.unwrap_or(grid.fg));
+            if self.focused {
+                rects.push(Rect([left, top, cell.width, cell.height], c));
+            } else {
+                // Hollow box: its four edges.
+                let (w, h, t) = (cell.width, cell.height, thickness);
+                rects.push(Rect([left, top, w, t], c));
+                rects.push(Rect([left, top + h - t, w, t], c));
+                rects.push(Rect([left, top, t, h], c));
+                rects.push(Rect([left + w - t, top, t, h], c));
+            }
         }
         for (y, row) in grid.rows.iter().enumerate() {
             let top = y as f32 * cell.height + cell.baseline + thickness;
