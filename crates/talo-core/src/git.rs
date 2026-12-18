@@ -5,13 +5,13 @@ use std::process::Command;
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Repository {
-    pub(crate) path: String,
-    pub(crate) branch: Option<String>,
-    pub(crate) revision: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub revision: String,
     branches: Vec<String>,
 }
 
-pub(super) fn git(path: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(path: &str, args: &[&str]) -> Result<String, String> {
     git_raw(path, args).map(|output| output.trim().to_owned())
 }
 
@@ -117,7 +117,7 @@ fn working_files(root: &str) -> AppResult<Vec<WorkingFile>> {
     Ok(files)
 }
 
-pub(super) fn recent_commits(root: &str) -> AppResult<Vec<GitCommit>> {
+pub(crate) fn recent_commits(root: &str) -> AppResult<Vec<GitCommit>> {
     if git(root, &["rev-parse", "--verify", "HEAD"]).is_err() {
         return Ok(Vec::new());
     }
@@ -162,13 +162,13 @@ fn commit_block_reason(root: &str, files: &[WorkingFile]) -> Option<String> {
         "rebase-merge",
         "rebase-apply",
     ] {
-        if let Ok(path) = git(root, &["rev-parse", "--git-path", state]) {
-            if Path::new(root).join(path).exists() {
-                return Some(
-                    "Finish the current merge, rebase, or cherry-pick before committing in Talo."
-                        .into(),
-                );
-            }
+        if let Ok(path) = git(root, &["rev-parse", "--git-path", state])
+            && Path::new(root).join(path).exists()
+        {
+            return Some(
+                "Finish the current merge, rebase, or cherry-pick before committing in Talo."
+                    .into(),
+            );
         }
     }
     None
@@ -269,16 +269,14 @@ fn create_commit(path: &str, message: &str) -> AppResult<String> {
 
 static GIT_MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[tauri::command]
 pub async fn git_workspace(path: String) -> AppResult<GitWorkspace> {
-    tauri::async_runtime::spawn_blocking(move || workspace(&path))
+    tokio::task::spawn_blocking(move || workspace(&path))
         .await
         .map_err(|error| git_error(error.to_string()))?
 }
 
-#[tauri::command]
 pub async fn git_stage(path: String, file: Option<String>) -> AppResult<GitWorkspace> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _lock = GIT_MUTATION
             .lock()
             .map_err(|_| AppError::new("git", "Git operation lock unavailable."))?;
@@ -288,9 +286,8 @@ pub async fn git_stage(path: String, file: Option<String>) -> AppResult<GitWorks
     .map_err(|error| git_error(error.to_string()))?
 }
 
-#[tauri::command]
 pub async fn git_unstage(path: String, file: Option<String>) -> AppResult<GitWorkspace> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _lock = GIT_MUTATION
             .lock()
             .map_err(|_| AppError::new("git", "Git operation lock unavailable."))?;
@@ -300,9 +297,8 @@ pub async fn git_unstage(path: String, file: Option<String>) -> AppResult<GitWor
     .map_err(|error| git_error(error.to_string()))?
 }
 
-#[tauri::command]
 pub async fn git_create_commit(path: String, message: String) -> AppResult<String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _lock = GIT_MUTATION
             .lock()
             .map_err(|_| AppError::new("git", "Git operation lock unavailable."))?;
@@ -334,16 +330,14 @@ fn repository(path: &str) -> Result<Repository, String> {
     })
 }
 
-#[tauri::command]
 pub async fn git_repository(path: String) -> Result<Repository, String> {
-    tauri::async_runtime::spawn_blocking(move || repository(&path))
+    tokio::task::spawn_blocking(move || repository(&path))
         .await
         .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
 pub async fn git_switch_branch(path: String, branch: String) -> Result<Repository, String> {
-    tauri::async_runtime::spawn_blocking(move || switch_branch(&path, &branch))
+    tokio::task::spawn_blocking(move || switch_branch(&path, &branch))
         .await
         .map_err(|error| error.to_string())?
 }

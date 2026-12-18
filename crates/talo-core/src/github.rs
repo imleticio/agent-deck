@@ -4,13 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::git::{git, recent_commits};
 use crate::errors::{AppError, AppResult};
+use crate::git::{git, recent_commits};
 
 const PR_FIELDS: &str = "number,title,body,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,isCrossRepository";
 const ACTIVITY_PR_FIELDS: &str = "number,title,isDraft,headRefName,baseRefName,reviewDecision,state,createdAt,closedAt,mergedAt,mergeCommit,author,mergedBy";
 
-#[tauri::command]
 pub async fn github_open_entity(path: String, kind: String, number: u64) -> AppResult<()> {
     if !matches!(kind.as_str(), "pr" | "issue") || number == 0 {
         return Err(AppError::new("github", "Invalid GitHub entity."));
@@ -165,7 +164,7 @@ fn github_remote(url: &str) -> AppResult<String> {
 }
 
 async fn context(path: String) -> AppResult<(String, String)> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let remote = git(&path, &["remote", "get-url", "origin"]).map_err(|_| {
             AppError::new(
                 "validation",
@@ -282,12 +281,10 @@ async fn status(path: String, number: Option<u64>) -> AppResult<GitHubStatus> {
     })
 }
 
-#[tauri::command]
 pub async fn github_pr_status(path: String, number: Option<u64>) -> AppResult<GitHubStatus> {
     status(path, number).await
 }
 
-#[tauri::command]
 pub async fn github_repository(path: String) -> AppResult<Value> {
     let (repository, branch) = context(path.clone()).await?;
     let repo = format!("github.com/{repository}");
@@ -357,7 +354,7 @@ pub async fn github_repository(path: String) -> AppResult<Value> {
         .unwrap_or("")
         .to_owned();
     let branch_for_git = branch.clone();
-    let (commits, published, activity) = tauri::async_runtime::spawn_blocking(move || {
+    let (commits, published, activity) = tokio::task::spawn_blocking(move || {
         let activity = branch_activity(&path, if base.is_empty() { None } else { Some(&base) });
         if base.is_empty() || base == branch_for_git {
             return (Vec::new(), false, activity);
@@ -410,7 +407,6 @@ pub async fn github_repository(path: String) -> AppResult<Value> {
     )
 }
 
-#[tauri::command]
 pub async fn github_create_pr(path: String, title: String, body: String) -> AppResult<Value> {
     let (repository, branch) = context(path.clone()).await?;
     let info = gh(&[
@@ -434,7 +430,7 @@ pub async fn github_create_pr(path: String, title: String, body: String) -> AppR
     let head = branch.clone();
     let git_base = base.clone();
     let git_path = path.clone();
-    let has_commits = tauri::async_runtime::spawn_blocking(move || -> AppResult<bool> {
+    let has_commits = tokio::task::spawn_blocking(move || -> AppResult<bool> {
         let local = git(&git_path, &["rev-parse", "HEAD"])
             .map_err(|message| AppError::new("git", message))?;
         let remote = git(
@@ -575,7 +571,6 @@ fn validate_merge(
     Ok(())
 }
 
-#[tauri::command]
 pub async fn github_merge_pr(
     path: String,
     repository: String,

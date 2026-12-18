@@ -8,11 +8,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
-use talo_lib::agents::opencode::{OpenCodeAdapter, OpenCodeClient};
-use talo_lib::agents::{AgentAdapter, AgentEvent, AgentModelChoice, PromptContext};
-use talo_lib::database::Database;
-use talo_lib::models::MessageStatus;
-use talo_lib::services::{agent::AgentService, persistence};
+use talo_core::agents::opencode::{OpenCodeAdapter, OpenCodeClient};
+use talo_core::agents::{AgentAdapter, AgentEvent, AgentModelChoice, PromptContext};
+use talo_core::database::Database;
+use talo_core::models::MessageStatus;
+use talo_core::services::{agent::AgentService, persistence};
 use tempfile::tempdir;
 use tokio::sync::{Mutex, broadcast};
 

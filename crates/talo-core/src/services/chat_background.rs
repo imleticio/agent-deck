@@ -3,13 +3,14 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::Manager;
-
 use crate::errors::{AppError, AppResult};
 
 const MAX_IMAGE_SIZE: u64 = 25 * 1024 * 1024;
 
-pub fn save(app: &tauri::AppHandle, source: &Path) -> AppResult<String> {
+/// Copies a validated background image into `data_dir/backgrounds` and returns its path.
+///
+/// Ported from the Tauri app, where `data_dir` was the app data directory.
+pub fn save(data_dir: &Path, source: &Path) -> AppResult<String> {
     let file = File::open(source).map_err(storage_error)?;
     let mut bytes = Vec::new();
     file.take(MAX_IMAGE_SIZE + 1)
@@ -34,11 +35,7 @@ pub fn save(app: &tauri::AppHandle, source: &Path) -> AppResult<String> {
         ));
     }
 
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(storage_error)?
-        .join("backgrounds");
+    let directory = data_dir.join("backgrounds");
     fs::create_dir_all(&directory).map_err(storage_error)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -73,7 +70,7 @@ fn storage_error(error: impl std::fmt::Display) -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_image;
+    use super::{save, valid_image};
 
     #[test]
     fn rejects_mismatched_or_unsupported_images() {
@@ -83,5 +80,40 @@ mod tests {
         assert!(!valid_image("png", b"\xff\xd8\xffrest"));
         assert!(!valid_image("svg", b"<svg></svg>"));
         assert!(!valid_image("gif", b"not an image"));
+    }
+
+    #[test]
+    fn saves_valid_image_under_data_dir_backgrounds() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = source_dir.path().join("photo.PNG");
+        let bytes = b"\x89PNG\r\n\x1a\nrest";
+        std::fs::write(&source, bytes).unwrap();
+
+        let saved = std::path::PathBuf::from(save(data_dir.path(), &source).unwrap());
+
+        assert_eq!(
+            saved.parent(),
+            Some(data_dir.path().join("backgrounds").as_path())
+        );
+        assert_eq!(
+            saved.extension().and_then(|value| value.to_str()),
+            Some("png")
+        );
+        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    }
+
+    #[test]
+    fn rejects_invalid_image_without_writing() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = source_dir.path().join("fake.png");
+        std::fs::write(&source, b"not an image").unwrap();
+
+        let error = save(data_dir.path(), &source).unwrap_err();
+
+        assert_eq!(error.kind, "invalid_image");
+        assert_eq!(error.message, "Unsupported background image format");
+        assert!(!data_dir.path().join("backgrounds").exists());
     }
 }

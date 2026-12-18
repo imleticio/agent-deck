@@ -2,9 +2,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use rusqlite::{Connection, params};
-use talo_lib::database::Database;
-use talo_lib::models::{MessageRole, MessageStatus};
-use talo_lib::services::persistence as service;
+use talo_core::database::Database;
+use talo_core::models::{MessageRole, MessageStatus};
+use talo_core::services::persistence as service;
 use tempfile::tempdir;
 
 #[test]

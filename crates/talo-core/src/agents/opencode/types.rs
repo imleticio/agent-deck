@@ -224,17 +224,17 @@ fn map_tool(part: &Value) -> Option<AgentEvent> {
         if matches!(name, "edit" | "multiedit" | "write") {
             files.extend(path.clone());
         }
-        if name == "apply_patch" {
-            if let Some(entries) = metadata.get("files").and_then(Value::as_array) {
-                for file in entries {
-                    if let Some(path) = file
-                        .get("movePath")
-                        .filter(|v| !v.is_null())
-                        .or_else(|| file.get("filePath"))
-                        .and_then(Value::as_str)
-                    {
-                        files.push(path.to_owned());
-                    }
+        if name == "apply_patch"
+            && let Some(entries) = metadata.get("files").and_then(Value::as_array)
+        {
+            for file in entries {
+                if let Some(path) = file
+                    .get("movePath")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| file.get("filePath"))
+                    .and_then(Value::as_str)
+                {
+                    files.push(path.to_owned());
                 }
             }
         }
