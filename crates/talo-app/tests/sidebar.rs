@@ -1,37 +1,19 @@
 //! S1/S7: the sidebar and the data dir, through `App::new` and `App::update`, without a window.
 
+mod common;
+
 use std::path::PathBuf;
 
-use iced::Task;
-use iced::futures::StreamExt;
-use iced_runtime::Action;
-use talo_app::{App, Message};
+use common::{boot, run};
+use talo_app::App;
 use talo_core::Core;
 use tempfile::tempdir;
 
-/// Runs a task the way iced would and feeds every message it produces back into `update`.
-async fn run(app: &mut App, task: Task<Message>) {
-    let mut pending = vec![task];
-    while let Some(task) = pending.pop() {
-        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
-            continue;
-        };
-        while let Some(action) = stream.next().await {
-            if let Action::Output(message) = action {
-                pending.push(app.update(message));
-            }
-        }
-    }
-}
-
-async fn boot(dir: PathBuf) -> App {
-    let (mut app, task) = App::new(Some(dir));
-    run(&mut app, task).await;
-    app
-}
-
 fn titles(conversations: &[talo_core::models::Conversation]) -> Vec<&str> {
-    conversations.iter().map(|chat| chat.title.as_str()).collect()
+    conversations
+        .iter()
+        .map(|chat| chat.title.as_str())
+        .collect()
 }
 
 #[tokio::test]
@@ -95,7 +77,10 @@ async fn s1_a_data_dir_that_cannot_be_opened_shows_the_error_instead_of_panickin
     let app = boot(file.clone()).await;
 
     let error = app.error().expect("the app shows an error");
-    let prefix = format!("No se pudieron abrir los datos de Talo en {}: ", file.display());
+    let prefix = format!(
+        "No se pudieron abrir los datos de Talo en {}: ",
+        file.display()
+    );
     assert!(error.starts_with(&prefix), "error: {error}");
     assert!(app.sidebar().projects.is_empty());
     assert!(app.sidebar().unassigned.is_empty());
@@ -106,7 +91,10 @@ async fn s1_without_a_data_dir_the_app_shows_the_error() {
     let (mut app, task) = App::new(None);
     run(&mut app, task).await;
 
-    assert_eq!(app.error(), Some("No se encontró la carpeta de datos del usuario"));
+    assert_eq!(
+        app.error(),
+        Some("No se encontró la carpeta de datos del usuario")
+    );
     assert!(app.sidebar().projects.is_empty());
 }
 
