@@ -1,15 +1,21 @@
-//! S4/S7: Cmd+N → folder → `Nueva conversación`, through `App::update`, without a window. The
-//! native dialog cannot run headless, so tests send its result (`Message::FolderPicked`).
+//! HU #18 (CA1–CA3, CA5, CA6): `New chat` opens a draft with the welcome screen; nothing is saved
+//! until the first send, which needs OpenCode (`tests/agent.rs`). Through `App::update`, without
+//! a window. The native dialog cannot run headless, so tests send its result
+//! (`Message::FolderPicked`).
 
 mod common;
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 use common::{boot, run};
 use iced::keyboard::{self, Key, Location, Modifiers, key};
-use iced::widget::text_editor::{Binding, KeyPress, Status};
-use talo_app::{App, Message, composer_binding, location, shortcut};
+use iced::widget::text_editor::{self, Binding, Edit, KeyPress, Status};
+use talo_app::{
+    App, ComposerAction, Message, NEW_CHAT, NO_REPOSITORY, WELCOME, composer_binding,
+    conversation_title, greeting, repository_label, shortcut,
+};
 use talo_core::Core;
 use tempfile::{TempDir, tempdir};
 
@@ -41,127 +47,19 @@ async fn send(app: &mut App, message: Message) {
     run(app, task).await;
 }
 
-fn count(app: &App) -> usize {
-    let sidebar = app.sidebar();
-    sidebar.unassigned.len()
-        + sidebar
-            .projects
-            .iter()
-            .map(|entry| entry.conversations.len())
-            .sum::<usize>()
+fn type_text(app: &mut App, value: &str) {
+    let _ = app.update(Message::Edit(text_editor::Action::Edit(Edit::Paste(
+        Arc::new(value.to_owned()),
+    ))));
+}
+
+/// Whether `task` does anything (e.g. opens the folder picker); it is not run.
+fn starts_something(task: iced::Task<Message>) -> bool {
+    iced_runtime::task::into_stream(task).is_some()
 }
 
 #[tokio::test]
-async fn s4_a_git_repo_creates_nueva_conversacion_in_the_project_of_the_open_conversation() {
-    let dir = tempdir().unwrap();
-    let repo = git_repo();
-    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
-    let _other = core.create_project("otro".into(), None).await.unwrap();
-    let api = core.create_project("api".into(), None).await.unwrap();
-    let existing = core
-        .create_conversation(Some(api.id.clone()), "Vieja".into(), None)
-        .await
-        .unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
-    send(&mut app, Message::Open(existing.id.clone())).await;
-    assert_eq!(app.selected_project(), Some(api.id.as_str()));
-
-    pick(&mut app, Some(repo.path())).await;
-
-    assert_eq!(app.notice(), None);
-    let chat = &app
-        .chat()
-        .expect("the new conversation is open")
-        .conversation;
-    assert_ne!(chat.id, existing.id);
-    assert_eq!(chat.title, "Nueva conversación");
-    assert_eq!(chat.project_id.as_deref(), Some(api.id.as_str()));
-    assert_eq!(chat.branch.as_deref(), Some("main"));
-    let root = chat.repository_path.clone().unwrap();
-    assert_eq!(
-        Path::new(&root).canonicalize().unwrap(),
-        repo.path().canonicalize().unwrap()
-    );
-    assert_eq!(location(chat), Some(format!("{root} · main")));
-    let api_entry = app
-        .sidebar()
-        .projects
-        .iter()
-        .find(|entry| entry.project.id == api.id)
-        .unwrap();
-    let titles: Vec<&str> = api_entry
-        .conversations
-        .iter()
-        .map(|conversation| conversation.title.as_str())
-        .collect();
-    assert_eq!(titles, vec!["Vieja", "Nueva conversación"]);
-    let saved = core.list_conversations(Some(api.id.clone())).await.unwrap();
-    assert_eq!(saved.len(), 2);
-}
-
-#[tokio::test]
-async fn s4_the_clicked_project_header_or_no_project_receives_the_conversation() {
-    let dir = tempdir().unwrap();
-    let repo = git_repo();
-    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
-    let web = core.create_project("web".into(), None).await.unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
-
-    // Nothing selected: no project.
-    assert_eq!(app.selected_project(), None);
-    pick(&mut app, Some(repo.path())).await;
-    assert_eq!(app.chat().unwrap().conversation.project_id, None);
-    assert_eq!(app.sidebar().unassigned.len(), 1);
-
-    // A click on the project header selects it.
-    send(&mut app, Message::SelectProject(Some(web.id.clone()))).await;
-    assert_eq!(app.selected_project(), Some(web.id.as_str()));
-    pick(&mut app, Some(repo.path())).await;
-    assert_eq!(
-        app.chat().unwrap().conversation.project_id.as_deref(),
-        Some(web.id.as_str())
-    );
-    assert_eq!(app.sidebar().projects[0].conversations.len(), 1);
-
-    // A click on `Sin proyecto` selects no project again.
-    send(&mut app, Message::SelectProject(None)).await;
-    pick(&mut app, Some(repo.path())).await;
-    assert_eq!(app.chat().unwrap().conversation.project_id, None);
-    assert_eq!(app.sidebar().unassigned.len(), 2);
-}
-
-#[tokio::test]
-async fn s4_a_folder_that_is_not_a_git_repo_shows_talo_core_error_and_creates_nothing() {
-    let dir = tempdir().unwrap();
-    let plain = tempdir().unwrap();
-    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
-    let chat = core
-        .create_conversation(None, "Abierta".into(), None)
-        .await
-        .unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
-    send(&mut app, Message::Open(chat.id.clone())).await;
-    // What talo-core itself answers for this folder (it creates nothing either).
-    let expected = core
-        .create_conversation(None, "x".into(), Some(plain.path().display().to_string()))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        expected.contains("not a git repository"),
-        "talo-core said: {expected}"
-    );
-
-    pick(&mut app, Some(plain.path())).await;
-
-    assert_eq!(app.notice(), Some(expected.as_str()));
-    assert_eq!(count(&app), 1);
-    assert_eq!(core.list_conversations(None).await.unwrap().len(), 1);
-    assert_eq!(app.chat().unwrap().conversation.id, chat.id);
-}
-
-#[tokio::test]
-async fn s4_cancelling_the_folder_dialog_changes_nothing() {
+async fn ca1_new_chat_opens_a_draft_instead_of_the_folder_picker_and_saves_nothing() {
     let dir = tempdir().unwrap();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();
     let chat = core
@@ -170,13 +68,28 @@ async fn s4_cancelling_the_folder_dialog_changes_nothing() {
         .unwrap();
     let mut app = boot(dir.path().to_path_buf()).await;
     send(&mut app, Message::Open(chat.id.clone())).await;
+    assert!(app.draft().is_none());
 
-    pick(&mut app, None).await;
+    // The `New chat` row, Cmd+N and the folded sidebar's chat icon all send this message.
+    let task = app.update(Message::NewConversation);
 
-    assert_eq!(app.notice(), None);
-    assert_eq!(count(&app), 1);
+    assert!(!starts_something(task), "no folder picker, nothing saved");
+    assert!(app.chat().is_none());
+    assert_eq!(app.selected(), None);
+    assert!(app.draft().is_some());
+    assert_eq!(app.repository_label().as_deref(), Some(NO_REPOSITORY));
+    assert!(app.composer_enabled());
+    assert_eq!(
+        app.composer_action(),
+        ComposerAction::Send { enabled: true }
+    );
     assert_eq!(core.list_conversations(None).await.unwrap().len(), 1);
-    assert_eq!(app.chat().unwrap().conversation.id, chat.id);
+    assert_eq!(NEW_CHAT, "New chat");
+
+    // A click on a conversation leaves the draft.
+    send(&mut app, Message::Open(chat.id.clone())).await;
+    assert!(app.draft().is_none());
+    assert_eq!(app.selected(), Some(chat.id.as_str()));
 }
 
 fn cmd_n() -> (Key, key::Physical, Modifiers) {
@@ -188,7 +101,7 @@ fn cmd_n() -> (Key, key::Physical, Modifiers) {
 }
 
 #[test]
-fn s4_cmd_n_opens_the_folder_picker_from_anywhere_and_from_the_message_field() {
+fn ca1_cmd_n_opens_a_draft_from_anywhere_and_from_the_message_field() {
     let (key, physical_key, modifiers) = cmd_n();
     let pressed = keyboard::Event::KeyPressed {
         key: key.clone(),
@@ -253,7 +166,7 @@ fn cmd_n_event(modifiers: Modifiers, repeat: bool) -> keyboard::Event {
 }
 
 #[test]
-fn s4_only_plain_cmd_n_without_repeat_is_the_shortcut() {
+fn ca1_only_plain_cmd_n_without_repeat_is_the_shortcut() {
     assert!(matches!(
         shortcut(cmd_n_event(Modifiers::COMMAND, false)),
         Some(Message::NewConversation)
@@ -285,18 +198,220 @@ fn s4_only_plain_cmd_n_without_repeat_is_the_shortcut() {
 }
 
 #[tokio::test]
-async fn s4_a_second_cmd_n_while_the_picker_is_open_does_nothing() {
+async fn ca2_the_app_starts_on_a_draft_with_the_greeting_of_the_local_hour() {
     let dir = tempdir().unwrap();
+    for (hour, expected) in [
+        (0, "Good morning"),
+        (11, "Good morning"),
+        (12, "Good afternoon"),
+        (17, "Good afternoon"),
+        (18, "Good evening"),
+        (23, "Good evening"),
+    ] {
+        assert_eq!(greeting(hour), expected, "{hour}h");
+        let clock: fn() -> u32 = match hour {
+            0 => || 0,
+            11 => || 11,
+            12 => || 12,
+            17 => || 17,
+            18 => || 18,
+            _ => || 23,
+        };
+        let app = boot(dir.path().to_path_buf()).await.with_clock(clock);
+        assert!(app.chat().is_none());
+        assert!(app.draft().is_some(), "the app starts on a draft");
+        assert_eq!(app.greeting(), Some(expected), "{hour}h");
+    }
+    assert_eq!(WELCOME, ["Make room for", "what\u{2019}s next."]);
+}
+
+#[tokio::test]
+async fn ca2_an_open_conversation_has_no_welcome_and_a_broken_data_dir_no_draft() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Abierta".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await.with_clock(|| 9);
+    send(&mut app, Message::Open(chat.id)).await;
+    assert_eq!(app.greeting(), None);
+
+    let (app, _) = App::without_agent_check(None);
+    assert!(app.draft().is_none());
+    assert_eq!(app.greeting(), None);
+}
+
+#[tokio::test]
+async fn ca3_leaving_a_draft_without_sending_saves_nothing_and_a_new_one_replaces_it() {
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Abierta".into(), None)
+        .await
+        .unwrap();
     let mut app = boot(dir.path().to_path_buf()).await;
 
-    // The picker task is not run here (it would open the native dialog); only whether one is
-    // started is checked.
-    let first = app.update(Message::NewConversation);
-    assert!(iced_runtime::task::into_stream(first).is_some());
-    let second = app.update(Message::NewConversation);
-    assert!(iced_runtime::task::into_stream(second).is_none());
+    send(&mut app, Message::NewConversation).await;
+    pick(&mut app, Some(repo.path())).await;
+    type_text(&mut app, "borrador sin enviar");
+    assert!(app.draft().unwrap().repository.is_some());
 
+    // Another draft replaces it: no repo, empty field.
+    send(&mut app, Message::NewConversation).await;
+    assert!(app.draft().unwrap().repository.is_none());
+    assert_eq!(app.repository_label().as_deref(), Some(NO_REPOSITORY));
+    assert_eq!(app.composer_text().trim(), "");
+
+    // Leaving it for a conversation saves nothing.
+    type_text(&mut app, "otro borrador");
+    send(&mut app, Message::Open(chat.id.clone())).await;
+    assert!(app.draft().is_none());
+    let saved = core.list_conversations(None).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, chat.id);
+    assert_eq!(app.sidebar().recent_chats().len(), 1);
+}
+
+#[tokio::test]
+async fn ca3_an_empty_message_in_a_draft_is_not_sent() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+
+    type_text(&mut app, "   ");
+    let task = app.update(Message::Send);
+
+    assert!(!starts_something(task));
+    assert!(app.draft().is_some());
+    assert_eq!(app.composer_text(), "   ");
+    assert!(core.list_conversations(None).await.unwrap().is_empty());
+}
+
+#[test]
+fn ca4_the_title_is_the_first_line_trimmed_and_cut_at_72_characters() {
+    assert_eq!(
+        conversation_title("  Armá un README\ncon ejemplos"),
+        "Armá un README"
+    );
+    let long = "a".repeat(100);
+    assert_eq!(conversation_title(&long), "a".repeat(72));
+    let accented = "á".repeat(100);
+    assert_eq!(conversation_title(&accented), "á".repeat(72));
+    assert_eq!(conversation_title("   "), "New chat");
+    assert_eq!(conversation_title("  \nsegunda"), "New chat");
+}
+
+#[tokio::test]
+async fn ca5_a_git_repo_shows_its_path_and_branch_in_the_draft() {
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let mut app = boot(dir.path().to_path_buf()).await;
+
+    // The control opens the picker; a second click while it is open does nothing.
+    assert!(starts_something(app.update(Message::PickRepository)));
+    assert!(!starts_something(app.update(Message::PickRepository)));
+    pick(&mut app, Some(repo.path())).await;
+
+    assert_eq!(app.notice(), None);
+    let chosen = app.draft().unwrap().repository.clone().unwrap();
+    assert_eq!(
+        Path::new(&chosen.path).canonicalize().unwrap(),
+        repo.path().canonicalize().unwrap()
+    );
+    assert_eq!(chosen.branch, "main");
+    // The temp repo is not under $HOME, so the path is shown as is.
+    assert_eq!(
+        app.repository_label(),
+        Some(format!("{} · main", chosen.path))
+    );
+    // The picker closed, so the control opens it again.
+    assert!(starts_something(app.update(Message::PickRepository)));
+}
+
+#[test]
+fn ca5_a_repo_under_home_is_shown_with_a_tilde() {
+    let home = std::env::var("HOME").expect("HOME is set");
+    assert_eq!(
+        repository_label(&format!("{home}/dev/api"), Some("main")),
+        "~/dev/api · main"
+    );
+}
+
+#[tokio::test]
+async fn ca5_a_folder_that_is_not_a_git_repo_shows_talo_core_error_and_leaves_no_repo() {
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let plain = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    // What talo-core itself answers for this folder.
+    let expected = core
+        .create_conversation(None, "x".into(), Some(plain.path().display().to_string()))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        expected.contains("not a git repository"),
+        "talo-core said: {expected}"
+    );
+    pick(&mut app, Some(repo.path())).await;
+    assert!(app.draft().unwrap().repository.is_some());
+
+    pick(&mut app, Some(plain.path())).await;
+
+    assert_eq!(app.notice(), Some(expected.as_str()));
+    assert!(app.draft().unwrap().repository.is_none());
+    assert_eq!(app.repository_label().as_deref(), Some(NO_REPOSITORY));
+    assert!(core.list_conversations(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ca5_cancelling_the_folder_dialog_changes_nothing() {
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    pick(&mut app, Some(repo.path())).await;
+    let before = app.repository_label();
+
+    let _ = app.update(Message::PickRepository);
     pick(&mut app, None).await;
-    let again = app.update(Message::NewConversation);
-    assert!(iced_runtime::task::into_stream(again).is_some());
+
+    assert_eq!(app.notice(), None);
+    assert_eq!(app.repository_label(), before);
+    assert!(app.draft().unwrap().repository.is_some());
+    assert!(core.list_conversations(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ca6_a_failed_creation_shows_the_error_gives_the_text_back_and_keeps_the_draft() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    // A project id talo-core rejects makes `create_conversation` fail.
+    let error = core
+        .create_conversation(Some("no-es-un-id".into()), "x".into(), None)
+        .await
+        .unwrap_err()
+        .to_string();
+    send(&mut app, Message::SelectProject(Some("no-es-un-id".into()))).await;
+
+    type_text(&mut app, "hola");
+    send(&mut app, Message::Send).await;
+
+    assert_eq!(
+        app.notice(),
+        Some(format!("No se pudo crear la conversación: {error}").as_str())
+    );
+    assert_eq!(app.composer_text(), "hola");
+    assert!(app.draft().is_some());
+    assert!(app.chat().is_none());
+    assert!(!app.is_running());
+    assert_eq!(
+        app.composer_action(),
+        ComposerAction::Send { enabled: true }
+    );
+    assert!(core.list_conversations(None).await.unwrap().is_empty());
 }

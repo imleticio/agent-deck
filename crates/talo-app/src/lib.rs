@@ -171,6 +171,21 @@ impl Chat {
     }
 }
 
+/// A chat not saved yet (HU #18): the welcome screen over the message field. Nothing is stored
+/// until its first message is sent, which creates the conversation ([`conversation_title`]).
+#[derive(Debug, Clone, Default)]
+pub struct Draft {
+    /// The repo picked in its repository control; `None`: `No repository`.
+    pub repository: Option<DraftRepository>,
+}
+
+/// A git repo as talo-core resolves it: its root and its branch (or short revision, detached).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftRepository {
+    pub path: String,
+    pub branch: String,
+}
+
 fn parse_markdown(message: &ChatMessage) -> Parsed {
     Parsed {
         items: match message_layout(message.role) {
@@ -216,10 +231,15 @@ pub enum Message {
     },
     /// A click on a project header (`None`: on `Sin proyecto`).
     SelectProject(Option<String>),
-    /// Cmd+N: open the folder picker.
+    /// The `New chat` row, Cmd+N or the folded sidebar's chat icon: open a new [`Draft`].
     NewConversation,
+    /// A click on the draft's repository control: open the folder picker.
+    PickRepository,
     /// The folder picker closed: the chosen folder, or `None` if cancelled.
     FolderPicked(Option<PathBuf>),
+    /// talo-core resolved the picked folder: the repo, or why it is not one.
+    RepositoryResolved(Result<DraftRepository, String>),
+    /// The draft's first send created its conversation (or failed to).
     ConversationCreated(Result<Conversation, String>),
     /// Cmd+J: show or hide the terminal panel.
     ToggleTerminal,
@@ -237,20 +257,67 @@ pub enum Message {
     FlushMarkdown,
 }
 
-/// Title of a conversation created with Cmd+N.
-pub const NEW_CONVERSATION: &str = "Nueva conversación";
+/// The sidebar row that opens a draft, and the title of a draft whose first line is empty.
+pub const NEW_CHAT: &str = "New chat";
+
+/// The draft's repository control without a repo.
+pub const NO_REPOSITORY: &str = "No repository";
+
+/// The welcome screen's two big lines (Talo's `chat-welcome.tsx`).
+pub const WELCOME: [&str; 2] = ["Make room for", "what\u{2019}s next."];
+
+/// Characters of a title taken from the first message (Talo's `conversationTitle`).
+pub const TITLE_CHARS: usize = 72;
+
+/// The welcome greeting at local `hour` (0–23): morning before 12, afternoon until 17:59.
+pub fn greeting(hour: u32) -> &'static str {
+    match hour {
+        0..12 => "Good morning",
+        12..18 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+/// The title of a conversation created by its first message: the first line, trimmed, cut to
+/// [`TITLE_CHARS`] characters; [`NEW_CHAT`] if that is empty.
+pub fn conversation_title(text: &str) -> String {
+    let title: String = text
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(TITLE_CHARS)
+        .collect();
+    if title.is_empty() {
+        NEW_CHAT.to_owned()
+    } else {
+        title
+    }
+}
+
+/// The machine's local hour, for [`greeting`].
+fn local_hour() -> u32 {
+    chrono::Timelike::hour(&chrono::Local::now())
+}
 
 pub struct App {
     core: Option<Core>,
     sidebar: Sidebar,
     chat: Option<Chat>,
+    /// The draft shown when no conversation is open (at startup and after `New chat`).
+    draft: Option<Draft>,
+    /// The draft's first message while its conversation is created (given back if it fails).
+    creating: Option<String>,
+    /// The local hour, for the greeting; injected by tests ([`App::with_clock`]).
+    clock: fn() -> u32,
     composer: text_editor::Content,
     /// Conversations with a run in progress, with the text sent (given back if the send fails).
     running: HashMap<String, String>,
     agent_error: Option<String>,
     /// Why the last sidebar load failed; the previous sidebar stays. Cleared by the next load.
     sidebar_error: Option<String>,
-    /// The folder picker is open, so Cmd+N does not open another one.
+    /// The folder picker is open, so the repository control does not open another one.
     picking_folder: bool,
     /// One terminal per conversation (by id), started the first time it is shown and kept while
     /// the app runs, also when another conversation is open.
@@ -262,7 +329,8 @@ pub struct App {
     /// Project that receives a new conversation: that of the open conversation or of the last
     /// clicked project header, whichever happened last. `None`: no project.
     selected_project: Option<String>,
-    /// Banner for a conversation that could not be created (talo-core's message).
+    /// Banner for a folder that is not a repo (talo-core's message) or a conversation that
+    /// could not be created.
     notice: Option<String>,
     error: Option<String>,
     /// Built once: [`App::theme`] is called on every frame.
@@ -297,6 +365,9 @@ impl App {
             core: None,
             sidebar: Sidebar::default(),
             chat: None,
+            draft: None,
+            creating: None,
+            clock: local_hour,
             composer: text_editor::Content::new(),
             running: HashMap::new(),
             agent_error: None,
@@ -330,6 +401,7 @@ impl App {
                     sidebar
                 };
                 app.core = Some(core);
+                app.draft = Some(Draft::default());
                 (app, task)
             }
             Err(error) => {
@@ -355,24 +427,10 @@ impl App {
                 self.agent_error = error;
             }
             Message::Open(id) => {
-                let Some(conversation) = self.sidebar.conversation(&id) else {
+                let Some(conversation) = self.sidebar.conversation(&id).cloned() else {
                     return Task::none();
                 };
-                self.selected_project = conversation.project_id.clone();
-                self.chat = Some(Chat {
-                    conversation: conversation.clone(),
-                    messages: Vec::new(),
-                    activity: Vec::new(),
-                    error: None,
-                    markdown: Vec::new(),
-                });
-                // With the panel shown, the conversation's terminal is shown too, not focused
-                // (the click that opened it was on the sidebar).
-                let terminal = if self.terminal_visible {
-                    self.show_terminal(false)
-                } else {
-                    Task::none()
-                };
+                let terminal = self.show_conversation(conversation);
                 return Task::batch([self.load_messages(id), terminal]);
             }
             Message::MessagesLoaded {
@@ -466,13 +524,21 @@ impl App {
             }
             Message::Cancelled { error: None, .. } => {}
             Message::SelectProject(project_id) => self.selected_project = project_id,
+            // A new draft replaces the open one (or the open conversation): no repo, empty field.
             Message::NewConversation => {
-                if self.core.is_some() && !self.picking_folder {
+                if self.core.is_some() {
+                    self.chat = None;
+                    self.draft = Some(Draft::default());
+                    self.composer = text_editor::Content::new();
+                    self.notice = None;
+                }
+            }
+            Message::PickRepository => {
+                if self.draft.is_some() && !self.picking_folder {
                     self.picking_folder = true;
                     return Task::perform(
                         async {
                             rfd::AsyncFileDialog::new()
-                                .set_title(NEW_CONVERSATION)
                                 .pick_folder()
                                 .await
                                 .map(|folder| folder.path().to_path_buf())
@@ -484,33 +550,57 @@ impl App {
             Message::FolderPicked(None) => self.picking_folder = false,
             Message::FolderPicked(Some(folder)) => {
                 self.picking_folder = false;
-                let Some(core) = self.core.clone() else {
+                if self.draft.is_none() {
                     return Task::none();
-                };
-                self.notice = None;
-                let project_id = self.selected_project.clone();
+                }
+                // talo-core's own resolution, the one `create_conversation` runs.
                 return Task::perform(
-                    async move {
-                        core.create_conversation(
-                            project_id,
-                            NEW_CONVERSATION.to_owned(),
-                            Some(folder.to_string_lossy().into_owned()),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())
+                    talo_core::git::git_repository(folder.to_string_lossy().into_owned()),
+                    |result| {
+                        Message::RepositoryResolved(result.map(|repository| DraftRepository {
+                            path: repository.path,
+                            branch: repository.branch.unwrap_or(repository.revision),
+                        }))
                     },
-                    Message::ConversationCreated,
                 );
             }
+            Message::RepositoryResolved(result) => {
+                if let Some(draft) = self.draft.as_mut() {
+                    match result {
+                        Ok(repository) => {
+                            draft.repository = Some(repository);
+                            self.notice = None;
+                        }
+                        Err(error) => {
+                            draft.repository = None;
+                            self.notice = Some(error);
+                        }
+                    }
+                }
+            }
             Message::ConversationCreated(Ok(conversation)) => {
-                let Some(core) = self.core.clone() else {
+                let (Some(core), Some(content)) = (self.core.clone(), self.creating.take()) else {
                     return Task::none();
                 };
-                // Refresh the sidebar, then open the new conversation from it.
-                return Task::perform(load_sidebar(core), Message::SidebarLoaded)
-                    .chain(Task::done(Message::Open(conversation.id)));
+                // The message was sent from the draft, so its conversation opens and runs it.
+                self.draft = None;
+                self.notice = None;
+                let terminal = self.show_conversation(conversation);
+                let run = self.run_in_chat(content);
+                return Task::batch([
+                    Task::perform(load_sidebar(core), Message::SidebarLoaded),
+                    terminal,
+                    run,
+                ]);
             }
-            Message::ConversationCreated(Err(error)) => self.notice = Some(error),
+            Message::ConversationCreated(Err(error)) => {
+                self.notice = Some(format!("No se pudo crear la conversación: {error}"));
+                if let Some(sent) = self.creating.take()
+                    && self.composer.text().trim().is_empty()
+                {
+                    self.composer = text_editor::Content::with_text(&sent);
+                }
+            }
             Message::ToggleTerminal => {
                 if self.chat.is_none() {
                     return Task::none();
@@ -550,6 +640,25 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Opens `conversation` in the central panel, leaving the draft; its project receives the
+    /// next new conversation. With the panel shown, its terminal is shown too, not focused.
+    fn show_conversation(&mut self, conversation: Conversation) -> Task<Message> {
+        self.selected_project = conversation.project_id.clone();
+        self.draft = None;
+        self.chat = Some(Chat {
+            conversation,
+            messages: Vec::new(),
+            activity: Vec::new(),
+            error: None,
+            markdown: Vec::new(),
+        });
+        if self.terminal_visible {
+            self.show_terminal(false)
+        } else {
+            Task::none()
+        }
     }
 
     /// Shows the open conversation's terminal, starting it if it has none or its shell exited:
@@ -630,6 +739,27 @@ impl App {
         if !self.can_send() || content.is_empty() {
             return Task::none();
         }
+        self.composer = text_editor::Content::new();
+        if let (Some(core), Some(draft)) = (self.core.clone(), &self.draft) {
+            // The draft's first message creates its conversation, then runs in it.
+            let project_id = self.selected_project.clone();
+            let repository = draft.repository.as_ref().map(|repo| repo.path.clone());
+            let title = conversation_title(&content);
+            self.creating = Some(content);
+            return Task::perform(
+                async move {
+                    core.create_conversation(project_id, title, repository)
+                        .await
+                        .map_err(|error| error.to_string())
+                },
+                Message::ConversationCreated,
+            );
+        }
+        self.run_in_chat(content)
+    }
+
+    /// Sends `content` in the open conversation: my message and the empty reply show at once.
+    fn run_in_chat(&mut self, content: String) -> Task<Message> {
         let (Some(core), Some(chat)) = (self.core.clone(), self.chat.as_mut()) else {
             return Task::none();
         };
@@ -667,7 +797,6 @@ impl App {
         chat.parse_markdown();
         chat.activity.clear();
         chat.error = None;
-        self.composer = text_editor::Content::new();
         self.running.insert(id.clone(), content.clone());
         Task::stream(run_agent(core, id, content))
     }
@@ -695,6 +824,12 @@ impl App {
     pub fn with_theme(mut self, mode: theme::Mode) -> Self {
         self.theme = mode.theme();
         self.palette = mode.palette();
+        self
+    }
+
+    /// The app with `clock` as the local hour (0–23) of the greeting, instead of the machine's.
+    pub fn with_clock(mut self, clock: fn() -> u32) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -790,8 +925,16 @@ impl App {
             .padding([0, 8])
             .align_y(Center),
             column![
-                // Only `Chat` exists in this app: it is the active section.
-                nav_button(p, surface, Icon::Chat, label("Chat"), true, None),
+                // Only `Chat` exists in this app: it is the active section. Folded, its icon
+                // stands for `New chat` (CA1 of #18).
+                nav_button(
+                    p,
+                    surface,
+                    Icon::Chat,
+                    label("Chat"),
+                    true,
+                    (!expanded).then_some(Message::NewConversation)
+                ),
                 nav_button(
                     p,
                     surface,
@@ -918,7 +1061,22 @@ impl App {
                 .on_press(project_click(id, selected_project)),
             );
         }
-        let mut recent = column![heading("Recent chats"), space().height(8)].spacing(2);
+        // Talo's `New chat` button: `h-9 px-2 text-xs text-muted-foreground`, `MessageSquare`.
+        let new_chat = button(
+            row![
+                icon(Icon::Chat, 16.0, p.muted_foreground),
+                text(NEW_CHAT).size(12)
+            ]
+            .spacing(8)
+            .height(Fill)
+            .align_y(Center),
+        )
+        .width(Fill)
+        .height(36)
+        .padding([0, 8])
+        .style(styles::list_item(p, surface, false))
+        .on_press(Message::NewConversation);
+        let mut recent = column![heading("Recent chats"), space().height(6), new_chat].spacing(2);
         recent = recent.extend(
             self.sidebar
                 .recent_chats()
@@ -943,10 +1101,11 @@ impl App {
             .flatten()
             .map(String::as_str)
             .collect();
-        let center: Element<'_, Message> = match (&self.error, &self.chat) {
-            (Some(error), _) => centered(banner_view(p, error)).into(),
-            (None, Some(chat)) => self.chat_view(chat, banners),
-            (None, None) => centered(
+        let center: Element<'_, Message> = match (&self.error, &self.chat, &self.draft) {
+            (Some(error), _, _) => centered(banner_view(p, error)).into(),
+            (None, Some(chat), _) => self.chat_view(chat, banners),
+            (None, None, Some(_)) => self.draft_view(banners),
+            (None, None, None) => centered(
                 column(banners.into_iter().map(|banner| banner_view(p, banner))).spacing(12),
             )
             .into(),
@@ -1023,6 +1182,60 @@ impl App {
         ]
         .spacing(12)
         .into()
+    }
+
+    /// Talo's `chat-welcome` over the composer, centered in the card: the greeting, the two big
+    /// lines, the repository control, the banners and the message field.
+    fn draft_view<'a>(&'a self, banners: Vec<&'a str>) -> Element<'a, Message> {
+        let p = self.palette;
+        let light = font::Font {
+            weight: font::Weight::Light,
+            ..font::Font::DEFAULT
+        };
+        let welcome = column![
+            text(greeting((self.clock)()))
+                .size(12)
+                .color(p.muted_foreground),
+            space().height(16),
+            text(WELCOME[0])
+                .size(WELCOME_SIZE)
+                .font(light)
+                .line_height(LineHeight::Relative(1.12))
+                .color(styles::mix(p.background, p.foreground, 0.78)),
+            text(WELCOME[1])
+                .size(WELCOME_SIZE)
+                .line_height(LineHeight::Relative(1.12))
+                .color(p.foreground),
+        ]
+        .padding([0, 16]);
+        // Talo's `chat-repository-toolbar` / `branch-picker-trigger`.
+        let repository = button(
+            row![
+                icon(Icon::Branch, 16.0, p.muted_foreground),
+                text(self.repository_label().unwrap_or_default()).size(14)
+            ]
+            .spacing(8)
+            .height(Fill)
+            .align_y(Center),
+        )
+        .height(32)
+        .padding(0)
+        .style(styles::ghost(p))
+        .on_press(Message::PickRepository);
+        let mut content = column![
+            welcome,
+            space().height(24),
+            container(repository).padding([0, 16])
+        ]
+        .spacing(8);
+        for banner in banners {
+            content = content.push(banner_view(p, banner));
+        }
+        content = content.push(self.composer_view());
+        container(container(content).width(Fill).max_width(DRAFT_WIDTH))
+            .center_x(Fill)
+            .center_y(Fill)
+            .into()
     }
 
     /// One message: my bubble on the right, or a reply as markdown on the left, with
@@ -1102,12 +1315,31 @@ impl App {
         }
     }
 
-    /// Project that receives a conversation created with Cmd+N (`None`: no project).
+    /// The draft shown instead of a conversation, if any.
+    pub fn draft(&self) -> Option<&Draft> {
+        self.draft.as_ref()
+    }
+
+    /// The draft's greeting at the local hour ([`App::with_clock`]); `None` without a draft.
+    pub fn greeting(&self) -> Option<&'static str> {
+        self.draft.as_ref().map(|_| greeting((self.clock)()))
+    }
+
+    /// The draft's repository control: [`NO_REPOSITORY`], or the repo as `~/path · branch`.
+    pub fn repository_label(&self) -> Option<String> {
+        self.draft.as_ref().map(|draft| match &draft.repository {
+            Some(repo) => repository_label(&repo.path, Some(&repo.branch)),
+            None => NO_REPOSITORY.to_owned(),
+        })
+    }
+
+    /// Project that receives the next new conversation (`None`: no project).
     pub fn selected_project(&self) -> Option<&str> {
         self.selected_project.as_deref()
     }
 
-    /// Banner with talo-core's error when a new conversation could not be created.
+    /// Banner for a folder that is not a repo (talo-core's error) or a conversation that could
+    /// not be created (`No se pudo crear la conversación: <error>`).
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -1126,12 +1358,14 @@ impl App {
         self.chat.as_ref().map(|chat| chat.conversation.id.as_str())
     }
 
-    /// Whether the message field takes input: a conversation is open and OpenCode is available.
-    /// It stays enabled while a run is in progress, so Esc in the field reaches `Stop` (an iced
-    /// `text_editor` without `on_action` ignores every key) and the next message can be typed;
-    /// [`can_send`](Self::can_send) still blocks sending it.
+    /// Whether the message field takes input: a conversation or a draft is open and OpenCode is
+    /// available. It stays enabled while a run is in progress, so Esc in the field reaches `Stop`
+    /// (an iced `text_editor` without `on_action` ignores every key) and the next message can be
+    /// typed; [`can_send`](Self::can_send) still blocks sending it.
     pub fn composer_enabled(&self) -> bool {
-        self.core.is_some() && self.agent_error.is_none() && self.chat.is_some()
+        self.core.is_some()
+            && self.agent_error.is_none()
+            && (self.chat.is_some() || self.draft.is_some())
     }
 
     /// Why the last sidebar reload failed, shown as a banner until the next successful load.
@@ -1160,13 +1394,16 @@ impl App {
             .is_some_and(|id| self.running.contains_key(id))
     }
 
-    /// Whether a message can be sent now: a conversation is open, OpenCode is available and the
-    /// conversation is not running.
+    /// Whether a message can be sent now: OpenCode is available, and a conversation is open and
+    /// not running, or a draft is open and its conversation is not being created.
     pub fn can_send(&self) -> bool {
         self.core.is_some()
             && self.agent_error.is_none()
-            && self.chat.is_some()
-            && !self.is_running()
+            && match (&self.chat, &self.draft) {
+                (Some(_), _) => !self.is_running(),
+                (None, Some(_)) => self.creating.is_none(),
+                (None, None) => false,
+            }
     }
 
     /// The `OpenCode no está disponible: <error>` banner, if shown.
@@ -1202,7 +1439,7 @@ impl App {
 /// Shown above a terminal whose shell exited.
 pub const TERMINAL_CLOSED: &str = "La terminal terminó. Cmd+J dos veces abre otra.";
 
-/// Window shortcuts: Cmd+N opens the folder picker and Cmd+J shows or hides the terminal (not
+/// Window shortcuts: Cmd+N opens a new draft and Cmd+J shows or hides the terminal (not
 /// on key repeat); Esc stops the run.
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
@@ -1239,7 +1476,7 @@ fn command_shortcut(
 }
 
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
-/// binding), Esc stops the run, Cmd+N opens the folder picker, Cmd+J the terminal.
+/// binding), Esc stops the run, Cmd+N opens a new draft, Cmd+J the terminal.
 pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
         if let Some(message) = command_shortcut(&press.key, press.physical_key, press.modifiers) {
@@ -1345,6 +1582,12 @@ async fn agent_status(core: Core) -> Option<String> {
 /// `~/dev/api · main`. `None` without a repo.
 pub fn location(conversation: &Conversation) -> Option<String> {
     let path = conversation.repository_path.as_deref()?;
+    Some(repository_label(path, conversation.branch.as_deref()))
+}
+
+/// A repo as shown in a header or the draft's repository control: its path with `~` for
+/// `$HOME`, and the branch when there is one, e.g. `~/dev/api · main`.
+pub fn repository_label(path: &str, branch: Option<&str>) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let shown = match home
         .as_deref()
@@ -1354,10 +1597,10 @@ pub fn location(conversation: &Conversation) -> Option<String> {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.to_owned(),
     };
-    Some(match &conversation.branch {
+    match branch {
         Some(branch) => format!("{shown} · {branch}"),
         None => shown,
-    })
+    }
 }
 
 /// Who wrote a message, by name. Since HU #15 it is not drawn: my messages are bubbles and the
@@ -1397,7 +1640,7 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// The message of a click on a project row: it selects that project for Cmd+N, or no project
+/// The message of a click on a project row: it selects that project for new chats, or no project
 /// when it was already selected (#13's `Sin proyecto` header is gone).
 pub fn project_click(project_id: &str, selected_project: Option<&str>) -> Message {
     Message::SelectProject((selected_project != Some(project_id)).then(|| project_id.to_owned()))
@@ -1489,6 +1732,13 @@ fn chat_row<'a>(
 /// Max width of the message column and the message field: Talo's chat transcript and composer
 /// area, `max-width: 42rem` (CA4: "unos 620 pt"; 672 pt measured in the reference capture).
 pub const CHAT_WIDTH: f32 = 672.0;
+
+/// Max width of the draft's welcome and message field: 1024 pt, measured in
+/// `talo-tauri-initial.png` (the composer at x 247–1271).
+pub const DRAFT_WIDTH: f32 = 1024.0;
+
+/// The welcome's two big lines: Talo's `clamp(2rem, 3.8vw, 3rem)` at the reference window width.
+const WELCOME_SIZE: f32 = 48.0;
 
 /// Body text of messages and of the message field: 14 px on 24 px lines (`text-sm leading-6`).
 const BODY_LINE_HEIGHT: LineHeight = LineHeight::Absolute(Pixels(24.0));

@@ -561,3 +561,137 @@ async fn s4_the_send_button_turns_into_stop_while_the_reply_runs() {
         talo_app::ComposerAction::Send { enabled: true }
     );
 }
+
+/// A git repo on branch `main` with one commit.
+fn git_repo() -> tempfile::TempDir {
+    let repo = tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=Talo", "-c", "user.email=talo@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "inicio"]);
+    repo
+}
+
+/// Sends the draft's text and drives the run to its end, collecting the reply as it grows.
+async fn send_draft(app: &mut App) -> Vec<String> {
+    let mut creating = outputs(app.update(Message::Send));
+    // Nothing is sent twice while the conversation is created.
+    assert_eq!(app.composer_text(), "");
+    assert!(!app.can_send());
+    let created = creating.next().await.expect("the conversation is created");
+    assert!(matches!(created, Message::ConversationCreated(Ok(_))));
+    assert!(creating.next().await.is_none());
+    let mut sending = outputs(app.update(created));
+    let mut replies = Vec::new();
+    let mut follow_up = Vec::new();
+    while let Some(message) = sending.next().await {
+        follow_up.push(app.update(message));
+        if let Some(reply) = app.chat().and_then(|chat| chat.messages.last())
+            && replies.last() != Some(&reply.content)
+        {
+            replies.push(reply.content.clone());
+        }
+    }
+    for task in follow_up {
+        run(app, task).await;
+    }
+    replies
+}
+
+#[tokio::test]
+async fn ca4_ca5_the_first_send_of_a_draft_creates_the_conversation_and_streams_the_reply() {
+    fake();
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let api = core.create_project("api".into(), None).await.unwrap();
+    core.create_conversation(Some(api.id.clone()), "Vieja".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    let new_chat = app.update(Message::NewConversation);
+    run(&mut app, new_chat).await;
+    let select = app.update(Message::SelectProject(Some(api.id.clone())));
+    run(&mut app, select).await;
+    let picked = app.update(Message::FolderPicked(Some(repo.path().to_path_buf())));
+    run(&mut app, picked).await;
+    type_text(&mut app, "  Armá un README\ncon ejemplos");
+
+    let replies = send_draft(&mut app).await;
+
+    assert_eq!(replies, vec!["", "Hola", "Hola mundo"]);
+    assert!(app.draft().is_none());
+    assert_eq!(app.notice(), None);
+    let chat = app.chat().expect("the new conversation is open").clone();
+    assert_eq!(chat.error, None);
+    assert_eq!(chat.conversation.title, "Armá un README");
+    assert_eq!(
+        chat.conversation.project_id.as_deref(),
+        Some(api.id.as_str())
+    );
+    assert_eq!(chat.conversation.branch.as_deref(), Some("main"));
+    let root = chat.conversation.repository_path.clone().unwrap();
+    assert_eq!(
+        std::path::Path::new(&root).canonicalize().unwrap(),
+        repo.path().canonicalize().unwrap()
+    );
+    // Open, highlighted and first in `Recent chats`.
+    assert_eq!(app.selected(), Some(chat.conversation.id.as_str()));
+    let recent: Vec<&str> = app
+        .sidebar()
+        .recent_chats()
+        .iter()
+        .map(|conversation| conversation.title.as_str())
+        .collect();
+    assert_eq!(recent, vec!["Armá un README", "Vieja"]);
+    let saved: Vec<(MessageRole, String)> = core
+        .list_messages(chat.conversation.id.clone())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| (message.role, message.content))
+        .collect();
+    assert_eq!(
+        format!("{saved:?}"),
+        format!(
+            "{:?}",
+            vec![
+                (MessageRole::User, "Armá un README\ncon ejemplos".to_owned()),
+                (MessageRole::Assistant, "Hola mundo".to_owned()),
+            ]
+        )
+    );
+    assert_eq!(roles_and_text(&app).len(), 2);
+}
+
+#[tokio::test]
+async fn ca4_without_a_project_or_repo_a_long_line_is_cut_to_72_characters() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    assert!(app.draft().is_some(), "the app starts on a draft");
+    let text = "b".repeat(100);
+    type_text(&mut app, &text);
+
+    let replies = send_draft(&mut app).await;
+
+    assert_eq!(replies.last().map(String::as_str), Some("Hola mundo"));
+    let conversation = app.chat().unwrap().conversation.clone();
+    assert_eq!(conversation.title, "b".repeat(72));
+    assert_eq!(conversation.project_id, None);
+    assert_eq!(conversation.repository_path, None);
+    assert_eq!(conversation.branch, None);
+    let saved = core.list_conversations(None).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(app.sidebar().unassigned.len(), 1);
+    assert_eq!(app.selected(), Some(conversation.id.as_str()));
+}
