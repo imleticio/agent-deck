@@ -82,7 +82,16 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   top; with `Only before messages` there is none. It is computed once per image, size, scale
   factor and variant on its own thread (after 150 ms without changes, one at a time), composited
   over `background` into one opaque image and kept (the last 4); idle, nothing is redrawn. In
-  debug builds a full-window haze takes a few seconds to appear.
+  debug builds a full-window haze takes a few seconds to appear. While a new one renders (a
+  resize, a slider drag) the previous one of the same variant stays, stretched.
+- **Haze around** (#20): with an image (whatever the scope and the chat), the sidebar shows Talo's
+  glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
+  `min(0.42, empty × 1.25)`; over the glass it stays translucent), the message field is translucent
+  (`background` 18 % in dark, a `foreground` 16 % border, the placeholder in `foreground` 94 %) and
+  the welcome greeting and `what’s next.` take Talo's haze colors (`foreground` 80 %, and the
+  middle of its 98 %→65 % gradient: iced text has no gradient fill).
+- **Closing**: the window's close button writes a pending preference (a slider not released, or a
+  write running) and then exits.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
   `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
   another one. If the shell exits, Cmd+J twice starts a new one.
@@ -124,7 +133,7 @@ drawing of the terminal are checked by hand.
 
 ## Out of scope
 
-The haze around the card (sidebar glow, translucent composer, welcome colors: #20, still to do), and the other parts of #15's out of scope; creating, renaming or deleting projects;
+Talo's title-bar glow, the composer's backdrop blur, image-clipped welcome letters and the haze transitions (#20), and the other parts of #15's out of scope; creating, renaming or deleting projects;
 renaming or deleting conversations; model picker, skills, file mentions and the GitHub panel;
 switching branches; detailed tool/task/attention views; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications

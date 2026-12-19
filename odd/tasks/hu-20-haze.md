@@ -32,7 +32,7 @@ Each S# quotes the issue acceptance criterion verbatim.
 ## Tasks
 
 - [x] T1 — S1, S2, S3, S4, S7: Settings screen with the chat-background section, image pick/save/remove, options, preferences.json persistence and errors. Route: gentle-ai-worker. Commit: 54fcb31
-- [x] T2 — S5, S7: haze image pipeline (precomputed off the UI thread) and the central-card layers. Route: gentle-ai-worker. Commit: (pending)
+- [x] T2 — S5, S7: haze image pipeline (precomputed off the UI thread) and the central-card layers. Route: gentle-ai-worker. Commit: 0c18b2d
 - [ ] T3 — S6, S7: sidebar glow, translucent composer, welcome colors; captures vs reference. Route: gentle-ai-worker. Commit: (pending)
 
 ## Log
@@ -97,3 +97,49 @@ Each S# quotes the issue acceptance criterion verbatim.
     - At launch: 0 for 2 s, about 100 % (one render thread) for about 6 s, then 0.
     - Opening the conversation: about 100 % for 4.5 s (the session render), then 0.
     - Idle afterwards: `ps` gave 0.0 six times over 12 s, and `top` gave 0.0 three times.
+- **L8** (decision, T3 and review follow-ups of 0c18b2d):
+  - **R4-stale-haze-fallback-excludes-opacity:** while the wanted haze renders, `shown_haze` falls back to the newest cached haze with the same target, image, session flag and transcript flag, whatever its opacity, so a slider drag never blanks the card or the preview. The sidebar glow falls back only at the same width (folding the sidebar must not stretch it). New accessors `card_haze_shown()` and `preview_haze_shown()`.
+  - **R3-haze-failure-paths-unproved:**
+    - A `HazeSource` for a path that is no longer the background image is now ignored: no error, the source is not replaced. This was the one behavior change.
+    - Tests now cover the decode failure (the message once, nothing started afterwards), a failed render (`HazeRendered(_, None)` stays pending and is not retried), and `save_again` (three changes during a write → exactly one more write, with the final state).
+  - **R3-pending-writes-lost-on-exit:** `main` sets `exit_on_close_request(false)`, and the app subscribes to `window::close_requests()` (`Message::CloseRequested`).
+    - With nothing pending, it calls `iced::exit()` at once.
+    - With a write running, it exits after `PreferenceSaved`.
+    - With slider ticks not released yet (new `unsaved` flag), it writes them first.
+    - Not handled: Cmd+Q from the app menu. Unchecked whether winit routes it through a close request.
+  - **Debug render speed:** I left `[profile.dev.package.talo-app]` unoptimized. The talo-app artifacts are about 0.9 GB for 3 of its 18 crates (lib, bin, 16 test binaries). A different opt-level makes new artifacts for all of them next to the old ones (several GB with about 8 GB free) and rebuilds every test binary. A full-window haze still takes several seconds in debug.
+  - **Sidebar glow** (`haze::Target::Sidebar`, `render_glow`):
+    - Talo's `.talo-sidebar[data-has-haze]::before`. The image is at `auto 100%`, placed `18% center` in a 22rem (352 px) box as tall as the sidebar, then `blur(80px × scale)`.
+    - Unlike the card, the blur has transparent edges, as CSS `filter` on an element does. A coverage plane is blurred too, and the color is un-premultiplied before the filter: `saturate(1.6) brightness(0.85)`.
+    - Then × `glow_mask` (the three radial ellipses at their CSS positions, each 1 − d, combined source-over) × `glow_opacity` = min(0.42, empty × 1.25).
+    - The sidebar shows the box's left `width` px.
+    - Over the solid sidebar: composited over `sidebar` and opaque.
+    - Over the glass: translucent, with each color solved so iced's linear-space blend over the glass tint gives the sRGB mix. That is exact over the tint, approximate where the desktop shows through.
+    - It is drawn under the sidebar's contents (a `stack` with a sensor, `SidebarResized`). Its key always carries the empty opacity and exists whenever there is an image: Talo's `data-has-haze` is "there is an image", whatever the scope or the chat.
+    - Not done: Talo's `.talo-titlebar::before`, since there is no custom title bar.
+  - **Composer and welcome:** with a haze (`App::has_haze()` = an image is shown), the message field card is `background` at 18 % in dark, as `haze::linear_alpha(0.18)` = 1 − 0.82^2.2 ≈ 0.354 so iced's linear blending darkens the haze as much as CSS does, and 72 % in light. Its border is opaque `foreground` 16 % over `background`, its placeholder `foreground` 94 %, and the shadow is Talo's 0 18 36 at 38 %. There is no `backdrop-filter`, which iced lacks. The greeting is `foreground` 80 %; `what’s next.` is `foreground` at `welcome_accent_alpha()` = 0.815. Talo clips a 165deg gradient (98 % at 10 %, 65 % at 90 %) and the image to each letter; iced text has no gradient or image fill, so each letter takes the gradient's middle, as CA6 allows. Without an image, nothing changes.
+- **L9** (evidence, T3):
+  - **RED** against stubs (the `haze` glow functions returning 0, `linear_alpha` returning its input, the new App accessors returning `None`/`false`, `SidebarResized`/`CloseRequested` ignored, plus the existing stale-source behavior):
+    - `tests/haze.rs`: 2 of 18 failed (`r4_while_a_new_opacity_renders_the_previous_haze_stays_shown`, `r3_a_late_decode_of_a_replaced_image_is_ignored`). The other new R3 tests pinned existing behavior and passed.
+    - `tests/haze_around.rs`: 6 of 7 failed. `s6_no_haze_around_without_an_image_or_when_it_is_missing` passed, since the stubs already return "no haze".
+    - `tests/settings.rs`: 3 of 17 failed (the three `r3_closing_the_window_…`). `r3_changes_during_a_write_are_written_once_right_after_it` already passed.
+  - **GREEN:** `haze` 18 of 18, `haze_around` 7 of 7, `settings` 17 of 17. The whole `cargo test -p talo-app` passes (17 binaries), and clippy `-D warnings` is clean.
+  - **One check during GREEN:** the glow test first expected the sidebar color at (220, 5) in a 400-px-tall box, where the second ellipse still reaches. It now uses a 1200-px box and (220, 0), outside all three ellipses.
+  - **Smoke** (own data dirs under `target/ui-smoke`, `seed.sql`, `talo-tauri-initial.png`, my own `preferences.json`):
+    - The window's close button exited the app within 1 s (`osascript` click on my window), and another instance exited with code 0 when its window was closed.
+    - Idle CPU after the hazes rendered was 0.0 over 12 s in two runs.
+    - Meanwhile, the instances were also being used by someone else: images were chosen, the opacities changed to 59/27, and the windows were moved between displays and Spaces.
+  - **Captures — partial.** After a Space switch, a `screencapture -R` of my window's rectangle captured other, private screen content instead of the app. The parent deleted those files unopened, and screen captures were stopped for the rest of the task. So `haze-final-empty.png`, `haze-final-session.png`, `haze-final-settings.png` and the `docs/ui-reference/native-haze-*.png` copies were **not** produced. The glow over glass vs Solid, and the composer and welcome colors, were not checked on screen. The `docs/ui-reference/README.md` haze section lists the known differences and says the captures are missing.
+- **L10** (closing, HU #20):
+  - **S1** — T1, `tests/settings.rs` navigation.
+  - **S2** — T1/T2: pick, save, remove, preview with the real haze (`tests/settings.rs`, `tests/haze.rs` preview).
+  - **S3** — T1: scope, sliders 0–70, intensity.
+  - **S4** — T1/T2/T3: `preferences.json` read/write, invalid/missing, clamping, missing image, writes on release, coalesced, flushed on close.
+  - **S5** — T2: pipeline numbers and layer decisions (`tests/haze.rs`).
+  - **S6** — T3: glow, composer, welcome (`tests/haze_around.rs`). Not verified on screen.
+  - **S7** — off the UI thread and cached once per input set, no idle redraws (CPU samples), unreadable images, the tests above.
+  - **Manual checks still open:**
+    - the haze captures against the Tauri references, and the `native-haze-*.png` docs copies;
+    - the glow over the glass and over the solid sidebar (`TALO_THEME=light`);
+    - the issue's concrete example on `/tmp/talo-demo`;
+    - Cmd+Q with a pending write.

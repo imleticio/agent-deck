@@ -18,12 +18,13 @@ use image::{Rgb, RgbImage, RgbaImage, imageops};
 
 use crate::background::{Preference, Scope};
 
-/// Where the haze is drawn: the central card, or the Settings preview (`.gradient-blur-preview`:
-/// offset 24 px, blurs 2 and 5 px).
+/// Where the haze is drawn: the central card, the Settings preview (`.gradient-blur-preview`:
+/// offset 24 px, blurs 2 and 5 px), or the sidebar's glow ([`render_glow`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
     Card,
     Preview,
+    Sidebar,
 }
 
 /// Which haze: the empty-chat or the session variant (`[data-session-empty='false']`), with or
@@ -51,6 +52,8 @@ pub struct Key {
     pub background: [u8; 3],
     /// Dark palette (the transcript gradient differs in light).
     pub dark: bool,
+    /// Over the glass (the sidebar glow only): keep the alpha instead of compositing.
+    pub translucent: bool,
 }
 
 impl Key {
@@ -79,6 +82,7 @@ impl Key {
             layer,
             background: [r, g, b],
             dark,
+            translucent: false,
         })
     }
 
@@ -224,7 +228,7 @@ pub fn cover(source: (u32, u32), target: (u32, u32), offset: f32) -> Cover {
 /// A Gaussian blur of standard deviation `sigma` (CSS `blur()`), in place: three box blurs
 /// (edges extended); for a large sigma on a copy reduced by an integer factor, sampled back.
 pub fn gaussian_blur(pixels: &mut [[f32; 3]], width: usize, height: usize, sigma: f32) {
-    let low = Reduced::new(pixels, width, height, sigma);
+    let low = Reduced::new(pixels, width, height, sigma, Edges::Extend);
     for y in 0..height {
         let row = low.row(y);
         for (x, pixel) in pixels[y * width..(y + 1) * width].iter_mut().enumerate() {
@@ -242,8 +246,16 @@ struct Reduced {
     columns: Vec<(usize, usize, f32)>,
 }
 
+/// What a blur sees past the edges: the edge pixels repeated, or transparency (CSS `filter: blur()`
+/// on an element, whose outside is transparent).
+#[derive(Clone, Copy, PartialEq)]
+enum Edges {
+    Extend,
+    Transparent,
+}
+
 impl Reduced {
-    fn new(pixels: &[[f32; 3]], width: usize, height: usize, sigma: f32) -> Self {
+    fn new(pixels: &[[f32; 3]], width: usize, height: usize, sigma: f32, edges: Edges) -> Self {
         let factor = ((sigma / 3.0).floor() as usize).max(1);
         let (lw, lh) = (width.div_ceil(factor), height.div_ceil(factor));
         let mut low = vec![[0.0f32; 3]; lw * lh];
@@ -262,7 +274,7 @@ impl Reduced {
         for (pixel, count) in low.iter_mut().zip(&counts) {
             *pixel = pixel.map(|c| c / *count as f32);
         }
-        box_blur3(&mut low, lw, lh, sigma / factor as f32);
+        box_blur3(&mut low, lw, lh, sigma / factor as f32, edges);
         let columns = (0..width).map(|x| taps(x, factor, lw)).collect();
         Self {
             pixels: low,
@@ -300,7 +312,7 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 /// Three box blurs approximating a Gaussian of `sigma` (W. Jarosz / I. Kutskir's box sizes).
-fn box_blur3(pixels: &mut [[f32; 3]], width: usize, height: usize, sigma: f32) {
+fn box_blur3(pixels: &mut [[f32; 3]], width: usize, height: usize, sigma: f32, edges: Edges) {
     if sigma < 0.3 {
         return;
     }
@@ -321,12 +333,12 @@ fn box_blur3(pixels: &mut [[f32; 3]], width: usize, height: usize, sigma: f32) {
         if radius == 0 {
             continue;
         }
-        box_pass(pixels, &mut scratch, width, height, radius, true);
-        box_pass(&scratch, pixels, width, height, radius, false);
+        box_pass(pixels, &mut scratch, width, height, radius, true, edges);
+        box_pass(&scratch, pixels, width, height, radius, false, edges);
     }
 }
 
-/// One box blur of `radius` along rows (`horizontal`) or columns, edges extended.
+/// One box blur of `radius` along rows (`horizontal`) or columns.
 fn box_pass(
     from: &[[f32; 3]],
     to: &mut [[f32; 3]],
@@ -334,6 +346,7 @@ fn box_pass(
     height: usize,
     radius: usize,
     horizontal: bool,
+    edges: Edges,
 ) {
     let (lines, len, step, stride) = if horizontal {
         (height, width, 1, width)
@@ -343,7 +356,13 @@ fn box_pass(
     let scale = 1.0 / (2 * radius + 1) as f32;
     for line in 0..lines {
         let base = line * stride;
-        let at = |i: isize| from[base + (i.clamp(0, len as isize - 1) as usize) * step];
+        let at = |i: isize| {
+            if edges == Edges::Transparent && (i < 0 || i >= len as isize) {
+                [0.0; 3]
+            } else {
+                from[base + (i.clamp(0, len as isize - 1) as usize) * step]
+            }
+        };
         let mut sum = [0.0f32; 3];
         for i in -(radius as isize)..=(radius as isize) {
             let p = at(i);
@@ -370,13 +389,147 @@ fn params(key: &Key) -> (f32, f32, f32) {
             7.0,
             18.0,
         ),
-        Target::Preview => (24.0, 2.0, 5.0),
+        Target::Preview | Target::Sidebar => (24.0, 2.0, 5.0), // Sidebar: see `render_glow`
     }
 }
 
 /// The haze for `key` from the decoded `source`: opaque, `key.width` × `key.height`, composited
 /// over `key.background` (see the module docs). Blocking: run it off the UI thread.
+/// The sidebar glow's opacity (`.talo-sidebar[data-has-haze]::before`):
+/// `min(0.42, empty opacity × 1.25)`.
+pub fn glow_opacity(empty_opacity: u8) -> f32 {
+    (f32::from(empty_opacity) / 100.0 * 1.25).min(0.42)
+}
+
+/// Width of the glow's box (`22rem`), in CSS px; the sidebar shows its left part.
+const GLOW_WIDTH: f32 = 352.0;
+
+/// The glow's mask at (`x`, `y`) CSS px in its box of `height`: Talo's three radial gradients
+/// (`ellipse 13rem 18rem at 3rem 12rem, #000`, `ellipse 14rem 19rem at 16rem 53%, 45 %`,
+/// `ellipse 12rem 14rem at 2rem 92%, 18 %`, each fading to transparent at its edge), added as
+/// mask layers are (source-over).
+pub fn glow_mask(x: f32, y: f32, height: f32) -> f32 {
+    let ellipse = |cx: f32, cy: f32, rx: f32, ry: f32, alpha: f32| {
+        let d = (((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2)).sqrt();
+        alpha * (1.0 - d).max(0.0)
+    };
+    let layers = [
+        ellipse(48.0, 192.0, 208.0, 288.0, 1.0),
+        ellipse(256.0, 0.53 * height, 224.0, 304.0, 0.45),
+        ellipse(32.0, 0.92 * height, 192.0, 224.0, 0.18),
+    ];
+    1.0 - layers.iter().map(|a| 1.0 - a).product::<f32>()
+}
+
+/// The welcome's accent letters with a haze: Talo clips a 165deg gradient of `foreground` 98 %
+/// (at 10 %) to 65 % (at 90 %) to each letter. iced text has no gradient fill, so each letter
+/// takes the gradient's middle.
+pub fn welcome_accent_alpha() -> f32 {
+    gradient(0.5, &[(0.1, 0.98), (0.9, 0.65)])
+}
+
+/// The opacity that, blended in linear space as iced does, darkens a light color over a dark one
+/// about as much as `a` does in CSS (sRGB): `1 − (1 − a)^2.2`.
+pub fn linear_alpha(a: f32) -> f32 {
+    1.0 - (1.0 - a).powf(2.2)
+}
+
+fn to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The sidebar glow: the image at `auto 100%` placed `18% center` in a 22rem box, `blur(80px)` with
+/// transparent edges, `saturate(1.6) brightness(0.85)`, under [`glow_mask`] at [`glow_opacity`];
+/// the sidebar shows the box's left `key.width`. Over the solid sidebar (`key.background`) it is
+/// composited and opaque. Over the glass (`key.translucent`) it keeps its alpha, with colors
+/// chosen so iced's linear blending over `key.background` (the glass tint) gives the sRGB mix.
+fn render_glow(source: &RgbImage, key: &Key) -> RgbaImage {
+    let scale = key.scale();
+    let (width, height) = (key.width as usize, key.height as usize);
+    let box_width = ((GLOW_WIDTH * scale).round() as usize).max(width);
+    let (sw, sh) = source.dimensions();
+    let fit = height as f32 / sh as f32;
+    let left = (box_width as f32 - sw as f32 * fit) * 0.18;
+    let axis = |i: usize, start: f32, len: u32| {
+        let position = ((i as f32 + 0.5 - start) / fit - 0.5).clamp(0.0, (len - 1) as f32);
+        let i0 = position.floor() as u32;
+        (i0, (i0 + 1).min(len - 1), position - i0 as f32)
+    };
+    let columns: Vec<_> = (0..box_width).map(|x| axis(x, left, sw)).collect();
+    let pixel = |x: u32, y: u32| {
+        let Rgb(p) = *source.get_pixel(x, y);
+        p.map(|c| f32::from(c) / 255.0)
+    };
+    let mut base = Vec::with_capacity(box_width * height);
+    for y in 0..height {
+        let (y0, y1, wy) = axis(y, 0.0, sh);
+        for &(x0, x1, wx) in &columns {
+            let top = lerp3(pixel(x0, y0), pixel(x1, y0), wx);
+            let bottom = lerp3(pixel(x0, y1), pixel(x1, y1), wx);
+            base.push(lerp3(top, bottom, wy));
+        }
+    }
+    let sigma = 80.0 * scale;
+    let color = Reduced::new(&base, box_width, height, sigma, Edges::Transparent);
+    // How much of the blurred box is covered: transparency comes in from its edges.
+    base.fill([1.0; 3]);
+    let coverage = Reduced::new(&base, box_width, height, sigma, Edges::Transparent);
+
+    let backdrop = key.background.map(|c| f32::from(c) / 255.0);
+    let opacity = glow_opacity(key.layer.opacity);
+    let box_height = height as f32 / scale;
+    let mut output = RgbaImage::new(key.width, key.height);
+    for (y, row) in output.rows_mut().enumerate() {
+        let (color_row, coverage_row) = (color.row(y), coverage.row(y));
+        for (x, out) in row.enumerate() {
+            let covered = coverage.sample(&coverage_row, x)[0];
+            let mask = glow_mask((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale, box_height);
+            let alpha = (covered * mask * opacity).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                *out = if key.translucent {
+                    image::Rgba([0, 0, 0, 0])
+                } else {
+                    let [r, g, b] = key.background;
+                    image::Rgba([r, g, b, 255])
+                };
+                continue;
+            }
+            let premultiplied = color.sample(&color_row, x);
+            let glow = filter(premultiplied.map(|c| c / covered.max(1e-6)), 1.6, 0.85);
+            let wanted = lerp3(backdrop, glow, alpha);
+            let (shown, a) = if key.translucent {
+                let shown = [0, 1, 2].map(|c| {
+                    let linear = (to_linear(wanted[c]) - to_linear(backdrop[c]) * (1.0 - alpha))
+                        / alpha;
+                    to_srgb(linear.clamp(0.0, 1.0))
+                });
+                (shown, alpha)
+            } else {
+                (wanted, 1.0)
+            };
+            let [r, g, b] = shown.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
+            *out = image::Rgba([r, g, b, (a * 255.0).round() as u8]);
+        }
+    }
+    output
+}
+
 pub fn render(source: &RgbImage, key: &Key) -> RgbaImage {
+    if key.target == Target::Sidebar {
+        return render_glow(source, key);
+    }
     let (width, height) = (key.width as usize, key.height as usize);
     let scale = key.scale();
     let (offset, soft, strong) = params(key);
@@ -415,8 +568,8 @@ pub fn render(source: &RgbImage, key: &Key) -> RgbaImage {
             base.push(lerp3(top, bottom, wy));
         }
     }
-    let soft = Reduced::new(&base, width, height, soft * scale);
-    let strong = Reduced::new(&base, width, height, strong * scale);
+    let soft = Reduced::new(&base, width, height, soft * scale, Edges::Extend);
+    let strong = Reduced::new(&base, width, height, strong * scale, Edges::Extend);
 
     let background = key.background.map(|c| f32::from(c) / 255.0);
     let brightness = if key.layer.session { 0.95 } else { 1.3 };

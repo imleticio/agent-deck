@@ -88,3 +88,19 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 - **Terminal over glass**: Cmd+J with a conversation open: the terminal is opaque inside the card.
 - **Stop button**: while a reply streams, the round button shows the filled square and stops it
   (also Esc).
+
+## Haze background (HU #20)
+
+The native app draws Talo's chat background haze (`.gradient-blur-background`), its sidebar glow
+and the translucent composer from the same numbers as `index.css`
+(`odd/tasks/hu-20-haze.md`, L6 and L8). Native captures with a haze are not in this folder yet:
+they could not be taken safely in the session that built it (see that file's Log). What still
+differs from the Tauri Talo:
+
+| Area | Tauri Talo | Native app | Status |
+| --- | --- | --- | --- |
+| Title bar | The glow continues under Talo's own title bar (`.talo-titlebar::before`). | macOS's title bar, no glow. | intencional (no custom title bar) |
+| Composer | `backdrop-filter: blur(16px) saturate(1.05)` over the haze. | Translucent `background` 18 % without the blur behind it. | pendiente (iced has no backdrop filter) |
+| Welcome | `what’s next.` letters clipped to a 98 %→65 % gradient over the image. | One color per letter, the gradient's middle (81.5 %). | intencional (CA6 allows it) |
+| Haze | 680 ms transitions between empty chat and conversation. | Switches at once once rendered; a debug build takes seconds to render a full-window haze. | pendiente |
+| Haze | `blur()` fades to transparent at the element's edges; the bottom strip left by the offset is empty. | Card haze: edges extended, the last row repeated (under the ≤4 % part of the mask). The sidebar glow does fade at its edges. | intencional (not visible) |

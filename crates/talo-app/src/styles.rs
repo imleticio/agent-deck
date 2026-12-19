@@ -230,31 +230,58 @@ pub fn send(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::S
 }
 
 /// The message field inside its card: no background or border of its own; the placeholder in
-/// `muted-foreground` at 80 %.
-pub fn composer(p: &'static Palette) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+/// `muted-foreground` at 80 %, or with a haze `foreground` at 94 %.
+pub fn composer(
+    p: &'static Palette,
+    haze: bool,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
     move |_, _| text_editor::Style {
         background: Color::TRANSPARENT.into(),
         border: Border::default(),
-        placeholder: mix(composer_fill(p), p.muted_foreground, 0.8),
+        placeholder: if haze {
+            mix(p.background, p.foreground, 0.94)
+        } else {
+            mix(composer_fill(p), p.muted_foreground, 0.8)
+        },
         value: p.foreground,
         selection: faded(p.ring, 0.35),
     }
 }
 
 /// The message field's card: `card` at 84 %, `input` border, radius `2xl`, a soft drop shadow.
-pub fn composer_card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        text_color: Some(p.foreground),
-        background: Some(composer_fill(p).into()),
-        border: border::rounded(RADIUS_2XL)
-            .width(1)
-            .color(over(composer_fill(p), p.input)),
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-            offset: iced::Vector::new(0.0, 12.0),
-            blur_radius: 24.0,
+/// With a haze (`haze_fill`: the opacity of `background`), Talo's translucent composer: the haze
+/// shows through, the border is `foreground` at 16 %, and the shadow is lighter.
+pub fn composer_card(
+    p: &'static Palette,
+    haze_fill: Option<f32>,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| match haze_fill {
+        Some(alpha) => container::Style {
+            text_color: Some(p.foreground),
+            background: Some(faded(p.background, alpha).into()),
+            border: border::rounded(RADIUS_2XL)
+                .width(1)
+                .color(mix(p.background, p.foreground, 0.16)),
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
+                offset: iced::Vector::new(0.0, 18.0),
+                blur_radius: 36.0,
+            },
+            snap: true,
         },
-        snap: true,
+        None => container::Style {
+            text_color: Some(p.foreground),
+            background: Some(composer_fill(p).into()),
+            border: border::rounded(RADIUS_2XL)
+                .width(1)
+                .color(over(composer_fill(p), p.input)),
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: iced::Vector::new(0.0, 12.0),
+                blur_radius: 24.0,
+            },
+            snap: true,
+        },
     }
 }
 

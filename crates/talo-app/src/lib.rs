@@ -289,6 +289,10 @@ pub enum Message {
     PreviewResized(iced::Size),
     /// The window's scale factor (at opening and when it changes).
     ScaleFactor(f32),
+    /// The sidebar's glow layer got this logical size.
+    SidebarResized(iced::Size),
+    /// The window's close button: write what is pending, then exit.
+    CloseRequested(iced::window::Id),
     /// The background image was decoded for the haze (or why it could not be).
     HazeSource {
         path: String,
@@ -419,6 +423,12 @@ pub struct App {
     /// Logical sizes of the card's and the preview's haze layers, as their sensors report them.
     card_size: Option<iced::Size>,
     preview_size: Option<iced::Size>,
+    sidebar_size: Option<iced::Size>,
+    /// Slider ticks not written yet (the slider was not released).
+    unsaved: bool,
+    /// The window asked to close: exit once the pending write ends.
+    closing: bool,
+    exiting: bool,
     /// The decoded background image, by path; the path being decoded; a path that failed.
     haze_source: Option<(String, Arc<image::RgbImage>)>,
     haze_decoding: Option<String>,
@@ -494,6 +504,10 @@ impl App {
             scale_factor: None,
             card_size: None,
             preview_size: None,
+            sidebar_size: None,
+            unsaved: false,
+            closing: false,
+            exiting: false,
             haze_source: None,
             haze_decoding: None,
             haze_failed: None,
@@ -821,10 +835,12 @@ impl App {
             Message::EmptyOpacity(value) => {
                 self.chat_background.empty_opacity = background::clamp_opacity(value.into());
                 self.settings_error = None;
+                self.unsaved = true;
             }
             Message::SessionOpacity(value) => {
                 self.chat_background.session_opacity = background::clamp_opacity(value.into());
                 self.settings_error = None;
+                self.unsaved = true;
             }
             Message::OpacityReleased => return self.save_preference(),
             Message::PreferenceSaved(saved) => {
@@ -837,14 +853,31 @@ impl App {
                 if std::mem::take(&mut self.save_again) {
                     return self.save_preference();
                 }
+                if self.closing {
+                    return self.exit();
+                }
             }
             Message::TogglePreview => self.preview_conversation = !self.preview_conversation,
             Message::CardResized(size) => self.card_size = Some(size),
             Message::PreviewResized(size) => self.preview_size = Some(size),
             Message::ScaleFactor(scale) => self.scale_factor = Some(scale),
+            Message::SidebarResized(size) => self.sidebar_size = Some(size),
+            Message::CloseRequested(_) => {
+                self.closing = true;
+                if self.unsaved && !self.saving {
+                    return self.save_preference();
+                }
+                if !self.saving {
+                    return self.exit();
+                }
+            }
             Message::HazeSource { path, result } => {
                 if self.haze_decoding.as_ref() == Some(&path) {
                     self.haze_decoding = None;
+                }
+                // The decode of an image replaced meanwhile: neither kept nor reported.
+                if self.background_image() != Some(path.as_str()) {
+                    return Task::none();
                 }
                 match result {
                     Ok(image) => {
@@ -858,7 +891,7 @@ impl App {
                 }
             }
             Message::HazeDue(key) => {
-                let wanted = [self.haze_key(), self.preview_haze_key()].contains(&Some(key.clone()));
+                let wanted = self.wanted_hazes().contains(&Some(key.clone()));
                 let source = self
                     .haze_source
                     .as_ref()
@@ -930,6 +963,7 @@ impl App {
         let Some(data_dir) = self.core.as_ref().map(|core| core.data_dir().to_path_buf()) else {
             return Task::none();
         };
+        self.unsaved = false;
         if self.saving {
             self.save_again = true;
             return Task::none();
@@ -940,6 +974,21 @@ impl App {
             off_thread(move || writer(&data_dir, &preference).is_ok()),
             |saved| Message::PreferenceSaved(saved == Some(true)),
         )
+    }
+
+    /// Exits the app (iced's `exit`), once nothing is left to write.
+    fn exit(&mut self) -> Task<Message> {
+        self.exiting = true;
+        iced::exit()
+    }
+
+    /// The hazes wanted now: the card's, the preview's and the sidebar glow.
+    fn wanted_hazes(&self) -> [Option<haze::Key>; 3] {
+        [
+            self.haze_key(),
+            self.preview_haze_key(),
+            self.sidebar_glow_key(),
+        ]
     }
 
     /// Starts what the haze needs now: decoding the background image, then (debounced) each
@@ -964,7 +1013,7 @@ impl App {
             )];
         }
         let mut tasks = Vec::new();
-        for key in [self.haze_key(), self.preview_haze_key()].into_iter().flatten() {
+        for key in self.wanted_hazes().into_iter().flatten() {
             // While its target renders, the wanted key waits: `HazeRendered` asks again.
             if self.cached(&key).is_none()
                 && !self.haze_rendering.contains(&key.target)
@@ -994,9 +1043,13 @@ impl App {
             self.haze_cache
                 .iter()
                 .find(|(cached, _)| {
+                    // Any opacity (a slider being dragged), never another variant; the glow
+                    // only at its width (folding the sidebar must not stretch it).
                     cached.target == key.target
                         && cached.image == key.image
-                        && cached.layer == key.layer
+                        && cached.layer.session == key.layer.session
+                        && cached.layer.transcript == key.layer.transcript
+                        && (key.target != haze::Target::Sidebar || cached.width == key.width)
                 })
                 .map(|(_, handle)| handle)
         })
@@ -1180,6 +1233,8 @@ impl App {
         // The window's opening puts the glass in and asks the scale factor; a later change of the
         // scale factor (another screen) comes as `Rescaled`.
         subscriptions.push(iced::window::open_events().map(Message::WindowOpened));
+        // `main` turns off exit-on-close, so a pending preference write ends first.
+        subscriptions.push(iced::window::close_requests().map(Message::CloseRequested));
         subscriptions.push(iced::window::events().filter_map(|(_, event)| match event {
             iced::window::Event::Rescaled(scale) => Some(Message::ScaleFactor(scale)),
             _ => None,
@@ -1386,7 +1441,13 @@ impl App {
             bottom: 8.0,
             left: 8.0,
         }));
-        container(sidebar)
+        // Talo's `.talo-sidebar[data-has-haze]::before`, under the sidebar's contents.
+        let glow = haze_layer(
+            self.shown_haze(self.sidebar_glow_key()),
+            0.0,
+            Message::SidebarResized,
+        );
+        container(iced::widget::stack![glow, sidebar])
             .width(if expanded {
                 SIDEBAR_EXPANDED
             } else {
@@ -1575,6 +1636,7 @@ impl App {
     /// lines, the repository control, the banners and the message field.
     fn draft_view<'a>(&'a self, banners: Vec<&'a str>) -> Element<'a, Message> {
         let p = self.palette;
+        let haze = self.has_haze();
         let light = font::Font {
             weight: font::Weight::Light,
             ..font::Font::DEFAULT
@@ -1582,7 +1644,12 @@ impl App {
         let welcome = column![
             text(greeting((self.clock)()))
                 .size(12)
-                .color(p.muted_foreground),
+                .color(if haze {
+                    // `.haze-pane[data-has-haze] .chat-welcome-greeting`: `foreground` 80 %.
+                    styles::mix(p.background, p.foreground, 0.8)
+                } else {
+                    p.muted_foreground
+                }),
             space().height(16),
             text(WELCOME[0])
                 .size(WELCOME_SIZE)
@@ -1592,7 +1659,11 @@ impl App {
             text(WELCOME[1])
                 .size(WELCOME_SIZE)
                 .line_height(LineHeight::Relative(1.12))
-                .color(p.foreground),
+                .color(if haze {
+                    styles::mix(p.background, p.foreground, haze::welcome_accent_alpha())
+                } else {
+                    p.foreground
+                }),
         ]
         .padding([0, 16]);
         // Talo's `chat-repository-toolbar` / `branch-picker-trigger`.
@@ -1797,6 +1868,14 @@ impl App {
     /// button, which is a stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
         let p = self.palette;
+        // `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
+        // (light) over the haze; in dark, as an opacity for iced's linear blending.
+        let haze = self.has_haze();
+        let composer_haze_fill = if self.mode == theme::Mode::Dark {
+            haze::linear_alpha(0.18)
+        } else {
+            0.72
+        };
         let mut field = iced::widget::text_editor(&self.composer)
             .placeholder("Escribe un mensaje…")
             .size(14)
@@ -1804,7 +1883,7 @@ impl App {
             .padding(0)
             .min_height(32)
             .max_height(200)
-            .style(styles::composer(p))
+            .style(styles::composer(p, haze))
             .key_binding(composer_binding);
         if self.composer_enabled() {
             field = field.on_action(Message::Edit);
@@ -1823,7 +1902,7 @@ impl App {
         container(column![field, row![space::horizontal(), action].align_y(Center)].spacing(8))
             .padding(12)
             .width(Fill)
-            .style(styles::composer_card(p))
+            .style(styles::composer_card(p, haze.then_some(composer_haze_fill)))
             .into()
     }
 
@@ -2041,6 +2120,54 @@ impl App {
             self.palette.background,
             self.mode == theme::Mode::Dark,
         )
+    }
+
+    /// What the card draws: its haze, or while it renders the previous one of that variant.
+    pub fn card_haze_shown(&self) -> Option<&iced::widget::image::Handle> {
+        self.shown_haze(self.haze_key())
+    }
+
+    /// What the preview draws, as [`App::card_haze_shown`].
+    pub fn preview_haze_shown(&self) -> Option<&iced::widget::image::Handle> {
+        self.shown_haze(self.preview_haze_key())
+    }
+
+    /// Talo's `data-has-haze`: there is a background image (whatever the scope and the chat).
+    /// It turns on the sidebar glow, the translucent composer and the welcome colors.
+    pub fn has_haze(&self) -> bool {
+        self.background_image().is_some()
+    }
+
+    /// The sidebar glow wanted now: with an image, at the sidebar's size, always at the
+    /// empty-chat opacity; over the glass it keeps its alpha.
+    pub fn sidebar_glow_key(&self) -> Option<haze::Key> {
+        let image = self.background_image()?;
+        let surface = self.sidebar_surface();
+        let mut key = haze::Key::new(
+            image,
+            haze::Target::Sidebar,
+            self.sidebar_size?,
+            self.scale_factor?,
+            haze::Layer {
+                session: false,
+                transcript: false,
+                opacity: self.chat_background.empty_opacity,
+            },
+            surface.color,
+            self.mode == theme::Mode::Dark,
+        )?;
+        key.translucent = self.backdrop == glass::Backdrop::Glass;
+        Some(key)
+    }
+
+    /// The sidebar glow for [`App::sidebar_glow_key`], once rendered.
+    pub fn sidebar_glow_image(&self) -> Option<&iced::widget::image::Handle> {
+        self.cached(&self.sidebar_glow_key()?)
+    }
+
+    /// The window asked to close and nothing is left to write: the app exits.
+    pub fn exiting(&self) -> bool {
+        self.exiting
     }
 
     /// The preview's haze for [`App::preview_haze_key`], once rendered.

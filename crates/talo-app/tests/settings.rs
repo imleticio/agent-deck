@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use common::{boot, run};
+use iced::Task;
 use talo_app::background::{self, MAX_OPACITY, MISSING, NOT_SAVED, Preference, Scope};
 use talo_app::{App, Message, Screen};
 use talo_core::Core;
@@ -376,5 +377,82 @@ async fn s4_dragging_a_slider_writes_the_preference_once_on_release() {
     assert_eq!(
         preferences(dir.path()),
         r#"{"imagePath":null,"scope":"all","emptyOpacity":40,"sessionOpacity":5}"#
+    );
+}
+
+static COALESCED: AtomicUsize = AtomicUsize::new(0);
+
+fn coalescing_writer(data_dir: &Path, preference: &Preference) -> io::Result<()> {
+    COALESCED.fetch_add(1, Ordering::SeqCst);
+    background::save(data_dir, preference)
+}
+
+#[tokio::test]
+async fn r3_changes_during_a_write_are_written_once_right_after_it() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf())
+        .await
+        .with_preference_writer(coalescing_writer);
+
+    // The first write starts (not finished yet); three changes arrive meanwhile.
+    let first = app.update(Message::BackgroundScope(Scope::Empty));
+    for message in [
+        Message::EmptyOpacity(33),
+        Message::OpacityReleased,
+        Message::BackgroundScope(Scope::All),
+    ] {
+        let task = app.update(message);
+        assert!(iced_runtime::task::into_stream(task).is_none(), "waits for the write");
+    }
+    run(&mut app, first).await;
+
+    assert_eq!(COALESCED.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        preferences(dir.path()),
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":33,"sessionOpacity":14}"#
+    );
+}
+
+#[tokio::test]
+async fn r3_closing_the_window_exits_at_once_when_nothing_is_pending() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    update(&mut app, Message::CloseRequested(iced::window::Id::unique())).await;
+    assert!(app.exiting());
+    assert!(!dir.path().join("preferences.json").exists());
+}
+
+#[tokio::test]
+async fn r3_closing_the_window_waits_for_the_running_write() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    let write = app.update(Message::BackgroundScope(Scope::Empty));
+
+    let close = app.update(Message::CloseRequested(iced::window::Id::unique()));
+    assert!(!app.exiting(), "not before the write ends");
+    run(&mut app, Task::batch([write, close])).await;
+
+    assert!(app.exiting());
+    assert_eq!(
+        preferences(dir.path()),
+        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":14}"#
+    );
+}
+
+#[tokio::test]
+async fn r3_closing_the_window_writes_slider_changes_not_released_yet() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    update(&mut app, Message::SessionOpacity(9)).await;
+    assert!(!dir.path().join("preferences.json").exists());
+
+    let close = app.update(Message::CloseRequested(iced::window::Id::unique()));
+    assert!(!app.exiting());
+    run(&mut app, close).await;
+
+    assert!(app.exiting());
+    assert_eq!(
+        preferences(dir.path()),
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":24,"sessionOpacity":9}"#
     );
 }

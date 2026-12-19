@@ -471,3 +471,93 @@ async fn s7_one_render_at_a_time_per_target_and_the_latest_size_follows() {
     assert_eq!(app.haze_key().map(|key| key.width), Some(70));
     assert!(app.haze_image().is_some());
 }
+
+#[tokio::test]
+async fn r4_while_a_new_opacity_renders_the_previous_haze_stays_shown() {
+    let (dir, _) = data_with_image().await;
+    let mut app = boot(dir.path().to_path_buf()).await;
+    update(&mut app, Message::ScaleFactor(1.0)).await;
+    update(&mut app, Message::CardResized(Size::new(60.0, 40.0))).await;
+    update(&mut app, Message::OpenSettings).await;
+    update(&mut app, Message::PreviewResized(Size::new(60.0, 30.0))).await;
+    assert!(app.haze_image().is_some() && app.preview_haze_image().is_some());
+
+    // A slider tick: the new opacity is not rendered yet (its debounce has not run).
+    let _pending = app.update(Message::EmptyOpacity(50));
+    assert!(app.haze_image().is_none());
+    assert!(app.preview_haze_image().is_none());
+    assert!(app.card_haze_shown().is_some(), "the card keeps its previous haze");
+    assert!(app.preview_haze_shown().is_some(), "the preview keeps its previous haze");
+}
+
+#[tokio::test]
+async fn r3_an_image_that_cannot_be_decoded_shows_the_error_once_and_is_not_retried() {
+    let dir = tempdir().unwrap();
+    let bad = dir.path().join("bad.png");
+    fs::write(&bad, b"\x89PNG\r\n\x1a\nbroken").unwrap();
+    write_preference(dir.path(), &bad, "all");
+
+    let mut app = boot(dir.path().to_path_buf()).await;
+
+    let error = app.settings_error().unwrap_or_default().to_owned();
+    assert!(error.starts_with("Could not load the background image: "), "{error}");
+    // Nothing else is started for it, whatever happens next.
+    for message in [
+        Message::ScaleFactor(1.0),
+        Message::CardResized(Size::new(60.0, 40.0)),
+        Message::OpenSettings,
+    ] {
+        let task = app.update(message);
+        assert!(iced_runtime::task::into_stream(task).is_none());
+    }
+    assert_eq!(app.haze_renders(), 0);
+}
+
+#[tokio::test]
+async fn r3_a_render_that_fails_stays_pending_and_is_not_retried() {
+    let (dir, _) = data_with_image().await;
+    let mut app = boot(dir.path().to_path_buf()).await;
+    update(&mut app, Message::ScaleFactor(1.0)).await;
+    let due = first_message(app.update(Message::CardResized(Size::new(60.0, 40.0)))).await;
+    let Message::HazeDue(key) = due.clone() else {
+        panic!("expected HazeDue, got {due:?}");
+    };
+    let _render = app.update(due);
+
+    let task = app.update(Message::HazeRendered(key, None));
+
+    assert!(iced_runtime::task::into_stream(task).is_none());
+    assert!(app.haze_image().is_none());
+    assert_eq!(app.haze_renders(), 0);
+    let again = app.update(Message::CardResized(Size::new(60.0, 40.0)));
+    assert!(iced_runtime::task::into_stream(again).is_none(), "not retried");
+}
+
+#[tokio::test]
+async fn r3_a_late_decode_of_a_replaced_image_is_ignored() {
+    let (dir, _) = data_with_image().await;
+    let mut app = boot(dir.path().to_path_buf()).await;
+    update(&mut app, Message::ScaleFactor(1.0)).await;
+
+    update(
+        &mut app,
+        Message::HazeSource {
+            path: "/old/background.png".into(),
+            result: Err("gone".into()),
+        },
+    )
+    .await;
+    assert_eq!(app.settings_error(), None);
+
+    update(
+        &mut app,
+        Message::HazeSource {
+            path: "/old/background.png".into(),
+            result: Ok(std::sync::Arc::new(RgbImage::new(2, 2))),
+        },
+    )
+    .await;
+    update(&mut app, Message::CardResized(Size::new(60.0, 40.0))).await;
+    assert!(app.haze_image().is_some());
+    assert_eq!(app.haze_renders(), 1);
+}
