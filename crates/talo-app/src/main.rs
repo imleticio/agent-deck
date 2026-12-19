@@ -23,6 +23,8 @@ fn main() -> iced::Result {
     .theme(App::theme)
     .style(|app, _| app.window_style())
     .transparent(backdrop == glass::Backdrop::Glass)
+    // Closing waits for a pending preference write (`Message::CloseRequested`).
+    .exit_on_close_request(false)
     .title("Talo")
     .window_size((1100.0, 700.0))
     .run()
