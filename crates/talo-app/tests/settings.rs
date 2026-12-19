@@ -5,8 +5,9 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use common::{boot, run};
 use talo_app::background::{self, MAX_OPACITY, MISSING, NOT_SAVED, Preference, Scope};
@@ -119,6 +120,7 @@ async fn s2_s3_s4_a_picked_image_and_the_options_persist_and_are_read_at_startup
     assert_eq!(preferences(dir.path()), json("empty", 24, 14));
     update(&mut app, Message::EmptyOpacity(40)).await;
     update(&mut app, Message::SessionOpacity(0)).await;
+    update(&mut app, Message::OpacityReleased).await;
     assert_eq!(preferences(dir.path()), json("empty", 40, 0));
     // No temporary file is left next to it.
     assert!(!dir.path().join("preferences.json.tmp").exists());
@@ -189,6 +191,7 @@ async fn s3_the_sliders_stay_in_0_to_70_and_show_talos_intensity() {
 
     update(&mut app, Message::EmptyOpacity(90)).await;
     update(&mut app, Message::SessionOpacity(71)).await;
+    update(&mut app, Message::OpacityReleased).await;
     assert_eq!(app.chat_background().empty_opacity, 70);
     assert_eq!(app.chat_background().session_opacity, 70);
     assert_eq!(
@@ -270,6 +273,7 @@ async fn s2_remove_leaves_no_background_and_a_cancelled_pick_changes_nothing() {
     )
     .await;
     update(&mut app, Message::EmptyOpacity(50)).await;
+    update(&mut app, Message::OpacityReleased).await;
     let before = preferences(dir.path());
 
     update(&mut app, Message::BackgroundPicked(None)).await;
@@ -297,25 +301,80 @@ async fn s2_the_preview_switches_between_empty_chat_and_conversation() {
     assert!(!app.preview_conversation());
 }
 
+/// A writer that fails while `FAIL` is set, else writes like `background::save`.
+static FAIL: AtomicBool = AtomicBool::new(true);
+
+fn flaky_writer(data_dir: &Path, preference: &Preference) -> io::Result<()> {
+    if FAIL.load(Ordering::SeqCst) {
+        return Err(io::Error::other("disk full"));
+    }
+    background::save(data_dir, preference)
+}
+
 #[tokio::test]
 async fn s4_a_preference_that_cannot_be_written_keeps_the_change_and_says_so() {
     let dir = tempdir().unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
-    let mode = fs::metadata(dir.path()).unwrap().permissions().mode();
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let mut app = boot(dir.path().to_path_buf())
+        .await
+        .with_preference_writer(flaky_writer);
 
-    update(&mut app, Message::EmptyOpacity(30)).await;
+    update(&mut app, Message::BackgroundScope(Scope::Empty)).await;
 
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
     assert_eq!(app.settings_error(), Some(NOT_SAVED));
-    assert_eq!(app.chat_background().empty_opacity, 30);
+    assert_eq!(app.chat_background().scope, Scope::Empty);
     assert!(!dir.path().join("preferences.json").exists());
 
     // The next change that can be written clears it.
+    FAIL.store(false, Ordering::SeqCst);
     update(&mut app, Message::SessionOpacity(20)).await;
+    update(&mut app, Message::OpacityReleased).await;
     assert_eq!(app.settings_error(), None);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":30,"sessionOpacity":20}"#
+        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":20}"#
+    );
+}
+
+#[test]
+fn s4_save_fails_when_the_data_dir_is_a_regular_file() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("not-a-dir");
+    fs::write(&file, "x").unwrap();
+    assert!(background::save(&file, &Preference::default()).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+}
+
+static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_writer(data_dir: &Path, preference: &Preference) -> io::Result<()> {
+    WRITES.fetch_add(1, Ordering::SeqCst);
+    background::save(data_dir, preference)
+}
+
+#[tokio::test]
+async fn s4_dragging_a_slider_writes_the_preference_once_on_release() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf())
+        .await
+        .with_preference_writer(counting_writer);
+
+    for value in 25..=40 {
+        update(&mut app, Message::EmptyOpacity(value)).await;
+    }
+    for value in (5..14).rev() {
+        update(&mut app, Message::SessionOpacity(value)).await;
+    }
+    // The state follows every tick, but nothing is written until the release.
+    assert_eq!(app.chat_background().empty_opacity, 40);
+    assert_eq!(app.chat_background().session_opacity, 5);
+    assert_eq!(WRITES.load(Ordering::SeqCst), 0);
+    assert!(!dir.path().join("preferences.json").exists());
+
+    update(&mut app, Message::OpacityReleased).await;
+
+    assert_eq!(WRITES.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        preferences(dir.path()),
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":40,"sessionOpacity":5}"#
     );
 }

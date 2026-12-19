@@ -5,9 +5,10 @@
 //! [`App::view`]. Every effect is a [`Task`] whose output goes back through `update`, so tests
 //! drive the app without opening a window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
@@ -28,6 +29,7 @@ use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 pub mod background;
 pub mod glass;
+pub mod haze;
 pub mod icons;
 mod styles;
 
@@ -277,6 +279,25 @@ pub enum Message {
     SessionOpacity(u8),
     /// Settings' `Show conversation` / `Show empty chat` button over the preview.
     TogglePreview,
+    /// A Settings slider was released: write the preference (not on every tick).
+    OpacityReleased,
+    /// A write of `preferences.json` ended (`false`: it failed).
+    PreferenceSaved(bool),
+    /// The haze layer of the central card (inside its border) got this logical size.
+    CardResized(iced::Size),
+    /// The haze layer of the Settings preview got this logical size.
+    PreviewResized(iced::Size),
+    /// The window's scale factor (at opening and when it changes).
+    ScaleFactor(f32),
+    /// The background image was decoded for the haze (or why it could not be).
+    HazeSource {
+        path: String,
+        result: Result<Arc<image::RgbImage>, String>,
+    },
+    /// The debounce of a haze ended: render it if it is still wanted.
+    HazeDue(haze::Key),
+    /// A haze was rendered off the UI thread (`None`: the render panicked; it is not retried).
+    HazeRendered(haze::Key, Option<iced::widget::image::Handle>),
 }
 
 /// What the central card shows.
@@ -386,7 +407,39 @@ pub struct App {
     settings_error: Option<String>,
     /// The Settings preview shows a conversation instead of an empty chat.
     preview_conversation: bool,
+    /// Writes `preferences.json` ([`background::save`]; injected by tests).
+    preference_writer: background::Writer,
+    /// A write is running; `save_again`: the preference changed meanwhile, write it once more.
+    saving: bool,
+    save_again: bool,
+    /// The palette mode (the haze's transcript gradient differs in light).
+    mode: theme::Mode,
+    /// The window's scale factor, once known.
+    scale_factor: Option<f32>,
+    /// Logical sizes of the card's and the preview's haze layers, as their sensors report them.
+    card_size: Option<iced::Size>,
+    preview_size: Option<iced::Size>,
+    /// The decoded background image, by path; the path being decoded; a path that failed.
+    haze_source: Option<(String, Arc<image::RgbImage>)>,
+    haze_decoding: Option<String>,
+    haze_failed: Option<String>,
+    /// Rendered hazes, newest first, at most [`HAZE_CACHE`].
+    haze_cache: Vec<(haze::Key, iced::widget::image::Handle)>,
+    /// Hazes waiting for their debounce or being rendered.
+    haze_pending: HashSet<haze::Key>,
+    /// Targets with a render running: one at a time each, so renders never pile up.
+    haze_rendering: HashSet<haze::Target>,
+    haze_renders: usize,
 }
+
+/// How many rendered hazes are kept (the card's empty and session variants, the preview's).
+pub const HAZE_CACHE: usize = 4;
+
+/// A haze is rendered only once its inputs stayed the same this long (resizes, slider drags).
+pub const HAZE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The longest side a background image is kept at once decoded.
+const HAZE_SOURCE_MAX: u32 = 4096;
 
 impl App {
     /// Opens the data in `data_dir`, starts loading the sidebar and checks OpenCode. If there is
@@ -434,6 +487,20 @@ impl App {
             background_busy: false,
             settings_error: None,
             preview_conversation: false,
+            preference_writer: background::save,
+            saving: false,
+            save_again: false,
+            mode: theme::Mode::default(),
+            scale_factor: None,
+            card_size: None,
+            preview_size: None,
+            haze_source: None,
+            haze_decoding: None,
+            haze_failed: None,
+            haze_cache: Vec::new(),
+            haze_pending: HashSet::new(),
+            haze_rendering: HashSet::new(),
+            haze_renders: 0,
         };
         let Some(data_dir) = data_dir else {
             app.error = Some("No se encontró la carpeta de datos del usuario".into());
@@ -474,7 +541,18 @@ impl App {
         }
     }
 
+    /// Handles `message`, then starts what the haze needs for the new state ([`App::haze_key`]).
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        let haze = self.request_haze();
+        if haze.is_empty() {
+            task
+        } else {
+            Task::batch(std::iter::once(task).chain(haze))
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::SidebarLoaded(Ok(sidebar)) => {
                 self.sidebar = sidebar;
@@ -682,9 +760,14 @@ impl App {
                 self.backdrop = glass::Backdrop::Solid;
             }
             Message::WindowOpened(id) => {
+                let scale = iced::window::scale_factor(id).map(Message::ScaleFactor);
                 if self.backdrop == glass::Backdrop::Glass {
-                    return iced::window::run(id, glass::install).map(Message::GlassInstalled);
+                    return Task::batch([
+                        iced::window::run(id, glass::install).map(Message::GlassInstalled),
+                        scale,
+                    ]);
                 }
+                return scale;
             }
             Message::FlushMarkdown => {
                 if let Some(chat) = self.chat.as_mut().filter(|chat| chat.pending() > 0) {
@@ -720,7 +803,8 @@ impl App {
             Message::BackgroundSaved(Ok(path)) => {
                 self.background_busy = false;
                 self.background_missing = false;
-                self.change_background(|preference| preference.image_path = Some(path));
+                self.haze_failed = None;
+                return self.change_background(|preference| preference.image_path = Some(path));
             }
             Message::BackgroundSaved(Err(error)) => {
                 self.background_busy = false;
@@ -728,18 +812,93 @@ impl App {
             }
             Message::RemoveBackground => {
                 self.background_missing = false;
-                self.change_background(|preference| preference.image_path = None);
+                return self.change_background(|preference| preference.image_path = None);
             }
             Message::BackgroundScope(scope) => {
-                self.change_background(|preference| preference.scope = scope);
+                return self.change_background(|preference| preference.scope = scope);
             }
-            Message::EmptyOpacity(value) => self.change_background(|preference| {
-                preference.empty_opacity = background::clamp_opacity(value.into());
-            }),
-            Message::SessionOpacity(value) => self.change_background(|preference| {
-                preference.session_opacity = background::clamp_opacity(value.into());
-            }),
+            // A slider tick changes the state; the release writes it.
+            Message::EmptyOpacity(value) => {
+                self.chat_background.empty_opacity = background::clamp_opacity(value.into());
+                self.settings_error = None;
+            }
+            Message::SessionOpacity(value) => {
+                self.chat_background.session_opacity = background::clamp_opacity(value.into());
+                self.settings_error = None;
+            }
+            Message::OpacityReleased => return self.save_preference(),
+            Message::PreferenceSaved(saved) => {
+                self.saving = false;
+                if !saved {
+                    self.settings_error = Some(background::NOT_SAVED.to_owned());
+                } else if self.settings_error.as_deref() == Some(background::NOT_SAVED) {
+                    self.settings_error = None;
+                }
+                if std::mem::take(&mut self.save_again) {
+                    return self.save_preference();
+                }
+            }
             Message::TogglePreview => self.preview_conversation = !self.preview_conversation,
+            Message::CardResized(size) => self.card_size = Some(size),
+            Message::PreviewResized(size) => self.preview_size = Some(size),
+            Message::ScaleFactor(scale) => self.scale_factor = Some(scale),
+            Message::HazeSource { path, result } => {
+                if self.haze_decoding.as_ref() == Some(&path) {
+                    self.haze_decoding = None;
+                }
+                match result {
+                    Ok(image) => {
+                        self.haze_cache.clear();
+                        self.haze_source = Some((path, image));
+                    }
+                    Err(error) => {
+                        self.settings_error = Some(background::load_error(error));
+                        self.haze_failed = Some(path);
+                    }
+                }
+            }
+            Message::HazeDue(key) => {
+                let wanted = [self.haze_key(), self.preview_haze_key()].contains(&Some(key.clone()));
+                let source = self
+                    .haze_source
+                    .as_ref()
+                    .filter(|(path, _)| *path == key.image)
+                    .map(|(_, image)| image.clone());
+                let idle = !self.haze_rendering.contains(&key.target);
+                match source.filter(|_| wanted && idle && self.cached(&key).is_none()) {
+                    Some(source) => {
+                        self.haze_rendering.insert(key.target);
+                        let rendered = key.clone();
+                        return Task::perform(
+                            off_thread(move || {
+                                let image = haze::render(&source, &rendered);
+                                let (width, height) = image.dimensions();
+                                iced::widget::image::Handle::from_rgba(
+                                    width,
+                                    height,
+                                    image.into_raw(),
+                                )
+                            }),
+                            move |handle| Message::HazeRendered(key, handle),
+                        );
+                    }
+                    None => {
+                        self.haze_pending.remove(&key);
+                    }
+                }
+            }
+            Message::HazeRendered(key, handle) => {
+                self.haze_rendering.remove(&key.target);
+                // A failed render stays pending, so it is not tried again for these inputs.
+                let Some(handle) = handle else {
+                    return Task::none();
+                };
+                self.haze_pending.remove(&key);
+                self.haze_renders += 1;
+                self.haze_cache.retain(|(cached, _)| *cached != key);
+                self.haze_cache.insert(0, (key, handle));
+                self.haze_cache.truncate(HAZE_CACHE);
+            }
             Message::Terminal(event) => {
                 if let Some(session) = self
                     .terminals
@@ -756,13 +915,99 @@ impl App {
     /// Applies `change` to the chat background preference and writes it to
     /// `<data_dir>/preferences.json`; if it cannot be written, the change stays for this session
     /// and Settings says so ([`background::NOT_SAVED`]).
-    fn change_background(&mut self, change: impl FnOnce(&mut background::Preference)) {
+    fn change_background(
+        &mut self,
+        change: impl FnOnce(&mut background::Preference),
+    ) -> Task<Message> {
         change(&mut self.chat_background);
-        self.settings_error = self
-            .core
+        self.settings_error = None;
+        self.save_preference()
+    }
+
+    /// Writes the preference off the UI thread, one write at a time: a change during a write is
+    /// written right after it ([`Message::PreferenceSaved`]).
+    fn save_preference(&mut self) -> Task<Message> {
+        let Some(data_dir) = self.core.as_ref().map(|core| core.data_dir().to_path_buf()) else {
+            return Task::none();
+        };
+        if self.saving {
+            self.save_again = true;
+            return Task::none();
+        }
+        self.saving = true;
+        let (writer, preference) = (self.preference_writer, self.chat_background.clone());
+        Task::perform(
+            off_thread(move || writer(&data_dir, &preference).is_ok()),
+            |saved| Message::PreferenceSaved(saved == Some(true)),
+        )
+    }
+
+    /// Starts what the haze needs now: decoding the background image, then (debounced) each
+    /// wanted haze that is neither cached nor pending.
+    fn request_haze(&mut self) -> Vec<Task<Message>> {
+        let Some(path) = self.background_image().map(str::to_owned) else {
+            return Vec::new();
+        };
+        if self.haze_source.as_ref().map(|(source, _)| source) != Some(&path) {
+            if self.haze_decoding.as_ref() == Some(&path) || self.haze_failed.as_ref() == Some(&path)
+            {
+                return Vec::new();
+            }
+            self.haze_decoding = Some(path.clone());
+            let file = PathBuf::from(&path);
+            return vec![Task::perform(
+                off_thread(move || decode_haze(&file)),
+                move |result| Message::HazeSource {
+                    path,
+                    result: result.unwrap_or_else(|| Err("decoder stopped".into())),
+                },
+            )];
+        }
+        let mut tasks = Vec::new();
+        for key in [self.haze_key(), self.preview_haze_key()].into_iter().flatten() {
+            // While its target renders, the wanted key waits: `HazeRendered` asks again.
+            if self.cached(&key).is_none()
+                && !self.haze_rendering.contains(&key.target)
+                && self.haze_pending.insert(key.clone())
+            {
+                tasks.push(Task::perform(
+                    off_thread(|| std::thread::sleep(HAZE_DEBOUNCE)),
+                    move |_| Message::HazeDue(key),
+                ));
+            }
+        }
+        tasks
+    }
+
+    fn cached(&self, key: &haze::Key) -> Option<&iced::widget::image::Handle> {
+        self.haze_cache
+            .iter()
+            .find(|(cached, _)| cached == key)
+            .map(|(_, handle)| handle)
+    }
+
+    /// The haze to draw for `target`: the wanted one, or while it renders the last one of that
+    /// image and target (so a resize shows the previous haze stretched, not nothing).
+    fn shown_haze(&self, key: Option<haze::Key>) -> Option<&iced::widget::image::Handle> {
+        let key = key?;
+        self.cached(&key).or_else(|| {
+            self.haze_cache
+                .iter()
+                .find(|(cached, _)| {
+                    cached.target == key.target
+                        && cached.image == key.image
+                        && cached.layer == key.layer
+                })
+                .map(|(_, handle)| handle)
+        })
+    }
+
+    /// Whether the open chat is empty (Talo's `sessionEmpty`): a draft, or a conversation with no
+    /// messages and no reply running.
+    fn session_empty(&self) -> bool {
+        self.chat
             .as_ref()
-            .and_then(|core| background::save(core.data_dir(), &self.chat_background).err())
-            .map(|_| background::NOT_SAVED.to_owned());
+            .is_none_or(|chat| chat.messages.is_empty() && !self.is_running())
     }
 
     /// Opens `conversation` in the central panel, leaving the draft; its project receives the
@@ -932,9 +1177,13 @@ impl App {
         if self.markdown_pending() {
             subscriptions.push(iced::time::every(MARKDOWN_FLUSH).map(|_| Message::FlushMarkdown));
         }
-        if self.backdrop == glass::Backdrop::Glass {
-            subscriptions.push(iced::window::open_events().map(Message::WindowOpened));
-        }
+        // The window's opening puts the glass in and asks the scale factor; a later change of the
+        // scale factor (another screen) comes as `Rescaled`.
+        subscriptions.push(iced::window::open_events().map(Message::WindowOpened));
+        subscriptions.push(iced::window::events().filter_map(|(_, event)| match event {
+            iced::window::Event::Rescaled(scale) => Some(Message::ScaleFactor(scale)),
+            _ => None,
+        }));
         Subscription::batch(subscriptions)
     }
 
@@ -945,6 +1194,7 @@ impl App {
 
     /// The app with the `mode` palette instead of the default (dark).
     pub fn with_theme(mut self, mode: theme::Mode) -> Self {
+        self.mode = mode;
         self.theme = mode.theme();
         self.palette = mode.palette();
         self
@@ -1003,7 +1253,14 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let p = self.palette;
-        let card = container(self.panel_view())
+        // The haze under the card's content, inside its 1-px border.
+        let haze = container(haze_layer(
+            self.shown_haze(self.haze_key()),
+            theme::RADIUS_2XL - 1.0,
+            Message::CardResized,
+        ))
+        .padding(1);
+        let card = container(iced::widget::stack![haze, self.panel_view()])
             .style(styles::card(p))
             .width(Fill)
             .height(Fill);
@@ -1405,7 +1662,7 @@ impl App {
             space().height(16),
             actions,
         ];
-        if let Some(image) = image {
+        if image.is_some() {
             let intensity = |label, opacity| {
                 row![
                     small(label),
@@ -1417,6 +1674,7 @@ impl App {
             };
             let slider = |opacity, on_change: fn(u8) -> Message| {
                 iced::widget::slider(0..=background::MAX_OPACITY, opacity, on_change)
+                    .on_release(Message::OpacityReleased)
                     .style(styles::range(p))
             };
             let select = iced::widget::pick_list(
@@ -1428,31 +1686,17 @@ impl App {
             .padding([8, 12])
             .style(styles::select(p))
             .menu_style(styles::select_menu(p));
-            let (opacity, label, toggle) = if self.preview_conversation {
-                (
-                    preference.session_opacity,
-                    "Conversation preview",
-                    "Show empty chat",
-                )
+            let (label, toggle) = if self.preview_conversation {
+                ("Conversation preview", "Show empty chat")
             } else {
-                (
-                    preference.empty_opacity,
-                    "Empty chat preview",
-                    "Show conversation",
-                )
+                ("Empty chat preview", "Show conversation")
             };
-            // Static for now: the image at the opacity it would have. The haze replaces it (T2).
-            let mut preview = iced::widget::stack![];
-            if !(self.preview_conversation && preference.scope == background::Scope::Empty) {
-                preview = preview.push(
-                    iced::widget::image(image)
-                        .content_fit(iced::ContentFit::Cover)
-                        .opacity(f32::from(opacity) / 100.0)
-                        .border_radius(theme::RADIUS_XL)
-                        .width(Fill)
-                        .height(Fill),
-                );
-            }
+            // The same haze as the card's, at the preview's size and with its numbers.
+            let mut preview = iced::widget::stack![haze_layer(
+                self.shown_haze(self.preview_haze_key()),
+                theme::RADIUS_XL - 1.0,
+                Message::PreviewResized,
+            )];
             preview = preview.push(
                 container(text(label).size(12).color(p.foreground))
                     .padding(20)
@@ -1745,6 +1989,65 @@ impl App {
         self.background_busy
     }
 
+    /// The app writing `preferences.json` with `writer` instead of [`background::save`].
+    pub fn with_preference_writer(mut self, writer: background::Writer) -> Self {
+        self.preference_writer = writer;
+        self
+    }
+
+    /// The haze the central card wants now: none without an image, a size or a scale factor,
+    /// or with scope `empty` in a chat with messages. In a chat with messages it is the session
+    /// variant, with the transcript gradient while the chat page is shown.
+    pub fn haze_key(&self) -> Option<haze::Key> {
+        let image = self.background_image()?;
+        let session_empty = self.session_empty();
+        let transcript = self.screen == Screen::Chat && !session_empty;
+        let layer = haze::layer(&self.chat_background, true, session_empty, transcript)?;
+        haze::Key::new(
+            image,
+            haze::Target::Card,
+            self.card_size?,
+            self.scale_factor?,
+            layer,
+            self.palette.background,
+            self.mode == theme::Mode::Dark,
+        )
+    }
+
+    /// The card's haze for [`App::haze_key`], once rendered.
+    pub fn haze_image(&self) -> Option<&iced::widget::image::Handle> {
+        self.cached(&self.haze_key()?)
+    }
+
+    /// How many hazes were rendered so far.
+    pub fn haze_renders(&self) -> usize {
+        self.haze_renders
+    }
+
+    /// The haze the Settings preview wants: its empty or conversation variant
+    /// (`Show conversation`), without the transcript gradient (no chat page in it).
+    pub fn preview_haze_key(&self) -> Option<haze::Key> {
+        if self.screen != Screen::Settings {
+            return None;
+        }
+        let image = self.background_image()?;
+        let layer = haze::layer(&self.chat_background, true, !self.preview_conversation, false)?;
+        haze::Key::new(
+            image,
+            haze::Target::Preview,
+            self.preview_size?,
+            self.scale_factor?,
+            layer,
+            self.palette.background,
+            self.mode == theme::Mode::Dark,
+        )
+    }
+
+    /// The preview's haze for [`App::preview_haze_key`], once rendered.
+    pub fn preview_haze_image(&self) -> Option<&iced::widget::image::Handle> {
+        self.cached(&self.preview_haze_key()?)
+    }
+
     /// The Settings preview shows a conversation (else an empty chat).
     pub fn preview_conversation(&self) -> bool {
         self.preview_conversation
@@ -1881,16 +2184,67 @@ fn activity_line(event: &AgentEvent) -> Option<String> {
 /// with `Core::save_chat_background`; the stored path, or `Could not load the background image:
 /// <error>` for either step.
 async fn add_background(core: Core, source: PathBuf) -> Result<String, String> {
-    let (decoded, checked) = iced::futures::channel::oneshot::channel();
     let path = source.clone();
-    std::thread::spawn(move || decoded.send(background::check_image(&path)));
-    checked
+    off_thread(move || background::check_image(&path))
         .await
-        .map_err(background::load_error)?
+        .unwrap_or_else(|| Err("decoder stopped".into()))
         .map_err(background::load_error)?;
     core.save_chat_background(source)
         .await
         .map_err(background::load_error)
+}
+
+/// A haze layer filling its box: the rendered haze (stretched while a new size renders), or
+/// nothing; its sensor reports the box's size to `on_resize` (only when it changes).
+fn haze_layer<'a>(
+    handle: Option<&iced::widget::image::Handle>,
+    radius: f32,
+    on_resize: fn(iced::Size) -> Message,
+) -> Element<'a, Message> {
+    let content: Element<'a, Message> = match handle {
+        Some(handle) => iced::widget::image(handle.clone())
+            .content_fit(iced::ContentFit::Fill)
+            .border_radius(radius)
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        None => space().width(Fill).height(Fill).into(),
+    };
+    iced::widget::sensor(content).on_resize(on_resize).into()
+}
+
+/// Runs blocking `work` on its own thread, so the UI thread never waits for it; `None` if it
+/// panicked.
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver.await.ok()
+}
+
+/// Decodes the background image for the haze, reduced to [`HAZE_SOURCE_MAX`] on its longest
+/// side.
+fn decode_haze(path: &Path) -> Result<Arc<image::RgbImage>, String> {
+    let image = image::ImageReader::open(path)
+        .map_err(|error| error.to_string())?
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?
+        .decode()
+        .map_err(|error| error.to_string())?
+        .to_rgb8();
+    let (width, height) = image.dimensions();
+    let longest = width.max(height);
+    if longest <= HAZE_SOURCE_MAX {
+        return Ok(Arc::new(image));
+    }
+    let scale = HAZE_SOURCE_MAX as f32 / longest as f32;
+    let size = |side: u32| ((side as f32 * scale).round() as u32).max(1);
+    Ok(Arc::new(image::imageops::thumbnail(
+        &image,
+        size(width),
+        size(height),
+    )))
 }
 
 /// Banner text when OpenCode is not available, from `agents().status()`.

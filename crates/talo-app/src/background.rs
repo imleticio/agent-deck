@@ -88,6 +88,9 @@ pub fn intensity(opacity: u8) -> u8 {
     (f64::from(opacity) / f64::from(MAX_OPACITY) * 100.0).round() as u8
 }
 
+/// How the app writes the preference: [`save`], or another writer in tests.
+pub type Writer = fn(&Path, &Preference) -> io::Result<()>;
+
 /// `<data_dir>/preferences.json`.
 pub fn path(data_dir: &Path) -> PathBuf {
     data_dir.join(FILE)

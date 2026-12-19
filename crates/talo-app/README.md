@@ -65,14 +65,24 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   `Remove image`, `Show in chat` (`Before and during conversations` = `all`, the default, or `Only
   before messages` = `empty`), `Empty chat intensity` and `Conversation intensity` (opacities 0–70,
   24 and 14 by default, shown as a percentage of 70) and a preview (`Show conversation` / `Show
-  empty chat`), for now the plain image at that opacity. Talo's `Translucent window` and `About
-  Talo` sections are not shown. Every change is written at once to `<data_dir>/preferences.json`,
+  empty chat`) drawn with the same haze as the card. Talo's `Translucent window` and `About
+  Talo` sections are not shown. Every change is written to `<data_dir>/preferences.json` (a
+  slider when it is released), off the UI thread,
   e.g. `{"imagePath":"/tmp/talo-demo/backgrounds/haze-….png","scope":"all","emptyOpacity":24,"sessionOpacity":14}`
   (a temporary file, then a rename), and read at startup: a missing or invalid file gives the
   defaults, a field of the wrong type its default, an opacity out of range is clamped. If the saved
   image no longer exists there is no background and Settings shows `The saved background image
   could not be found.`; if the file cannot be written, the change stays until the app closes and
   Settings shows `Background changed, but the preference could not be saved.`.
+- **Haze** (#20): with a background image, the central card shows Talo's
+  `.gradient-blur-background`: the image `cover`ed and raised by `clamp(48px, 14vh, 180px)`, its
+  soft (7 px) and strong (18 px) blurred copies under their masks, the scanlines and overlay, then
+  `saturate(1.6) brightness(1.3)` at the empty-chat opacity, faded downwards. In a chat with
+  messages it is `brightness(0.95)` at the conversation opacity with the transcript gradient on
+  top; with `Only before messages` there is none. It is computed once per image, size, scale
+  factor and variant on its own thread (after 150 ms without changes, one at a time), composited
+  over `background` into one opaque image and kept (the last 4); idle, nothing is redrawn. In
+  debug builds a full-window haze takes a few seconds to appear.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
   `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
   another one. If the shell exits, Cmd+J twice starts a new one.
@@ -114,7 +124,7 @@ drawing of the terminal are checked by hand.
 
 ## Out of scope
 
-The haze itself in the chat and around it (#20, still to do), and the other parts of #15's out of scope; creating, renaming or deleting projects;
+The haze around the card (sidebar glow, translucent composer, welcome colors: #20, still to do), and the other parts of #15's out of scope; creating, renaming or deleting projects;
 renaming or deleting conversations; model picker, skills, file mentions and the GitHub panel;
 switching branches; detailed tool/task/attention views; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications

@@ -2,3 +2,21 @@
 resolver = "3"
 members = ["crates/talo-core", "crates/talo-terminal", "crates/talo-app"]
 exclude = ["spike/terminal-render"]  # el spike tiene su propio workspace y Cargo.lock
+
+# Decoding the chat background (HU #20) unoptimized took about 4 s for a 1470×989 PNG in debug
+# builds. Only the decoders are optimized (one artifact each, no extra profile); talo-app and its
+# tests stay unoptimized.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3

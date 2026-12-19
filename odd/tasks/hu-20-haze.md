@@ -31,8 +31,8 @@ Each S# quotes the issue acceptance criterion verbatim.
 
 ## Tasks
 
-- [x] T1 — S1, S2, S3, S4, S7: Settings screen with the chat-background section, image pick/save/remove, options, preferences.json persistence and errors. Route: gentle-ai-worker. Commit: (pending)
-- [ ] T2 — S5, S7: haze image pipeline (precomputed off the UI thread) and the central-card layers. Route: gentle-ai-worker. Commit: (pending)
+- [x] T1 — S1, S2, S3, S4, S7: Settings screen with the chat-background section, image pick/save/remove, options, preferences.json persistence and errors. Route: gentle-ai-worker. Commit: 54fcb31
+- [x] T2 — S5, S7: haze image pipeline (precomputed off the UI thread) and the central-card layers. Route: gentle-ai-worker. Commit: (pending)
 - [ ] T3 — S6, S7: sidebar glow, translucent composer, welcome colors; captures vs reference. Route: gentle-ai-worker. Commit: (pending)
 
 ## Log
@@ -52,3 +52,48 @@ Each S# quotes the issue acceptance criterion verbatim.
   - **Tests:** RED against a stub (new messages ignored, `background_image()` always `None`, `background::load` returning the defaults): `tests/settings.rs` failed 9 of 11. The 2 that passed are the ones whose expected state is the defaults. GREEN: 11 of 11. They cover navigation, including folded; the defaults with no file written; pick → stored under `backgrounds/` with byte-exact `preferences.json` → scope and opacity changes → restart reads them; invalid files (`not json`, an array, `null`, a string, empty) left as they were; wrong-typed fields; clamping (120.4 → 70, -3 → 0, 12.5 → 13); slider messages over 70; intensity and labels; a missing saved image; an unreadable image (truncated PNG, text as `.jpg`, a missing file) with no file or `backgrounds/` created; remove and a cancelled pick; the preview toggle; and a read-only data dir → `NOT_SAVED`, then cleared by the next write. All 15 test binaries pass, and clippy `-D warnings` is clean.
   - **Smoke run:** `TALO_DATA_DIR=target/ui-smoke/settings-data`, with a `preferences.json` pointing at a copy of `talo-tauri-initial.png`. A synthetic click on `Settings`, then `screencapture -R`. During the run, `Choose image` was used in that window: the native picker opened and a 25 MB rocket PNG was copied to `settings-data/backgrounds/haze-…-88007.png`, and `preferences.json` was rewritten with it. This was not done by the worker's script. The capture is `target/ui-smoke/settings.png`. It shows `Settings` highlighted, the card with every control, `34%` / `20%`, and the rocket in the preview.
   - **Seen on screen:** iced blends the image's opacity in linear space, so 24 % looks much stronger than in CSS (as L8 of HU #15 found for colors). T2's precomputed haze has to account for this.
+- **L6** (decision, T2): review follow-ups and the haze, after Talo's `index.css` (`.gradient-blur-background`, `> span`, `-soft`, `-strong`, `::after`, `.haze-pane[data-session-empty='false'] > …`, `.gradient-blur-preview > …`, `.chat-page[data-has-transcript]::before`) and `gradient-blur-background.tsx`.
+  - **R3-sync-write-per-tick:** a slider tick (`EmptyOpacity`/`SessionOpacity`) only changes the state. The slider's `on_release` (new `Message::OpacityReleased`) writes it. Every write (scope, image, remove, release) runs on its own thread (`off_thread`, a std thread plus a oneshot, also used for decoding and rendering). Only one runs at a time: a change during a write is written right after it (`saving`/`save_again`, `Message::PreferenceSaved(bool)`). A failed write shows `NOT_SAVED`; the next successful one clears it.
+  - **R3-readonly-test-root:** `background::Writer` (a fn pointer, default `background::save`) is injectable with `App::with_preference_writer`. The failure test uses a writer that fails, and `background::save` on a path that is a regular file is tested directly. No permission bits are involved.
+  - **Pipeline** (`talo_app::haze`, pure):
+    - `render(source, key)` builds one opaque RGBA image at the box's physical size, in sRGB, as browsers do. Per pixel, in order: the `cover`ed image (bilinear; a much larger image is first reduced with `imageops::thumbnail`); the soft copy (blur 7 px × scale) under `soft_mask`; the strong copy (18 px) under `strong_mask`; `overlay` (`background` 0 → 12 → 48 → 78 %); the scanline (`background` 18 %, 1 CSS px every 3); `filter` = the Filter Effects `saturate(1.6)` matrix then `brightness(1.3|0.95)`, clamped after each; then over `background` with alpha `mask(t) × opacity`; then, with `transcript`, the `.chat-page[data-has-transcript]::before` gradient (dark 48/32/12 %, light 68/46/18 %).
+    - The image is opaque, so iced's linear-space blending, the T1 risk, never applies.
+    - The blur is three box blurs approximating a Gaussian (CSS `blur(σ)`), computed on a copy reduced by ⌊σ/3⌋ and sampled back bilinearly, so the strong blur is cheap.
+    - Approximations: edges are extended, not faded to transparent as CSS's filter does, and the strip the offset leaves uncovered at the bottom repeats the image's last row. Both are under the ≤4 % part of the mask.
+    - The card's `14vh` uses the window's content height, computed as the card plus its 8 + 12 px margins and its borders. The preview uses Talo's preview numbers (offset 24 px, blurs 2 and 5 px).
+  - **Decisions:**
+    - `haze::layer(preference, has_image, session_empty, transcript)`: none without an image or with scope `empty` in a session; otherwise the session or empty variant with its opacity.
+    - `session_empty` is Talo's: a draft, or a conversation with no messages and nothing running. So a conversation shows the empty variant until its messages load, as in Talo.
+    - `transcript` is on only on the chat screen in a session. Behind Settings the haze stays, as in Talo where it lives in the `haze-pane`, but without the transcript gradient.
+    - The preview uses `!preview_conversation` as its session flag and never the transcript gradient.
+  - **Key and cache:**
+    - `haze::Key` is the image path, target (`Card`/`Preview`), exact physical size, scale in hundredths, layer, `background` and the dark flag. I keyed on the exact size, not a size rounded to 32 px, so the 1-px scanlines stay pixel-exact. Resizes are debounced instead.
+    - After every `update`, `request_haze` does two things. If the image is not decoded yet, it decodes it once on its own thread, reduced to 4096 px on its longest side; a decode error shows `Could not load the background image: <error>` and is not retried. Then, for each wanted key that is neither cached nor pending, it starts a `HAZE_DEBOUNCE` (150 ms) timer.
+    - When `HazeDue(key)` fires, it renders only if the key is still wanted, not cached, and no render of that target is running. When `HazeRendered` arrives, it asks again, so a size that changed during a render is rendered next.
+    - Results are kept newest first, at most `HAZE_CACHE` = 4 (card empty/session, preview).
+    - While the wanted haze renders, the view shows the last one of the same image, target and layer stretched (`ContentFit::Fill`), as during a resize.
+    - The first smoke run, before the one-at-a-time rule, piled renders up: 700 % CPU and growing memory while sliders and resizes queued renders. Hence the per-target limit.
+  - **View:**
+    - The card is `stack![haze layer, content]`. The layer is padded by 1 px so the card's border stays visible, uses image radius `2xl − 1`, and has an iced `sensor` whose `on_resize` sends `CardResized` (logical size, only when it changes, no polling).
+    - The Settings preview replaces T1's static image with the same layer (`PreviewResized`, radius `xl − 1`).
+    - The scale factor comes from `window::scale_factor` when the window opens (`open_events` is now always subscribed; glass is still installed only with glass) and from `Rescaled` window events. Subscriptions add no timer, so the app does not redraw while idle.
+  - **Build:** `[profile.dev.package.*] opt-level = 3` for the decoders only (`image`, `png`, `fdeflate`, `crc32fast`, `simd-adler32`, `zune-jpeg`, `zune-core`). Unoptimized, the 1470×989 PNG took about 4 s to decode. Each package still builds once; there is no extra profile.
+    - A first version also optimized talo-app. I dropped that after the disk filled (`target/debug` reached 14 GB, then `cargo clean`), because it recompiles talo-app and all 16 of its test binaries with optimization.
+    - Consequence: `render` is unoptimized in debug. A 1724×1356 card haze takes about 6 s there (measured from CPU samples below), off the UI thread. A release build would be far faster, but release is not built here.
+  - **Not done here:** sidebar glow, translucent composer and welcome colors (T3).
+- **L7** (evidence, T2):
+  - **RED** against stubs (every `haze` function returning zero or `None`, the new `App` accessors returning `None`/0, the writer ignored): `tests/haze.rs` failed 13 of 13. `tests/settings.rs` failed 2 of 13: `s4_a_preference_that_cannot_be_written…` and `s4_dragging_a_slider_writes_the_preference_once_on_release`. `s4_save_fails_when_the_data_dir_is_a_regular_file` already passed, because `save` already fails there.
+  - **GREEN:**
+    - `haze` 14 of 14. They cover: mask, soft, strong, overlay and transcript stops; scanlines at 1× and 2×; the `14vh` clamp; filter values against the spec matrices within ±2/255; cover; blur (a flat field kept, energy kept, variance ≈ σ² ± 15 %, symmetric); a render of a flat image checked pixel by pixel against the formulas, including opacity 0 → exactly `background`, from 90 % down → `background`, the scanline row, and the session plus transcript; the layer decision; the key; card haze through `App::update` (draft → conversation → Settings → draft from cache → remove); scope `empty`; debounce (4 resizes → 1 render); one render at a time per target with the latest size next; the preview variants.
+    - `settings` 13 of 13. T1's slider tests now send `OpacityReleased`.
+    - One test-expectation fix during GREEN: strong mask at 39 % is 0.2292, not 0.2375 (my arithmetic in the test).
+    - The whole `cargo test -p talo-app` passes (16 binaries), and clippy `-D warnings` is clean.
+  - **Smoke run:** `TALO_DATA_DIR=target/ui-smoke/haze2-data`: `seed.sql` loaded after a first launch, `talo-tauri-initial.png` copied to `backgrounds/haze-rocket.png`, `preferences.json` written by me (all, 24, 14). The window was 1100×732 pt at 2×, captured with `screencapture -R`, and I clicked only `Extraer talo-core` in my own window.
+    - `haze-empty.png`: the draft with the haze faded downwards over `background`.
+    - `haze-session.png`: the conversation, with a much fainter haze, as CSS gives for 14 % plus the transcript gradient.
+    - Compared with the Tauri references: the chosen image is itself a dark Talo screenshot, so its haze is subtle. Its text shows faintly at the top, under the full mask, as in CSS. The reference rocket captures were taken with another, bright image and unknown opacities.
+    - With the rocket PNG at session 70 % (`haze3-data`, first build), the haze showed the rocket strongly, saturated, scanlined and faded towards the composer, close to `talo-tauri-dark-conversation.png`.
+  - **CPU** (`ps -o %cpu`, 0.5 s samples, final build):
+    - At launch: 0 for 2 s, about 100 % (one render thread) for about 6 s, then 0.
+    - Opening the conversation: about 100 % for 4.5 s (the session render), then 0.
+    - Idle afterwards: `ps` gave 0.0 six times over 12 s, and `top` gave 0.0 three times.
