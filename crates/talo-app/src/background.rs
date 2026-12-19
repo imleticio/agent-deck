@@ -1,0 +1,153 @@
+//! The chat background preference (HU #20), after Talo's `use-chat-background.ts`: the image,
+//! where it shows and its two opacities, kept in `<data_dir>/preferences.json`.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+/// Highest opacity of either slider (Talo's `MAX_CHAT_BACKGROUND_OPACITY`).
+pub const MAX_OPACITY: u8 = 70;
+
+/// The preference file in the data dir.
+pub const FILE: &str = "preferences.json";
+
+/// Settings' message when the saved image no longer exists.
+pub const MISSING: &str = "The saved background image could not be found.";
+
+/// Settings' message when the preference changed but could not be written (Talo's text).
+pub const NOT_SAVED: &str = "Background changed, but the preference could not be saved.";
+
+/// Settings' message for an image that cannot be read or saved.
+pub fn load_error(error: impl fmt::Display) -> String {
+    format!("Could not load the background image: {error}")
+}
+
+/// Where the background shows: only in empty chats, or in every chat (the default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    #[default]
+    All,
+    Empty,
+}
+
+impl Scope {
+    /// Both, in the order of Talo's `Show in chat` select.
+    pub const ALL: [Scope; 2] = [Scope::All, Scope::Empty];
+
+    fn key(self) -> &'static str {
+        match self {
+            Scope::All => "all",
+            Scope::Empty => "empty",
+        }
+    }
+}
+
+/// The option's label in Talo's `Show in chat` select.
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Scope::All => "Before and during conversations",
+            Scope::Empty => "Only before messages",
+        })
+    }
+}
+
+/// The preference as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity"}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preference {
+    /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
+    pub image_path: Option<String>,
+    pub scope: Scope,
+    /// Opacity in an empty chat, 0 to [`MAX_OPACITY`].
+    pub empty_opacity: u8,
+    /// Opacity in a chat with messages, 0 to [`MAX_OPACITY`].
+    pub session_opacity: u8,
+}
+
+impl Default for Preference {
+    fn default() -> Self {
+        Self {
+            image_path: None,
+            scope: Scope::All,
+            empty_opacity: 24,
+            session_opacity: 14,
+        }
+    }
+}
+
+/// An opacity as Talo's `opacity()` keeps it: rounded and clamped to 0..=[`MAX_OPACITY`].
+pub fn clamp_opacity(value: f64) -> u8 {
+    value.clamp(0.0, f64::from(MAX_OPACITY)).round() as u8
+}
+
+/// The percentage shown next to a slider (Talo's `intensity()`).
+pub fn intensity(opacity: u8) -> u8 {
+    (f64::from(opacity) / f64::from(MAX_OPACITY) * 100.0).round() as u8
+}
+
+/// `<data_dir>/preferences.json`.
+pub fn path(data_dir: &Path) -> PathBuf {
+    data_dir.join(FILE)
+}
+
+/// The preference in `data_dir`, read like Talo's `readPreference`: a missing or invalid file
+/// gives the defaults; each field that is missing or of the wrong type gives its default, and
+/// an out-of-range opacity is clamped.
+pub fn load(data_dir: &Path) -> Preference {
+    let defaults = Preference::default();
+    let Some(Value::Object(stored)) = fs::read(path(data_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    else {
+        return defaults;
+    };
+    let opacity = |key: &str, fallback| {
+        stored
+            .get(key)
+            .and_then(Value::as_f64)
+            .map_or(fallback, clamp_opacity)
+    };
+    Preference {
+        image_path: stored
+            .get("imagePath")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        scope: match stored.get("scope").and_then(Value::as_str) {
+            Some("empty") => Scope::Empty,
+            _ => Scope::All,
+        },
+        empty_opacity: opacity("emptyOpacity", defaults.empty_opacity),
+        session_opacity: opacity("sessionOpacity", defaults.session_opacity),
+    }
+}
+
+/// Writes `preference` to `data_dir` atomically: a temporary file in the same folder, then a
+/// rename over `preferences.json`, so a reader never sees half a file. One line, keys in the
+/// issue's order: `{"imagePath":…,"scope":"all","emptyOpacity":24,"sessionOpacity":14}`.
+pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
+    let json = format!(
+        r#"{{"imagePath":{},"scope":"{}","emptyOpacity":{},"sessionOpacity":{}}}"#,
+        Value::from(preference.image_path.clone()),
+        preference.scope.key(),
+        preference.empty_opacity,
+        preference.session_opacity,
+    );
+    let temporary = data_dir.join(format!("{FILE}.tmp"));
+    fs::write(&temporary, json)?;
+    fs::rename(&temporary, path(data_dir))
+}
+
+/// Decodes the image at `path` (any format Talo accepts), to tell an unreadable file before it is
+/// saved. Blocking: run it off the UI thread.
+pub fn check_image(path: &Path) -> Result<(), String> {
+    image::ImageReader::open(path)
+        .map_err(|error| error.to_string())?
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?
+        .decode()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}

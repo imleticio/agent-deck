@@ -3,7 +3,8 @@
 //! Each function takes the app's [`Palette`] and returns the style closure for one widget kind,
 //! after the Tailwind classes of Talo's `app-shell.tsx` and `src/index.css`.
 
-use iced::widget::{button, container, rule, scrollable, text_editor};
+use iced::overlay::menu;
+use iced::widget::{button, container, pick_list, rule, scrollable, slider, text_editor};
 use iced::{Background, Border, Color, Shadow, Theme, border};
 
 use crate::theme::{Palette, RADIUS, RADIUS_2XL, RADIUS_XL};
@@ -325,5 +326,106 @@ pub fn divider(color: Color) -> impl Fn(&Theme) -> rule::Style {
         radius: border::Radius::default(),
         fill_mode: rule::FillMode::Full,
         snap: true,
+    }
+}
+
+/// A Settings card: Talo's `rounded-xl border border-border bg-card/60`.
+pub fn settings_card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.card, 0.6).into()),
+        border: border::rounded(RADIUS_XL)
+            .width(1)
+            .color(over(p.background, p.border)),
+        ..container::Style::default()
+    }
+}
+
+/// The fill of a Settings card, the base of what sits on it.
+fn settings_fill(p: &Palette) -> Color {
+    mix(p.background, p.card, 0.6)
+}
+
+/// A bordered button on a Settings card (`Choose image`, `Show conversation`): Talo's
+/// `rounded-lg border border-border hover:bg-accent`, at half opacity when disabled.
+pub fn outline(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let base = settings_fill(p);
+        let (background, text_color) = match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                (Some(over(base, p.accent)), p.foreground)
+            }
+            button::Status::Active => (None, p.foreground),
+            button::Status::Disabled => (None, mix(base, p.foreground, 0.5)),
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color,
+            border: border::rounded(RADIUS).width(1).color(over(base, p.border)),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Talo's `Show in chat` select: `rounded-lg border border-border bg-background text-xs`.
+pub fn select(p: &'static Palette) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    move |_, status| pick_list::Style {
+        text_color: p.foreground,
+        placeholder_color: p.muted_foreground,
+        handle_color: p.muted_foreground,
+        background: p.background.into(),
+        border: border::rounded(RADIUS).width(1).color(match status {
+            pick_list::Status::Opened { .. } => p.ring,
+            pick_list::Status::Active | pick_list::Status::Hovered => over(p.background, p.border),
+        }),
+    }
+}
+
+/// The select's open menu: `popover` colors (`card` here), the chosen option on `accent`.
+pub fn select_menu(p: &'static Palette) -> impl Fn(&Theme) -> menu::Style {
+    move |_| menu::Style {
+        background: p.card.into(),
+        border: border::rounded(RADIUS).width(1).color(over(p.card, p.border)),
+        text_color: p.foreground,
+        selected_text_color: p.foreground,
+        selected_background: over(p.card, p.accent).into(),
+        shadow: Shadow::default(),
+    }
+}
+
+/// A Settings slider: Talo's `accent-foreground` range input, `foreground` up to the handle and
+/// `muted` after it, with a round `foreground` handle.
+pub fn range(p: &'static Palette) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |_, status| {
+        let radius = match status {
+            slider::Status::Active => 7.0,
+            slider::Status::Hovered | slider::Status::Dragged => 8.0,
+        };
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (p.foreground.into(), over(settings_fill(p), p.muted).into()),
+                width: 4.0,
+                border: border::rounded(2),
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius },
+                background: p.foreground.into(),
+                border_width: 0.0,
+                border_color: Color::TRANSPARENT,
+            },
+        }
+    }
+}
+
+/// The haze preview: Talo's `rounded-xl border border-border bg-background`.
+pub fn preview(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(p.background.into()),
+        border: border::rounded(RADIUS_XL)
+            .width(1)
+            .color(over(p.background, p.border)),
+        ..container::Style::default()
     }
 }

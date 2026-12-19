@@ -26,6 +26,7 @@ use talo_core::models::{
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
+pub mod background;
 pub mod glass;
 pub mod icons;
 mod styles;
@@ -255,6 +256,37 @@ pub enum Message {
     Link(markdown::Uri),
     /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
     FlushMarkdown,
+    /// The sidebar's `Settings`: show the Settings screen in the card.
+    OpenSettings,
+    /// The unfolded sidebar's `Chat`: back to the open chat (or draft) from Settings.
+    ShowChat,
+    /// Settings' `Choose image`: open the file picker (images only).
+    PickBackground,
+    /// The file picker closed: the chosen image, or `None` if cancelled.
+    BackgroundPicked(Option<PathBuf>),
+    /// The picked image was decoded and copied into `<data_dir>/backgrounds/` (its stored
+    /// path), or the `Could not load the background image: <error>` message.
+    BackgroundSaved(Result<String, String>),
+    /// Settings' `Remove image`: no background.
+    RemoveBackground,
+    /// Settings' `Show in chat` select.
+    BackgroundScope(background::Scope),
+    /// Settings' `Empty chat intensity` slider (an opacity, 0 to [`background::MAX_OPACITY`]).
+    EmptyOpacity(u8),
+    /// Settings' `Conversation intensity` slider.
+    SessionOpacity(u8),
+    /// Settings' `Show conversation` / `Show empty chat` button over the preview.
+    TogglePreview,
+}
+
+/// What the central card shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Screen {
+    /// The open conversation or the draft.
+    #[default]
+    Chat,
+    /// Settings, with the chat background section (HU #20).
+    Settings,
 }
 
 /// The sidebar row that opens a draft, and the title of a draft whose first line is empty.
@@ -342,6 +374,18 @@ pub struct App {
     agent_checked: bool,
     /// What is behind the content: the macOS glass or the solid sidebar color.
     backdrop: glass::Backdrop,
+    /// What the card shows: the chat or Settings.
+    screen: Screen,
+    /// The chat background preference, as in `<data_dir>/preferences.json`.
+    chat_background: background::Preference,
+    /// The saved image was not found at startup: no background until another is chosen.
+    background_missing: bool,
+    /// The file picker is open or the picked image is being loaded (`Adding image…`).
+    background_busy: bool,
+    /// Settings' message: missing image, unreadable image, or the preference not saved.
+    settings_error: Option<String>,
+    /// The Settings preview shows a conversation instead of an empty chat.
+    preview_conversation: bool,
 }
 
 impl App {
@@ -384,6 +428,12 @@ impl App {
             sidebar_expanded: true,
             agent_checked: false,
             backdrop: glass::Backdrop::default(),
+            screen: Screen::Chat,
+            chat_background: background::Preference::default(),
+            background_missing: false,
+            background_busy: false,
+            settings_error: None,
+            preview_conversation: false,
         };
         let Some(data_dir) = data_dir else {
             app.error = Some("No se encontró la carpeta de datos del usuario".into());
@@ -400,6 +450,16 @@ impl App {
                 } else {
                     sidebar
                 };
+                app.chat_background = background::load(core.data_dir());
+                if app
+                    .chat_background
+                    .image_path
+                    .as_ref()
+                    .is_some_and(|path| !Path::new(path).exists())
+                {
+                    app.background_missing = true;
+                    app.settings_error = Some(background::MISSING.to_owned());
+                }
                 app.core = Some(core);
                 app.draft = Some(Draft::default());
                 (app, task)
@@ -430,6 +490,7 @@ impl App {
                 let Some(conversation) = self.sidebar.conversation(&id).cloned() else {
                     return Task::none();
                 };
+                self.screen = Screen::Chat;
                 let terminal = self.show_conversation(conversation);
                 return Task::batch([self.load_messages(id), terminal]);
             }
@@ -527,6 +588,7 @@ impl App {
             // A new draft replaces the open one (or the open conversation): no repo, empty field.
             Message::NewConversation => {
                 if self.core.is_some() {
+                    self.screen = Screen::Chat;
                     self.chat = None;
                     self.draft = Some(Draft::default());
                     self.composer = text_editor::Content::new();
@@ -629,6 +691,55 @@ impl App {
                     chat.parse_last();
                 }
             }
+            Message::OpenSettings => self.screen = Screen::Settings,
+            Message::ShowChat => self.screen = Screen::Chat,
+            Message::PickBackground => {
+                if self.core.is_some() && !self.background_busy {
+                    self.background_busy = true;
+                    return Task::perform(
+                        async {
+                            rfd::AsyncFileDialog::new()
+                                .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
+                                .pick_file()
+                                .await
+                                .map(|file| file.path().to_path_buf())
+                        },
+                        Message::BackgroundPicked,
+                    );
+                }
+            }
+            Message::BackgroundPicked(None) => self.background_busy = false,
+            Message::BackgroundPicked(Some(source)) => {
+                let Some(core) = self.core.clone() else {
+                    self.background_busy = false;
+                    return Task::none();
+                };
+                self.background_busy = true;
+                return Task::perform(add_background(core, source), Message::BackgroundSaved);
+            }
+            Message::BackgroundSaved(Ok(path)) => {
+                self.background_busy = false;
+                self.background_missing = false;
+                self.change_background(|preference| preference.image_path = Some(path));
+            }
+            Message::BackgroundSaved(Err(error)) => {
+                self.background_busy = false;
+                self.settings_error = Some(error);
+            }
+            Message::RemoveBackground => {
+                self.background_missing = false;
+                self.change_background(|preference| preference.image_path = None);
+            }
+            Message::BackgroundScope(scope) => {
+                self.change_background(|preference| preference.scope = scope);
+            }
+            Message::EmptyOpacity(value) => self.change_background(|preference| {
+                preference.empty_opacity = background::clamp_opacity(value.into());
+            }),
+            Message::SessionOpacity(value) => self.change_background(|preference| {
+                preference.session_opacity = background::clamp_opacity(value.into());
+            }),
+            Message::TogglePreview => self.preview_conversation = !self.preview_conversation,
             Message::Terminal(event) => {
                 if let Some(session) = self
                     .terminals
@@ -640,6 +751,18 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Applies `change` to the chat background preference and writes it to
+    /// `<data_dir>/preferences.json`; if it cannot be written, the change stays for this session
+    /// and Settings says so ([`background::NOT_SAVED`]).
+    fn change_background(&mut self, change: impl FnOnce(&mut background::Preference)) {
+        change(&mut self.chat_background);
+        self.settings_error = self
+            .core
+            .as_ref()
+            .and_then(|core| background::save(core.data_dir(), &self.chat_background).err())
+            .map(|_| background::NOT_SAVED.to_owned());
     }
 
     /// Opens `conversation` in the central panel, leaving the draft; its project receives the
@@ -925,15 +1048,19 @@ impl App {
             .padding([0, 8])
             .align_y(Center),
             column![
-                // Only `Chat` exists in this app: it is the active section. Folded, its icon
-                // stands for `New chat` (CA1 of #18).
+                // `Chat` is active unless Settings is open, and goes back to the chat. Folded,
+                // its icon stands for `New chat` (CA1 of #18).
                 nav_button(
                     p,
                     surface,
                     Icon::Chat,
                     label("Chat"),
-                    true,
-                    (!expanded).then_some(Message::NewConversation)
+                    self.screen == Screen::Chat,
+                    Some(if expanded {
+                        Message::ShowChat
+                    } else {
+                        Message::NewConversation
+                    })
                 ),
                 nav_button(
                     p,
@@ -993,8 +1120,8 @@ impl App {
                 surface,
                 Icon::Settings,
                 label("Settings"),
-                false,
-                None,
+                self.screen == Screen::Settings,
+                Some(Message::OpenSettings),
             ));
         sidebar = sidebar.push(container(bottom).padding(Padding {
             top: 0.0,
@@ -1103,6 +1230,7 @@ impl App {
             .collect();
         let center: Element<'_, Message> = match (&self.error, &self.chat, &self.draft) {
             (Some(error), _, _) => centered(banner_view(p, error)).into(),
+            (None, _, _) if self.screen == Screen::Settings => self.settings_view(),
             (None, Some(chat), _) => self.chat_view(chat, banners),
             (None, None, Some(_)) => self.draft_view(banners),
             (None, None, None) => centered(
@@ -1113,7 +1241,9 @@ impl App {
         let mut panel = column![container(center).padding([16, 24]).height(Fill)];
         if let Some(session) = self
             .selected()
-            .filter(|_| self.terminal_visible && self.error.is_none())
+            .filter(|_| {
+                self.terminal_visible && self.error.is_none() && self.screen == Screen::Chat
+            })
             .and_then(|id| self.terminals.get(id))
         {
             let mut terminal = column![].spacing(6);
@@ -1235,6 +1365,156 @@ impl App {
         container(container(content).width(Fill).max_width(DRAFT_WIDTH))
             .center_x(Fill)
             .center_y(Fill)
+            .into()
+    }
+
+    /// Talo's `settings-page.tsx` in the card: `Appearance` and its `Haze background` section
+    /// (choose / remove the image; with one, `Show in chat`, the two intensities and the preview),
+    /// then Settings' message. Talo's `Translucent window` and `About Talo` are omitted.
+    fn settings_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let preference = &self.chat_background;
+        let small = |label| text(label).size(12).color(p.muted_foreground);
+        let choose = button(
+            text(if self.background_busy {
+                "Adding image…"
+            } else {
+                "Choose image"
+            })
+            .size(12)
+            .font(medium()),
+        )
+        .padding([8, 12])
+        .style(styles::outline(p))
+        .on_press_maybe((!self.background_busy).then_some(Message::PickBackground));
+        let mut actions = row![choose].spacing(12).align_y(Center);
+        let image = self.background_image();
+        if image.is_some() {
+            actions = actions.push(
+                button(text("Remove image").size(12))
+                    .padding(0)
+                    .style(styles::ghost(p))
+                    .on_press_maybe((!self.background_busy).then_some(Message::RemoveBackground)),
+            );
+        }
+        let mut section = column![
+            text("Haze background").size(14).font(medium()),
+            space().height(4),
+            small("Dissolve an image behind Chat, Agents and Projects while keeping content sharp.")
+                .line_height(LineHeight::Absolute(Pixels(20.0))),
+            space().height(16),
+            actions,
+        ];
+        if let Some(image) = image {
+            let intensity = |label, opacity| {
+                row![
+                    small(label),
+                    space::horizontal(),
+                    text(format!("{}%", background::intensity(opacity)))
+                        .size(12)
+                        .color(p.muted_foreground)
+                ]
+            };
+            let slider = |opacity, on_change: fn(u8) -> Message| {
+                iced::widget::slider(0..=background::MAX_OPACITY, opacity, on_change)
+                    .style(styles::range(p))
+            };
+            let select = iced::widget::pick_list(
+                background::Scope::ALL,
+                Some(preference.scope),
+                Message::BackgroundScope,
+            )
+            .text_size(12)
+            .padding([8, 12])
+            .style(styles::select(p))
+            .menu_style(styles::select_menu(p));
+            let (opacity, label, toggle) = if self.preview_conversation {
+                (
+                    preference.session_opacity,
+                    "Conversation preview",
+                    "Show empty chat",
+                )
+            } else {
+                (
+                    preference.empty_opacity,
+                    "Empty chat preview",
+                    "Show conversation",
+                )
+            };
+            // Static for now: the image at the opacity it would have. The haze replaces it (T2).
+            let mut preview = iced::widget::stack![];
+            if !(self.preview_conversation && preference.scope == background::Scope::Empty) {
+                preview = preview.push(
+                    iced::widget::image(image)
+                        .content_fit(iced::ContentFit::Cover)
+                        .opacity(f32::from(opacity) / 100.0)
+                        .border_radius(theme::RADIUS_XL)
+                        .width(Fill)
+                        .height(Fill),
+                );
+            }
+            preview = preview.push(
+                container(text(label).size(12).color(p.foreground))
+                    .padding(20)
+                    .align_bottom(Fill)
+                    .width(Fill),
+            );
+            section = section.extend([
+                space().height(20).into(),
+                small("Show in chat").into(),
+                space().height(8).into(),
+                select.into(),
+                space().height(20).into(),
+                intensity("Empty chat intensity", preference.empty_opacity).into(),
+                space().height(8).into(),
+                slider(preference.empty_opacity, Message::EmptyOpacity).into(),
+                space().height(16).into(),
+                intensity("Conversation intensity", preference.session_opacity).into(),
+                space().height(8).into(),
+                slider(preference.session_opacity, Message::SessionOpacity).into(),
+                space().height(20).into(),
+                row![
+                    small("Preview"),
+                    space::horizontal(),
+                    button(text(toggle).size(12))
+                        .padding([4, 8])
+                        .style(styles::outline(p))
+                        .on_press(Message::TogglePreview)
+                ]
+                .align_y(Center)
+                .into(),
+                space().height(12).into(),
+                container(preview)
+                    .height(176)
+                    .width(Fill)
+                    .padding(1)
+                    .style(styles::preview(p))
+                    .into(),
+            ]);
+        }
+        if let Some(error) = &self.settings_error {
+            section = section.push(space().height(12)).push(
+                text(error)
+                    .size(12)
+                    .color(p.destructive),
+            );
+        }
+        let page = column![
+            text("Appearance").size(24).font(medium()),
+            space().height(8),
+            text("Make Talo feel at home on your desktop.")
+                .size(14)
+                .color(p.muted_foreground),
+            space().height(32),
+            container(section)
+                .padding(20)
+                .width(Fill)
+                .style(styles::settings_card(p)),
+        ]
+        .padding([56, 32]);
+        scrollable(centered(page))
+            .style(styles::scrollbar(p))
+            .height(Fill)
             .into()
     }
 
@@ -1434,6 +1714,41 @@ impl App {
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
+
+    /// What the central card shows; `Settings` is highlighted in the sidebar while it is open.
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    /// The chat background preference, as stored.
+    pub fn chat_background(&self) -> &background::Preference {
+        &self.chat_background
+    }
+
+    /// The background image to draw: the preference's, unless it was not found. The hook for
+    /// the haze (T2).
+    pub fn background_image(&self) -> Option<&str> {
+        self.chat_background
+            .image_path
+            .as_deref()
+            .filter(|_| !self.background_missing)
+    }
+
+    /// Settings' message, if any ([`background::MISSING`], [`background::load_error`],
+    /// [`background::NOT_SAVED`]).
+    pub fn settings_error(&self) -> Option<&str> {
+        self.settings_error.as_deref()
+    }
+
+    /// The file picker is open or the picked image is loading.
+    pub fn background_busy(&self) -> bool {
+        self.background_busy
+    }
+
+    /// The Settings preview shows a conversation (else an empty chat).
+    pub fn preview_conversation(&self) -> bool {
+        self.preview_conversation
+    }
 }
 
 /// Shown above a terminal whose shell exited.
@@ -1560,6 +1875,22 @@ fn activity_line(event: &AgentEvent) -> Option<String> {
         AgentEvent::Attention { title, .. } => Some(title.clone()),
         _ => None,
     }
+}
+
+/// Decodes the picked image off the UI thread, to reject one that cannot be read, then copies it
+/// with `Core::save_chat_background`; the stored path, or `Could not load the background image:
+/// <error>` for either step.
+async fn add_background(core: Core, source: PathBuf) -> Result<String, String> {
+    let (decoded, checked) = iced::futures::channel::oneshot::channel();
+    let path = source.clone();
+    std::thread::spawn(move || decoded.send(background::check_image(&path)));
+    checked
+        .await
+        .map_err(background::load_error)?
+        .map_err(background::load_error)?;
+    core.save_chat_background(source)
+        .await
+        .map_err(background::load_error)
 }
 
 /// Banner text when OpenCode is not available, from `agents().status()`.
