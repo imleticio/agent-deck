@@ -194,6 +194,21 @@ pub fn list_item(
     }
 }
 
+/// A text button on the card (the draft's repository control): no background, `muted-foreground`,
+/// `foreground` on hover (Talo's `text-muted-foreground hover:text-foreground`).
+pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: None,
+        text_color: match status {
+            button::Status::Hovered | button::Status::Pressed => p.foreground,
+            button::Status::Active | button::Status::Disabled => p.muted_foreground,
+        },
+        border: border::rounded(RADIUS),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 /// The round send / stop button: a 30 pt `foreground` circle with a `background` glyph
 /// (Talo's `bg-foreground text-background`), faded when disabled.
 pub fn send(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {

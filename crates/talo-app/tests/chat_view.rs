@@ -128,11 +128,18 @@ async fn s4_the_send_button_is_enabled_only_when_a_message_can_be_sent() {
         .create_conversation(None, "Charla".into(), None)
         .await
         .unwrap();
+    // Nothing open (no data): nothing to send.
+    let (empty, _) = App::without_agent_check(None);
+    assert_eq!(
+        empty.composer_action(),
+        ComposerAction::Send { enabled: false }
+    );
+    // Since HU #18 the app starts on a draft, whose first message can be sent.
     let mut app = boot(dir.path().to_path_buf()).await;
-    // No conversation open.
+    assert!(app.draft().is_some());
     assert_eq!(
         app.composer_action(),
-        ComposerAction::Send { enabled: false }
+        ComposerAction::Send { enabled: true }
     );
 
     send(&mut app, Message::Open(chat.id)).await;

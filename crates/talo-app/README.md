@@ -26,11 +26,11 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
 
 - **Sidebar** (Talo's `app-shell`): the fold button on top (unfolded by default; folded it is a
   column of icons), the sections `Chat` (active), `Repository`, `Agents` and `Projects` (no
-  action yet), then `Projects` (or `No projects yet`) and `Recent chats`: every conversation, with
-  or without a project, last updated first, its title cut with `…` and its branch below. At the
-  bottom, `OpenCode · checking|ready|error` and `Settings` (no action yet). A click on a
-  conversation opens it (highlighted); a click on a project selects it for new conversations, a
-  second click selects no project.
+  action yet), then `Projects` (or `No projects yet`) and `Recent chats`: a `New chat` row, then
+  every conversation, with or without a project, last updated first, its title cut with `…` and
+  its branch below. At the bottom, `OpenCode · checking|ready|error` and `Settings` (no action
+  yet). A click on a conversation opens it (highlighted); a click on a project selects it for new
+  chats, a second click selects no project. Folded, the chat icon opens a new chat.
 - **Central panel**: a card with Talo's radius and border, holding the chat and the terminal.
 - **Glass** (macOS, dark palette): like Talo, the window is transparent over an
   `NSVisualEffectView`, and the sidebar and the margins around the card are tinted
@@ -45,9 +45,16 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   message field, a card whose round button sends (up arrow) or, while the reply runs, stops it.
 - **OpenCode**: checked once at startup. If it is neither running nor installed, the banner
   `OpenCode no está disponible: <error>` shows and sending is disabled; the rest works.
-- **New conversation**: Cmd+N opens a folder picker. A git repo gives a `Nueva conversación` in the
-  selected project (or none), with its repo and branch; another folder shows talo-core's error and
-  creates nothing.
+- **New chat** ([#18](https://github.com/imleticio/agent-deck/issues/18)): the `New chat` row,
+  Cmd+N or the folded sidebar's chat icon open a draft, as does starting the app: the welcome
+  screen (`Good morning` before 12, `Good afternoon` until 17:59, `Good evening` from 18, local
+  time; then `Make room for` / `what’s next.`) over the message field. Nothing is saved until the
+  first send, which creates the conversation in the selected project (or none), titled with the
+  message's first line (trimmed, at most 72 characters, `New chat` if empty), and sends the message
+  in it. Above the field, the repository control (`No repository`) opens a folder picker: a git
+  repo shows as `~/path · branch` and the conversation gets that repo and branch; another folder
+  shows talo-core's error and leaves the draft without a repo. If the conversation cannot be
+  created, `No se pudo crear la conversación: <error>` shows and the text goes back to the field.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
   `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
   another one. If the shell exits, Cmd+J twice starts a new one.
@@ -59,7 +66,7 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
 | Enter | message field | sends |
 | Shift+Enter | message field | new line |
 | Esc | message field or window (not a focused terminal) | stops the reply (like the stop button) |
-| Cmd+N | anywhere | new conversation from a folder |
+| Cmd+N | anywhere | new chat (a draft, like the `New chat` row) |
 | Cmd+J | anywhere | shows or hides the terminal |
 
 Cmd+N and Cmd+J work only without Shift, Alt or Ctrl, and not on key repeat. A click on the
@@ -69,6 +76,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 
 - OpenCode is checked once, at startup: the banner stays until you restart the app.
 - The stop button and Esc stop the reply of the open conversation only. To stop another one, open it.
+- A message sent from a draft opens its new conversation when it is created, even if you opened
+  another chat meanwhile.
 - The Tauri Talo and this app open at the same time on the same data (SQLite) is not supported.
 - Each live terminal costs about 44 MB (its own font system and glyph atlas, see
   `odd/tasks/hu-12-talo-terminal.md` L12). Terminals live until the app exits.
@@ -81,7 +90,7 @@ cargo test -p talo-app
 ```
 
 They drive `App::update` without a window, on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`). They do not depend on whether OpenCode is installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`); the welcome greeting's hour is injected (`App::with_clock`). They do not depend on whether OpenCode is installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder dialog, the window and the
 drawing of the terminal are checked by hand.
 

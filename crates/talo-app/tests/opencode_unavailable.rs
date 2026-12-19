@@ -72,4 +72,16 @@ async fn s6_without_opencode_the_banner_shows_and_sending_is_disabled_but_the_re
         .collect();
     assert_eq!(contents, vec!["de antes"]);
     assert_eq!(core.list_messages(chat.id.clone()).await.unwrap().len(), 1);
+
+    // HU #18 CA6: a draft cannot be sent either, so no conversation is created.
+    let new_chat = app.update(Message::NewConversation);
+    run(&mut app, new_chat).await;
+    assert!(app.draft().is_some());
+    assert!(!app.can_send());
+    assert!(!app.composer_enabled());
+    let send = app.update(Message::Send);
+    run(&mut app, send).await;
+    assert!(app.draft().is_some());
+    assert!(app.chat().is_none());
+    assert_eq!(core.list_conversations(None).await.unwrap().len(), 1);
 }

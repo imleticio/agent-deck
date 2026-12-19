@@ -7,9 +7,9 @@ Captures of the Tauri Talo to compare the native app with, screen by screen
 
 | File | What it is |
 | --- | --- |
-| `talo-tauri-initial.png` | Tauri Talo at startup, dark: sidebar folded to its icon column, a `New chat` (welcome screen, out of scope) and the message field card. |
+| `talo-tauri-initial.png` | Tauri Talo at startup, dark: sidebar folded to its icon column, a `New chat` (welcome screen, native since #18) and the message field card. |
 | `talo-tauri-dark-conversation.png` | Tauri Talo, dark, with the `Extraer talo-core` conversation open (code block, interrupted reply). |
-| `native-initial.png` | The native app at startup with the same data, dark, glass on: sidebar unfolded, no conversation open (an empty card). |
+| `native-initial.png` | The native app at startup with the same data, dark, glass on: sidebar unfolded, no conversation open (an empty card). Taken before #18: the app now starts on the `New chat` welcome screen. |
 | `native-dark-conversation.png` | The native app with `Extraer talo-core` open, same data and window size as `talo-tauri-dark-conversation.png`. |
 | `seed.sql` | The test data of all captures: one project (`agent-deck`, description `Talo nativo`), three conversations (two in the project, `Ideas sueltas` without one), one with a `toml` code block and an interrupted assistant message. |
 
@@ -53,11 +53,14 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 | --- | --- | --- | --- |
 | Sidebar | Starts folded to its icon column (`talo-tauri-initial.png`). | Starts unfolded; the top button folds it to the same icon column. | intencional (decided in T2) |
 | Sidebar | `Projects` always says `No projects yet`. | One row per project (`agent-deck`); with no projects, `No projects yet`. | intencional (CA3) |
-| Sidebar | Only the open chat is highlighted. | The project of the open chat (where Cmd+N creates) is highlighted too. | intencional (Cmd+N of #13) |
-| Sidebar | `New chat` row, empty-list text and a delete button per chat in `Recent chats`. | Not there. | pendiente (not asked in CA3) |
+| Sidebar | Only the open chat is highlighted. | The project of the open chat (where `New chat` creates) is highlighted too. | intencional (#13, #18 CA4) |
+| Sidebar | `New chat` row on top of `Recent chats`. | The same row (`MessageSquare`, `New chat`); folded, the chat icon opens a new chat too. | igual (#18 CA1) |
+| Sidebar | Empty-list text and a delete button per chat in `Recent chats`. | Not there. | pendiente / fuera de alcance (deleting chats, #18) |
 | Sidebar | Hover tints the icon and the label. | Hover tints the label; the icon keeps its color. | pendiente |
 | Sidebar | Titles cut to the row width. | Titles cut at 20 characters with `…`. | pendiente (iced 0.14 text has no ellipsis) |
-| Card | With no chat open, the welcome screen (`Good afternoon`, `Make room for what's next.`). | An empty card. | intencional / fuera de alcance (welcome screen) |
+| Card | With no chat open, the welcome screen (`Good afternoon`, `Make room for` / `what’s next.`). | The same welcome screen (#18 CA2), 1024 pt wide as measured here. | igual |
+| Card | Welcome letters animate in; tracked greeting, tight heading (`letter-spacing`). | Static text, default letter spacing. | intencional / fuera de alcance (animations, #18) / pendiente (iced 0.14 text has no letter spacing) |
+| Composer | On the welcome screen, a taller field with larger text. | The same field as in a conversation (14 pt). | pendiente |
 | Card | Rocket image behind the chat. | `background` color. | intencional / fuera de alcance (custom chat backgrounds) |
 | Card | Over the glass, the card is 4 % white (translucent). | Opaque `background`. | intencional (decided in T5) |
 | Card | The title lives in the chat tab. | A header with the title and the branch icon with `~/repo · branch` on top of the column. | intencional (tabs are out of scope; #13 CA2 shows title, repo and branch) |
@@ -69,7 +72,8 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 | Code | Code block lines unhighlighted, horizontal scroll for long lines. | Highlighted (`Base16Ocean`), long lines wrap. | intencional (highlighting, technical notes) / pendiente (scroll) |
 | Code | WebKit's monospace and SF text. | cosmic-text's system fonts; slightly different metrics. | intencional (accepted risk in the issue) |
 | Composer | `Ask anything… @ files, $ skills`. | `Escribe un mensaje…`. | intencional (#13 placeholder; mentions and skills are not in this app) |
-| Composer | `Repository unavailable` toolbar, model and reasoning pickers, `Check again`. | Not there. | intencional / fuera de alcance (pickers, branch picker) |
+| Composer | `Repository unavailable` toolbar with a branch picker. | The repository control above the draft's field: `No repository` or `~/path · branch`; a click opens the folder picker (#18 CA5). No chevron nor branch switching. | intencional / fuera de alcance (branch picker) |
+| Composer | Model and reasoning pickers, `Check again`. | Not there. | intencional / fuera de alcance (pickers) |
 | Icons | Lucide (`lucide-react` 1.48.0), Talo's branch and OpenCode marks. | The same SVGs (`assets/icons/`), stroke 1.8 in the sidebar. | igual |
 | Glass | Private WindowServer blur (radius 24, adjustable), opacity setting. | Public `NSVisualEffectView` blur, fixed tint `rgb(13 15 20 / 0.85)`; no settings. | intencional (no private APIs) / fuera de alcance (settings screen) |
 | Glass | Follows Reduce Transparency changes. | Reads Reduce Transparency at launch only. | pendiente |
