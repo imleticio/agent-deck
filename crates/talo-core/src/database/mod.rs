@@ -160,6 +160,11 @@ impl Database {
         connection
             .pragma_update(None, "journal_mode", "WAL")
             .map_err(sql_error)?;
+        // What is deleted is overwritten, not only forgotten: outputs may have secrets. In every
+        // connection, since an update frees pages too. The last one to close empties the WAL.
+        connection
+            .pragma_update(None, "secure_delete", "ON")
+            .map_err(sql_error)?;
         Ok(connection)
     }
 

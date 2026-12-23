@@ -865,6 +865,12 @@ async fn ca7_a_deleted_thread_leaves_nothing_and_the_others_do_not_change() {
     let all = tables.map(|table| app.count(&format!("SELECT COUNT(*) FROM {table}")));
     assert_eq!(all, [1, 13, 1]);
     assert_eq!(tables.map(|table| of(table, &stays)), [1, 13, 1]);
+    // Not in the free space of the file either.
+    for file in std::fs::read_dir(app.data.path()).unwrap() {
+        let path = file.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(6).any(|part| part == b"SECRET"), "{path:?}");
+    }
     let app = app.restart();
     assert_eq!(Some(app.read(&stays).await.turns), kept);
     let error = app.service.thread(gone).await.unwrap_err();
