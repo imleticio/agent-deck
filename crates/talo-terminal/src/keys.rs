@@ -9,6 +9,39 @@ use ghostty_vt::key::{Action, Event as GhosttyKey, Key as G, Mods};
 use iced::keyboard::key::{Code, Physical};
 use iced::keyboard::{Event, Key, Modifiers};
 
+/// Plain Cmd+C. Cmd and not iced's `COMMAND`, which is Ctrl outside macOS: Ctrl+C
+/// belongs to the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    Copy,
+}
+
+/// The shortcut `event` presses (also on key repeat).
+pub fn shortcut(event: &Event) -> Option<Shortcut> {
+    let Event::KeyPressed { key, physical_key, modifiers, .. } = event else {
+        return None;
+    };
+    if *modifiers != Modifiers::LOGO {
+        return None;
+    }
+    match key.to_latin(*physical_key)? {
+        'c' => Some(Shortcut::Copy),
+        _ => None,
+    }
+}
+
+/// A key press that is not just a modifier (some programs are told about those too).
+pub fn is_typing(event: &Event) -> bool {
+    use iced::keyboard::key::Named::{Alt, AltGraph, CapsLock, Control, Fn, Hyper, Meta, Shift, Super};
+    match event {
+        Event::KeyPressed { key: Key::Named(name), .. } => {
+            !matches!(name, Alt | AltGraph | CapsLock | Control | Fn | Hyper | Meta | Shift | Super)
+        }
+        Event::KeyPressed { .. } => true,
+        _ => false,
+    }
+}
+
 /// Fills `out` from an iced key event. Returns `false` for events that are
 /// not key presses or releases.
 pub fn to_ghostty(event: &Event, out: &mut GhosttyKey) -> bool {
@@ -61,7 +94,7 @@ pub fn to_ghostty(event: &Event, out: &mut GhosttyKey) -> bool {
     true
 }
 
-fn mods(m: Modifiers) -> Mods {
+pub(crate) fn mods(m: Modifiers) -> Mods {
     let mut out = Mods::empty();
     out.set(Mods::SHIFT, m.shift());
     out.set(Mods::CTRL, m.control());

@@ -5,15 +5,20 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::keys;
+use crate::pointer::{MouseInput, Surface};
 use crate::pty::{Pty, PtyEvent};
-use crate::term::{Grid, Term};
+use crate::term::{Grid, Term, WheelTarget};
+use ghostty_vt::key::{Action, Key, Mods};
 use ghostty_vt::terminal::ScrollViewport;
+use iced::Point;
 
 pub struct Session {
     term: Term,
     grid: Grid,
     /// `None` when the shell failed to start; the error is on screen.
     pty: Option<Pty>,
+    /// The shell exited.
+    ended: bool,
     /// Reused for every key event.
     key_event: ghostty_vt::key::Event,
 }
@@ -63,6 +68,7 @@ impl Session {
             term,
             grid: Grid::default(),
             pty: None,
+            ended: false,
             key_event: ghostty_vt::key::Event::new().expect("libghostty-vt key event"),
         };
         let dir = cwd.map(expand_home);
@@ -120,6 +126,9 @@ impl Session {
     pub fn send_key(&mut self, event: &iced::keyboard::Event) {
         let bytes = self.encode_key(event);
         if !bytes.is_empty() {
+            if keys::is_typing(event) {
+                self.term.clear_selection();
+            }
             self.scroll(ScrollViewport::Bottom);
             self.input(&bytes);
         }
@@ -142,6 +151,74 @@ impl Session {
     pub fn scroll(&mut self, scroll: ScrollViewport) {
         self.term.scroll(scroll);
         self.sync();
+    }
+
+    /// The shell exited: nothing is sent any more, whatever modes it left on.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// The shell started and has not exited.
+    pub fn is_live(&self) -> bool {
+        self.pty.is_some() && !self.ended
+    }
+
+    /// Selects, or sends the event to a program that asked for the mouse.
+    pub fn mouse(&mut self, input: &MouseInput, surface: &Surface) {
+        let bytes = self.term.mouse(input, surface, self.is_live());
+        if !bytes.is_empty() {
+            self.input(&bytes);
+        }
+        self.sync();
+    }
+
+    pub fn wheel_target(&self) -> WheelTarget {
+        if self.is_live() {
+            self.term.wheel_target()
+        } else {
+            WheelTarget::Scrollback
+        }
+    }
+
+    /// Sends `notches` wheel steps (negative: up) to a program with the mouse.
+    pub fn mouse_wheel(&mut self, notches: isize, input: &MouseInput, surface: &Surface) {
+        let bytes = self.term.mouse_wheel(notches, input, surface);
+        self.input(&bytes);
+    }
+
+    /// Presses the up (negative) or down arrow `count` times.
+    pub fn arrows(&mut self, count: isize) {
+        let key = if count < 0 { Key::ArrowUp } else { Key::ArrowDown };
+        self.key_event
+            .set_action(Action::Press)
+            .set_key(key)
+            .set_mods(Mods::empty())
+            .set_consumed_mods(Mods::empty())
+            .set_utf8(None::<&str>)
+            .set_unshifted_codepoint('\0');
+        let bytes = self.term.encode_key(&self.key_event).repeat(count.unsigned_abs());
+        self.input(&bytes);
+    }
+
+    /// Scrolls one row while a selection is dragged past the top or bottom edge.
+    pub fn autoscroll(&mut self, at: Point, surface: &Surface) {
+        self.term.autoscroll(at, surface);
+        self.sync();
+    }
+
+    /// The left button is making a selection.
+    pub fn is_selecting(&self) -> bool {
+        self.term.is_selecting()
+    }
+
+    /// The program wants every mouse move, also without a button.
+    pub fn tracks_hover(&self) -> bool {
+        self.is_live() && self.term.tracks_hover()
+    }
+
+    /// The selected text as it goes to the clipboard; `None` when nothing is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.selected_text()
     }
 
     fn sync(&mut self) {

@@ -1,6 +1,6 @@
 //! The public API: a [`TerminalSession`] (shell, PTY, emulator, grid) and
 //! [`terminal_view`], the iced widget that draws it, sends it keys and
-//! wheel scrolls, and resizes it (and its PTY) to the widget's bounds.
+//! the mouse, and resizes it (and its PTY) to the widget's bounds.
 //!
 //! Every session has its own id, PTY, output queue and GPU state, so
 //! several can live in one window. The app owns the sessions and routes
@@ -9,21 +9,28 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use ghostty_vt::terminal::ScrollViewport;
 use iced::futures::channel::mpsc;
+use iced::keyboard::{Modifiers, key};
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::shader::{self, Action};
-use iced::{Element, Fill, Rectangle, Size, Task, keyboard, window};
+use iced::{Element, Fill, Point, Rectangle, Size, Task, clipboard, keyboard, window};
 
 use crate::config::Config;
+use crate::keys::{self, Shortcut};
+use crate::pointer::{MouseAction, MouseInput, Surface};
 use crate::pty::{OUTPUT_BUDGET, OutputQueue, user_shell};
 use crate::render::{CellSize, Fonts, TermPrimitive};
 use crate::session::Session;
-use crate::term::Grid;
+use crate::term::{Grid, WheelTarget};
 
 /// Rows per mouse wheel notch, Ghostty's default for discrete scrolling.
 const WHEEL_ROWS_PER_NOTCH: f32 = 3.0;
+
+/// Time between the rows scrolled while a selection is dragged past an edge, as Ghostty.
+const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(15);
 
 /// Identifies a [`TerminalSession`] among all the sessions of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,11 +80,15 @@ pub enum EventKind {
     /// PTY output is waiting.
     Output,
     Key(keyboard::Event),
-    Wheel(ScrollDelta),
+    /// The wheel or trackpad over the widget, `at` points from its corner.
+    Wheel { delta: ScrollDelta, at: Point, modifiers: Modifiers },
+    /// A button or a move inside the widget, or a drag that started in it. A press also takes the
+    /// focus.
+    Mouse(MouseInput),
+    /// A selection is being dragged past the top or bottom edge, `at` points from the corner.
+    Autoscroll { at: Point },
     /// The widget's bounds in logical points and the display's scale.
     Resized { size: Size, scale: f32 },
-    /// A click inside the widget: the session takes the focus.
-    Focus,
     /// A click outside the widget: the session loses the focus.
     Blur,
 }
@@ -98,10 +109,14 @@ pub struct TerminalSession {
     /// Cell size in physical pixels at `scale`.
     cell: CellSize,
     grid: (u16, u16),
+    /// The widget's size in logical points, once it is laid out.
+    size: Option<Size>,
     wheel: Wheel,
     closed: bool,
     /// Only a focused session gets keys.
     focused: bool,
+    /// Keys whose press was not for the program, so neither is their release.
+    withheld: Vec<key::Physical>,
 }
 
 impl TerminalSession {
@@ -138,9 +153,11 @@ impl TerminalSession {
             cell: fonts.cell(1.0),
             fonts,
             grid: (cols, rows),
+            size: None,
             wheel: Wheel::default(),
             closed: false,
             focused: true,
+            withheld: Vec::new(),
         };
         let task = Task::run(rx, move |()| Event {
             id,
@@ -192,35 +209,106 @@ impl TerminalSession {
                     self.session.on_output(&batch.bytes);
                     self.refresh();
                 }
-                self.closed |= batch.closed;
+                if batch.closed {
+                    self.closed = true;
+                    self.session.end();
+                }
                 // More than one budget is waiting: take the rest in the
                 // next update, after iced handles window events and draws.
                 if batch.more {
                     return Task::done(event);
                 }
             }
-            EventKind::Key(key) => {
-                self.session.send_key(&key);
+            EventKind::Key(key) => return self.key(&key),
+            EventKind::Wheel { delta, at, modifiers } => self.scroll(delta, at, modifiers),
+            EventKind::Mouse(input) => {
+                if matches!(input.action, MouseAction::Press(_)) {
+                    self.focused = true;
+                }
+                self.session.mouse(&input, &self.surface());
                 self.refresh();
             }
-            EventKind::Wheel(delta) => {
-                let rows = self.wheel.lines(delta, self.cell.height);
-                if rows != 0 {
-                    self.session.scroll(ScrollViewport::Delta(rows));
-                    self.refresh();
-                }
+            EventKind::Autoscroll { at } => {
+                self.session.autoscroll(at, &self.surface());
+                self.refresh();
             }
             EventKind::Resized { size, scale } => {
                 if scale != self.scale {
                     self.scale = scale;
                     self.cell = self.fonts.cell(scale);
                 }
+                self.size = Some(size);
                 self.relayout(size);
             }
-            EventKind::Focus => self.focused = true,
             EventKind::Blur => self.focused = false,
         }
         Task::none()
+    }
+
+    /// Copies on Cmd+C and sends any other key to the program.
+    fn key(&mut self, event: &keyboard::Event) -> Task<Event> {
+        match event {
+            keyboard::Event::KeyPressed { physical_key, .. } => {
+                self.withheld.retain(|held| held != physical_key);
+                let shortcut = keys::shortcut(event);
+                if shortcut.is_none() {
+                    self.session.send_key(event);
+                    self.refresh();
+                    return Task::none();
+                }
+                self.withheld.push(*physical_key);
+                match shortcut {
+                    Some(Shortcut::Copy) => {
+                        self.session.selected_text().map_or_else(Task::none, clipboard::write)
+                    }
+                    _ => Task::none(),
+                }
+            }
+            keyboard::Event::KeyReleased { physical_key, .. } => {
+                let withheld = self.withheld.iter().position(|held| held == physical_key);
+                if let Some(i) = withheld {
+                    self.withheld.remove(i);
+                } else {
+                    self.session.send_key(event);
+                    self.refresh();
+                }
+                Task::none()
+            }
+            keyboard::Event::ModifiersChanged(_) => Task::none(),
+        }
+    }
+
+    /// The wheel goes to a program with the mouse, as arrows to another full-screen program, or
+    /// moves the scrollback.
+    fn scroll(&mut self, delta: ScrollDelta, at: Point, modifiers: Modifiers) {
+        let target = self.session.wheel_target();
+        if target == WheelTarget::Mouse {
+            let notches = self.wheel.notches(delta, self.cell.height);
+            // A wheel step is encoded as a press of its button.
+            let action = MouseAction::Press(mouse::Button::Middle);
+            let input = MouseInput { action, at, modifiers, time: Instant::now() };
+            self.session.mouse_wheel(notches, &input, &self.surface());
+            return;
+        }
+        let rows = self.wheel.lines(delta, self.cell.height);
+        if rows == 0 {
+            return;
+        }
+        if target == WheelTarget::Arrows {
+            self.session.arrows(rows);
+        } else {
+            self.session.scroll(ScrollViewport::Delta(rows));
+            self.refresh();
+        }
+    }
+
+    fn surface(&self) -> Surface {
+        let (cols, rows) = self.grid;
+        let size = self.size.unwrap_or_else(|| {
+            let points = |cells: u16, cell: f32| cells as f32 * cell / self.scale;
+            Size::new(points(cols, self.cell.width), points(rows, self.cell.height))
+        });
+        Surface { cols, rows, cell: self.cell, scale: self.scale, size }
     }
 
     /// Resizes the session when `size` fits another number of cells.
@@ -254,6 +342,10 @@ pub struct TermView {
     fonts: Fonts,
     drawn_scale: Arc<AtomicU32>,
     focused: bool,
+    /// A selection is being made: past an edge it scrolls.
+    selecting: bool,
+    /// The program wants the moves without a button too.
+    tracks_hover: bool,
 }
 
 impl TermView {
@@ -264,21 +356,40 @@ impl TermView {
             fonts: session.fonts.clone(),
             drawn_scale: session.drawn_scale.clone(),
             focused: session.focused,
+            selecting: session.session.is_selecting(),
+            tracks_hover: session.session.tracks_hover(),
         }
     }
 
     fn event(&self, kind: EventKind) -> Event {
         Event { id: self.id, kind }
     }
+
+    fn mouse(&self, state: &ViewState, action: MouseAction) -> Option<Action<Event>> {
+        let input = MouseInput {
+            action,
+            at: state.at,
+            modifiers: state.modifiers,
+            time: Instant::now(),
+        };
+        Some(Action::publish(self.event(EventKind::Mouse(input))))
+    }
 }
 
-/// What the widget last reported to its session.
+/// What the widget last reported to its session, and the mouse and modifiers it saw.
 #[derive(Debug, Default)]
 pub struct ViewState {
     reported: Option<(Size, f32)>,
     /// The window changed scale: the frame being drawn now has the new
     /// scale, so check again on the next one.
     rescaled: bool,
+    modifiers: Modifiers,
+    /// Buttons pressed inside the widget and not released yet.
+    held: Vec<mouse::Button>,
+    /// The last mouse position reported, in points from the widget's corner.
+    at: Point,
+    /// When a selection past an edge scrolls again.
+    next_scroll: Option<Instant>,
 }
 
 impl shader::Program<Event> for TermView {
@@ -292,6 +403,8 @@ impl shader::Program<Event> for TermView {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Event>> {
+        // A drag goes on over other layers.
+        let position = cursor.land().position_from(bounds.position());
         match event {
             iced::Event::Window(window::Event::Rescaled(scale)) => {
                 self.drawn_scale.store(scale.to_bits(), Ordering::Relaxed);
@@ -300,7 +413,7 @@ impl shader::Program<Event> for TermView {
             }
             // Every frame: report bounds that changed since the last report,
             // so the session (and its PTY) gets the widget's size.
-            iced::Event::Window(window::Event::RedrawRequested(_)) => {
+            iced::Event::Window(window::Event::RedrawRequested(now)) => {
                 let scale = f32::from_bits(self.drawn_scale.load(Ordering::Relaxed));
                 if scale == 0.0 {
                     // Not drawn yet: the first frame tells the scale.
@@ -314,23 +427,52 @@ impl shader::Program<Event> for TermView {
                     let (size, scale) = report;
                     return Some(Action::publish(self.event(EventKind::Resized { size, scale })));
                 }
+                if self.selecting && !(0.0..=bounds.height).contains(&state.at.y) {
+                    if let Some(next) = state.next_scroll.filter(|next| next > now) {
+                        return Some(Action::request_redraw_at(next));
+                    }
+                    state.next_scroll = Some(*now + AUTOSCROLL_INTERVAL);
+                    return Some(Action::publish(self.event(EventKind::Autoscroll { at: state.at })));
+                }
+                state.next_scroll = None;
                 again.then(Action::request_redraw)
+            }
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+                None
             }
             iced::Event::Keyboard(key) if self.focused => {
                 Some(Action::publish(self.event(EventKind::Key(key.clone()))))
             }
             // Every widget sees every click: the one under it takes the
             // focus, the others lose it.
-            iced::Event::Mouse(mouse::Event::ButtonPressed(_)) => {
-                let inside = cursor.is_over(bounds);
-                match (inside, self.focused) {
-                    (true, false) => Some(Action::publish(self.event(EventKind::Focus))),
-                    (false, true) => Some(Action::publish(self.event(EventKind::Blur))),
-                    _ => None,
+            iced::Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                if let Some(at) = cursor.position_in(bounds) {
+                    state.at = at;
+                    if !state.held.contains(button) {
+                        state.held.push(*button);
+                    }
+                    return self.mouse(state, MouseAction::Press(*button));
                 }
+                self.focused.then(|| Action::publish(self.event(EventKind::Blur)))
             }
-            iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                Some(Action::publish(self.event(EventKind::Wheel(*delta))).and_capture())
+            iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
+                let i = state.held.iter().position(|held| held == button)?;
+                state.held.remove(i);
+                state.at = position.unwrap_or(state.at);
+                self.mouse(state, MouseAction::Release(*button))
+            }
+            iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if state.held.is_empty() && !(self.tracks_hover && cursor.is_over(bounds)) {
+                    return None;
+                }
+                state.at = position?;
+                self.mouse(state, MouseAction::Move)
+            }
+            iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let (delta, modifiers) = (*delta, state.modifiers);
+                let at = cursor.position_in(bounds)?;
+                Some(Action::publish(self.event(EventKind::Wheel { delta, at, modifiers })).and_capture())
             }
             _ => None,
         }
@@ -367,8 +509,18 @@ impl Wheel {
     /// The viewport delta for `delta` with rows `cell_height` physical
     /// pixels tall: negative moves up into the scrollback.
     pub fn lines(&mut self, delta: ScrollDelta, cell_height: f32) -> isize {
+        self.steps(delta, cell_height, WHEEL_ROWS_PER_NOTCH)
+    }
+
+    /// Like [`Wheel::lines`], but one step per wheel notch: programs with the mouse decide how
+    /// many rows a step is.
+    pub fn notches(&mut self, delta: ScrollDelta, cell_height: f32) -> isize {
+        self.steps(delta, cell_height, 1.0)
+    }
+
+    fn steps(&mut self, delta: ScrollDelta, cell_height: f32, per_notch: f32) -> isize {
         self.pending += match delta {
-            ScrollDelta::Lines { y, .. } => y * WHEEL_ROWS_PER_NOTCH * cell_height,
+            ScrollDelta::Lines { y, .. } => y * per_notch * cell_height,
             ScrollDelta::Pixels { y, .. } => y,
         };
         let rows = (self.pending / cell_height).trunc();

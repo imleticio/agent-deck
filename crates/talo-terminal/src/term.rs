@@ -6,12 +6,16 @@
 
 use ghostty_vt::key::{Encoder, Event as KeyEvent, OptionAsAlt};
 use ghostty_vt::render::{CellIterator, Dirty, RowIterator};
-use ghostty_vt::screen::CellWide;
+use ghostty_vt::screen::{CellWide, Screen};
+use ghostty_vt::selection::FormatOptions;
 use ghostty_vt::style::{Palette, RgbColor, Underline};
-use ghostty_vt::terminal::ScrollViewport;
+use ghostty_vt::terminal::{Mode, ScrollViewport};
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 
+use iced::Point;
+
 use crate::config::{self, Config};
+use crate::pointer::{MouseInput, Pointer, Surface};
 
 /// Colors without config: Ghostty's defaults.
 pub const DEFAULT_FG: [u8; 3] = config::DEFAULT_FOREGROUND;
@@ -28,6 +32,8 @@ pub const SCROLLBACK_LINES: usize = 10_500;
 pub struct GridRow {
     pub cells: Vec<GridCell>,
     pub version: u64,
+    /// The first and last selected columns. The cells already have the selection's colors.
+    pub selection: Option<(u16, u16)>,
 }
 
 /// One cell with its resolved colors and attributes.
@@ -38,7 +44,7 @@ pub struct GridCell {
     pub text: String,
     /// A wide char (CJK, emoji): it covers this cell and the spacer after it.
     pub wide: bool,
-    /// Resolved through the palette; inverse already applied.
+    /// Resolved through the palette; inverse and selection already applied.
     pub fg: [u8; 3],
     /// `None` is the terminal's default background.
     pub bg: Option<[u8; 3]>,
@@ -78,6 +84,19 @@ pub struct Term {
     next_version: u64,
     encoder: Encoder,
     cursor_text: Option<[u8; 3]>,
+    selection_bg: Option<[u8; 3]>,
+    selection_fg: Option<[u8; 3]>,
+    pointer: Pointer,
+}
+
+/// Who gets the wheel (HU #45 CA5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelTarget {
+    /// The program asked for the mouse.
+    Mouse,
+    /// A full-screen program that did not (`less`): it gets arrow keys.
+    Arrows,
+    Scrollback,
 }
 
 impl Term {
@@ -114,6 +133,9 @@ impl Term {
             next_version: 1,
             encoder: Encoder::new()?,
             cursor_text: config.cursor_text.value,
+            selection_bg: config.selection_background.value,
+            selection_fg: config.selection_foreground.value,
+            pointer: Pointer::new()?,
         })
     }
 
@@ -140,6 +162,57 @@ impl Term {
     /// Moves the viewport through the scrollback (S8).
     pub fn scroll(&mut self, scroll: ScrollViewport) {
         self.terminal.scroll_viewport(scroll);
+    }
+
+    /// Handles a mouse event (HU #45) and returns the bytes for the program, if it asked for the
+    /// mouse; if not (or not `live`: it exited), the mouse selects.
+    pub fn mouse(&mut self, input: &MouseInput, surface: &Surface, live: bool) -> Vec<u8> {
+        // Only fails on allocation failure: the event is lost then. Same below.
+        self.pointer.handle(&self.terminal, input, surface, live).unwrap_or_default()
+    }
+
+    /// The bytes of `notches` wheel steps (negative: up) for a program with the mouse.
+    pub fn mouse_wheel(&mut self, notches: isize, input: &MouseInput, surface: &Surface) -> Vec<u8> {
+        self.pointer.wheel(&self.terminal, notches, input, surface).unwrap_or_default()
+    }
+
+    /// Scrolls one row while a selection is dragged past the top or bottom edge.
+    pub fn autoscroll(&mut self, at: Point, surface: &Surface) {
+        let _ = self.pointer.autoscroll(&self.terminal, at, surface);
+    }
+
+    /// The left button is making a selection.
+    pub fn is_selecting(&self) -> bool {
+        self.pointer.is_selecting()
+    }
+
+    pub fn wheel_target(&self) -> WheelTarget {
+        let on = |mode| self.terminal.mode(mode).unwrap_or(false);
+        if self.terminal.is_mouse_tracking().unwrap_or(false) {
+            WheelTarget::Mouse
+        } else if matches!(self.terminal.active_screen(), Ok(Screen::Alternate)) && on(Mode::ALT_SCROLL) {
+            WheelTarget::Arrows
+        } else {
+            WheelTarget::Scrollback
+        }
+    }
+
+    /// The program asked for every mouse move, also without a button.
+    pub fn tracks_hover(&self) -> bool {
+        self.terminal.mode(Mode::ANY_MOUSE).unwrap_or(false)
+    }
+
+    pub fn clear_selection(&mut self) {
+        let _ = self.terminal.set_selection(None);
+    }
+
+    /// The selected text, for the clipboard: without the blanks at the end of each line and with
+    /// the lines split by the width joined. `None` when nothing is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        let options = FormatOptions::new().with_unwrap(true).with_trim(true);
+        let text = self.terminal.format_selection_alloc(options).ok()??;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        (!text.is_empty()).then_some(text)
     }
 
     /// Parses shell output. Returns the bytes the terminal wants written
@@ -190,6 +263,7 @@ impl Term {
                 continue;
             };
             out.cells.clear();
+            out.selection = row.selection()?.map(|s| (s.start_x, s.end_x));
             let mut cell_iter = self.cell_iter.update(row)?;
             while let Some(cell) = cell_iter.next() {
                 let wide = cell.raw_cell()?.wide()?;
@@ -203,6 +277,18 @@ impl Term {
                 let mut bg = cell.bg_color()?.map(rgb);
                 if style.inverse {
                     (fg, bg) = (bg.unwrap_or(default_bg), Some(fg));
+                }
+                let x = out.cells.len() as u16;
+                // A wide char is highlighted whole, whichever half is selected.
+                let (first, last) = match wide {
+                    CellWide::Wide => (x, x + 1),
+                    CellWide::SpacerTail => (x.saturating_sub(1), x),
+                    _ => (x, x),
+                };
+                if out.selection.is_some_and(|(start, end)| first <= end && last >= start) {
+                    let swapped = (bg.unwrap_or(default_bg), fg);
+                    fg = self.selection_fg.unwrap_or(swapped.0);
+                    bg = Some(self.selection_bg.unwrap_or(swapped.1));
                 }
                 out.cells.push(GridCell {
                     text,
