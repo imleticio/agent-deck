@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use talo_core::{git, search_path};
@@ -24,11 +25,15 @@ async fn ca4_stopping_ends_the_shell_and_nothing_waits_for_it() {
     fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
 
     search_path::look_up_in(shell.into(), Duration::from_secs(120));
-    let pids = fs::read_to_string(&started).unwrap();
+    // Opening it waits for the shell: on its own thread, so without one the test fails.
+    let (sender, pids) = mpsc::channel();
+    std::thread::spawn(move || sender.send(fs::read_to_string(started)));
+    let pids = pids.recv_timeout(Duration::from_secs(60));
+    let pids = pids.expect("the shell starts").unwrap();
     search_path::stop();
 
     // It ran with the usual folders, long before the limit.
-    let status = git::git_repository("/no/such/folder".into());
+    let status = git::git_repository("/".into());
     let status = tokio::time::timeout(Duration::from_secs(60), status).await;
     assert!(status.unwrap().is_err());
     for pid in pids.split_whitespace() {

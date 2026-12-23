@@ -75,10 +75,11 @@ async fn ca3_ca4_the_window_does_not_wait_for_the_shell_and_the_check_does() {
     assert_eq!(app.agent_label(), "Claude · checking");
     assert!(app.draft().is_some());
 
-    // Opening it waits for the shell.
-    tokio::task::spawn_blocking(move || fs::write(gate, "go\n").unwrap())
-        .await
-        .unwrap();
+    // Opening it waits for the shell: on its own thread, so without one the test fails.
+    let (sender, opened) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || sender.send(fs::write(gate, "go\n")));
+    let opened = tokio::time::timeout(Duration::from_secs(60), opened).await;
+    opened.expect("the shell starts").unwrap().unwrap();
 
     while let Some(message) = messages.next().await {
         let _ = app.update(message);

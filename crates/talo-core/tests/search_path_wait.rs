@@ -64,10 +64,11 @@ async fn ca3_commands_wait_for_the_path_and_get_it() {
     assert!(poll!(&mut git).is_pending());
     assert!(poll!(&mut gh).is_pending());
 
-    // Opening it waits for the shell.
-    tokio::task::spawn_blocking(move || fs::write(gate, "go\n").unwrap())
-        .await
-        .unwrap();
+    // Opening it waits for the shell: on its own thread, so without one the test fails.
+    let (sender, opened) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || sender.send(fs::write(gate, "go\n")));
+    let opened = tokio::time::timeout(Duration::from_secs(60), opened).await;
+    opened.expect("the shell starts").unwrap().unwrap();
 
     assert_eq!(claude.await.unwrap().version.as_deref(), Some(&*path));
     assert_eq!(opencode.await.unwrap().version.as_deref(), Some(&*path));

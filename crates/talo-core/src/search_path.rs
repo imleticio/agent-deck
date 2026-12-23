@@ -5,15 +5,20 @@
 //! then on every command of this crate waits for the answer and gets it as its `PATH`: the process
 //! environment is not changed, since other threads may be reading it.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::File;
 use std::io::Read;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+use self::shell::Shell;
+
+mod shell;
 
 /// How long the shell may take; then it is ended, with all it started.
 pub const LIMIT: Duration = Duration::from_secs(5);
@@ -31,10 +36,19 @@ enum State {
 static STATE: Mutex<State> = Mutex::new(State::Inherited);
 static FOUND: Condvar = Condvar::new();
 /// The one [`look_up`] asks.
-static SHELL: Running = Mutex::new(None);
+static SHELL: Running = Mutex::new(Asked::NotYet);
 
-/// The shell being asked, until it is waited for: after that, its number may be another process's.
-type Running = Mutex<Option<u32>>;
+type Running = Mutex<Asked>;
+
+#[derive(Default)]
+enum Asked {
+    #[default]
+    NotYet,
+    /// Not waited for yet: after that, its number may be another process's.
+    Running(libc::pid_t),
+    /// Or stopped before it started, and then it does not start.
+    Ended,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -50,21 +64,9 @@ pub fn look_up() {
 pub fn look_up_in(shell: OsString, limit: Duration) {
     /// Whatever happens to the thread, nobody is left waiting.
     struct Answer;
-    impl Answer {
-        fn give(&self, path: Option<OsString>) {
-            let mut state = lock(&STATE);
-            if matches!(*state, State::Looking) {
-                let received = std::env::var_os("PATH").unwrap_or_default();
-                *state = State::Found(
-                    path.unwrap_or_else(|| fallback(&received, dirs::home_dir().as_deref())),
-                );
-                FOUND.notify_all();
-            }
-        }
-    }
     impl Drop for Answer {
         fn drop(&mut self) {
-            self.give(None);
+            answer(None);
         }
     }
 
@@ -75,11 +77,25 @@ pub fn look_up_in(shell: OsString, limit: Duration) {
         }
         *state = State::Looking;
     }
-    let answer = Answer;
-    // If it cannot start, the closure is dropped, and `answer` with it.
+    let last = Answer;
+    // If it cannot start, the closure is dropped, and `last` with it.
     let _ = std::thread::Builder::new()
         .name("search-path".into())
-        .spawn(move || ask_as(&SHELL, &shell, limit, |path| answer.give(path)));
+        .spawn(move || {
+            let _last = last;
+            ask_as(&SHELL, &shell, limit, answer);
+        });
+}
+
+/// Gives the `PATH`, or the usual folders, to all that waits for it. Only the first one counts.
+fn answer(path: Option<OsString>) {
+    let mut state = lock(&STATE);
+    if matches!(*state, State::Looking) {
+        let received = std::env::var_os("PATH").unwrap_or_default();
+        *state =
+            State::Found(path.unwrap_or_else(|| fallback(&received, dirs::home_dir().as_deref())));
+        FOUND.notify_all();
+    }
 }
 
 /// `received` and, after it, the folders where commands usually are, without repeating any.
@@ -110,21 +126,16 @@ pub fn ask(shell: &OsStr, limit: Duration, found: impl FnOnce(Option<OsString>))
 fn ask_as(running: &Running, shell: &OsStr, limit: Duration, found: impl FnOnce(Option<OsString>)) {
     let deadline = Instant::now() + limit;
     let mark = uuid::Uuid::new_v4().simple().to_string();
-    let Ok(mut child) = start(running, shell, &mark) else {
+    let Ok((mut child, output)) = start(running, shell, &mark) else {
         return found(None);
     };
-    found(
-        child
-            .stdout
-            .take()
-            .and_then(|output| read(output, &mark, deadline)),
-    );
+    found(read(output, &mark, deadline));
     while Instant::now() < deadline {
         {
             let mut running = lock(running);
-            // `None`: it was ended by `stop`.
-            if running.is_none() || !matches!(child.try_wait(), Ok(None)) {
-                *running = None;
+            // Otherwise it was ended by `stop`.
+            if !matches!(*running, Asked::Running(_)) || child.ended() {
+                *running = Asked::Ended;
                 break;
             }
         }
@@ -132,41 +143,26 @@ fn ask_as(running: &Running, shell: &OsStr, limit: Duration, found: impl FnOnce(
     }
     // Not waited for yet if the limit passed, even if only something it started is left.
     end(running);
-    let _ = child.wait();
+    child.wait();
 }
 
-fn start(running: &Running, shell: &OsStr, mark: &str) -> std::io::Result<Child> {
+fn start(running: &Running, shell: &OsStr, mark: &str) -> std::io::Result<(Shell, File)> {
     // Every shell reads this the same way, and it does not depend on the PATH it ends up with.
     // What its configuration writes is outside the marks.
     let script =
         format!("/usr/bin/printf %s {mark}; /usr/bin/printenv PATH; /usr/bin/printf %s {mark}");
+    // A `-` before the name is a login shell in all of them; `-l` is not.
     let mut name = OsString::from("-");
     name.push(Path::new(shell).file_name().unwrap_or(shell));
-    let mut command = Command::new(shell);
-    command
-        // A `-` before the name is a login shell in all of them; `-l` is not.
-        .arg0(name)
-        .args(["-i", "-c", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(home) = dirs::home_dir().filter(|home| home.is_dir()) {
-        command.current_dir(home);
-    }
-    // SAFETY: `setsid` is async-signal-safe. In a session of its own the shell cannot touch the
-    // terminal this process may have, and all it starts can be found by it.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    let arguments = [&name, OsStr::new("-i"), OsStr::new("-c"), script.as_ref()];
+    let home = dirs::home_dir().filter(|home| home.is_dir());
     let mut running = lock(running);
-    let child = command.spawn()?;
-    *running = Some(child.id());
-    Ok(child)
+    if matches!(*running, Asked::Ended) {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    let started = Shell::start(shell, &arguments, home.as_deref())?;
+    *running = Asked::Running(started.0.pid());
+    Ok(started)
 }
 
 /// What `output` has between two `mark`s. It does not wait for its end: something the shell left
@@ -222,20 +218,24 @@ fn read(mut output: impl Read + Send + 'static, mark: &str, deadline: Instant) -
     }
 }
 
-/// Ends the shell that [`look_up`] still asks, for when the app exits: a slow configuration does
-/// not outlive it.
+/// For when the app exits: what waits for the `PATH` that [`look_up`] still looks for goes on at
+/// once with the usual folders, since the exit waits for it, and the shell is ended.
 pub fn stop() {
+    // Without a look up there is nothing to stop, and one may come later.
+    if matches!(*lock(&STATE), State::Inherited) {
+        return;
+    }
+    answer(None);
     end(&SHELL);
 }
 
-/// Ends the shell, unless it has ended, and all it started.
+/// Ends the shell, unless it has ended, and all it started. If it has not started, it will not.
 fn end(running: &Running) {
     // Locked until the end, so it is not waited for meanwhile.
     let mut running = lock(running);
-    let Some(shell) = running.take() else {
+    let Asked::Running(shell) = std::mem::replace(&mut *running, Asked::Ended) else {
         return;
     };
-    let shell = shell.cast_signed();
     // SAFETY: plain calls with numbers. The shell has not been waited for, so it is still its own.
     unsafe { libc::killpg(shell, libc::SIGKILL) };
     // What is in another process group (job control) is still in its session. Something may start
@@ -284,11 +284,44 @@ fn wait() -> Option<OsString> {
 
 /// A command that is looked for, and runs, with the right `PATH`. It may block until it is known.
 pub(crate) fn blocking_command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
-    if let Some(path) = wait() {
-        command.env("PATH", path);
-    }
+    let program = program.as_ref();
+    let Some(path) = wait() else {
+        return Command::new(program);
+    };
+    // Looked for here: with a `PATH` of its own and only a name, `Command` forks (see `shell`).
+    let mut command = Command::new(find(program, &path));
+    command.arg0(program).env("PATH", path);
     command
+}
+
+/// The file of `program` in the folders of `path`. If there is none, one that cannot be run, so
+/// starting it fails for the same reason as if it had been looked for then.
+fn find(program: &OsStr, path: &OsStr) -> PathBuf {
+    // An empty folder in the system: what is looked for there is not found.
+    const NOWHERE: &str = "/var/empty";
+    if program.as_bytes().contains(&b'/') {
+        return program.into();
+    }
+    let mut not_allowed = None;
+    // One that is not absolute would depend on where each command runs.
+    for folder in std::env::split_paths(path).filter(|folder| folder.is_absolute()) {
+        let file = folder.join(program);
+        if !file.is_file() {
+            continue;
+        }
+        if runs(&file) {
+            return file;
+        }
+        not_allowed.get_or_insert(file);
+    }
+    not_allowed.unwrap_or_else(|| Path::new(NOWHERE).join(program))
+}
+
+/// Whether this user may run `file`.
+fn runs(file: &Path) -> bool {
+    CString::new(file.as_os_str().as_bytes())
+        // SAFETY: a string that ends in a null.
+        .is_ok_and(|file| unsafe { libc::access(file.as_ptr(), libc::X_OK) } == 0)
 }
 
 /// [`blocking_command`] without blocking: it waits until the `PATH` is known. A time limit of the
@@ -299,4 +332,56 @@ pub(crate) async fn command(program: impl AsRef<OsStr>) -> tokio::process::Comma
         let _ = tokio::task::spawn_blocking(wait).await;
     }
     blocking_command(program).into()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn program(path: &Path, mode: u32) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn ca4_a_shell_stopped_before_it_starts_does_not_start() {
+        let running = Running::default();
+        end(&running);
+        assert!(start(&running, OsStr::new("/bin/sh"), "mark").is_err());
+        let mut answers = Vec::new();
+        ask_as(&running, OsStr::new("/bin/sh"), LIMIT, |path| {
+            answers.push(path);
+        });
+        assert_eq!(answers, [None]);
+    }
+
+    #[test]
+    fn ca3_a_command_is_the_first_one_of_the_path_that_can_be_run() {
+        let root = tempdir().unwrap();
+        let file = |path: &str| root.path().join(path);
+        fs::create_dir_all(file("a folder/tool")).unwrap();
+        program(&file("not allowed/tool"), 0o644);
+        program(&file("one/tool"), 0o755);
+        program(&file("two/tool"), 0o755);
+        program(&file("not allowed/other"), 0o644);
+        let folders = ["a folder", "nothing", "not allowed", "one", "two"].map(file);
+        let relative = ["", "."].map(PathBuf::from);
+        let path = std::env::join_paths(relative.iter().chain(&folders)).unwrap();
+        let find = |name: &str| find(OsStr::new(name), &path);
+
+        assert_eq!(find("tool"), file("one/tool"));
+        // One with its folder is not looked for.
+        assert_eq!(find("/some/tool"), Path::new("/some/tool"));
+        assert_eq!(find("./tool"), Path::new("./tool"));
+        // What is left fails as when the system looks for it.
+        let error = |name: &str| Command::new(find(name)).status().unwrap_err().kind();
+        assert_eq!(error("other"), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(error("no-such-tool"), std::io::ErrorKind::NotFound);
+    }
 }
