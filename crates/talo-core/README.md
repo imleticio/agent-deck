@@ -67,6 +67,12 @@ Git and GitHub operations are the async functions in `talo_core::git` and
 5 database, agent-deck's or copied from Talo, count as seen. A version of agent-deck before 6 cannot
 open the database any more (`unsupported_schema`), and leaves it as it was.
 
+## List of threads
+
+`services::thread_state` has the rules of the list, pure and with the time as an argument: from the
+`Activity` of a thread, its `State` (`Approval`, `Question`, `Failed`, `Working`, `Done` or idle, by
+priority) with its label, its section and its order (`arrange`).
+
 ## Data folder
 
 `Core::initialize` marks every streaming reply as interrupted, so only one process at a time may
