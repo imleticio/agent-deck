@@ -208,11 +208,11 @@ fn s15_invalid_value_warns_exactly_and_uses_the_default_for_that_key() {
     assert_eq!(
         c.warnings,
         vec![
-            "Valor inválido en ~/.config/ghostty/config:2: font-size = abc",
-            "Valor inválido en ~/.config/ghostty/config:3: background = #zzz",
-            "Valor inválido en ~/.config/ghostty/config:5: palette = 300=#000000",
-            "Valor inválido en ~/.config/ghostty/config:6: palette = 4=nope",
-            "Valor inválido en ~/.config/agent-deck/config.toml:2: cursor-color = 12",
+            "Invalid value in ~/.config/ghostty/config:2: font-size = abc",
+            "Invalid value in ~/.config/ghostty/config:3: background = #zzz",
+            "Invalid value in ~/.config/ghostty/config:5: palette = 300=#000000",
+            "Invalid value in ~/.config/ghostty/config:6: palette = 4=nope",
+            "Invalid value in ~/.config/agent-deck/config.toml:2: cursor-color = 12",
         ]
     );
     assert_eq!((c.font_size.value, c.font_size.source), (13.0, None));
@@ -372,7 +372,7 @@ fn s15_binary_warns_on_stderr_and_prints_the_default() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "Valor inválido en ~/.config/ghostty/config:2: font-size = abc\n"
+        "Invalid value in ~/.config/ghostty/config:2: font-size = abc\n"
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("font-size   = 13                          (default)\n"), "{stdout}");

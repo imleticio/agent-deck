@@ -26,7 +26,7 @@ const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:4096";
 const NOT_INSTALLED: &str = "OpenCode is not available on PATH";
 
 const UNSUPPORTED: &str =
-    "this version of OpenCode is not supported yet. Start a new chat to use Claude";
+    "this version of OpenCode is not supported yet. Start a new thread to use Claude";
 
 /// Whether `version` (`1.2.3`, or `opencode v2.2.5`) has the 1.x API this adapter uses. One that
 /// cannot be read is given a try.

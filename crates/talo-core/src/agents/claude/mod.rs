@@ -252,7 +252,9 @@ impl AgentAdapter for ClaudeAdapter {
             None => {
                 tokio::fs::create_dir_all(&self.scratch)
                     .await
-                    .map_err(|_| AppError::new("storage", "Could not create the chat's folder"))?;
+                    .map_err(|_| {
+                        AppError::new("storage", "Could not create the thread's folder")
+                    })?;
                 self.scratch.clone()
             }
         };
@@ -342,7 +344,7 @@ impl Turn {
         let mut ending = self.process(shared, &mut inputs, resume).await;
         if resume && matches!(ending, Ok(Ending::SessionNotFound)) {
             event(AgentEvent::Status {
-                text: "Claude no longer has this chat's session. A new one starts, without the \
+                text: "Claude no longer has this thread's session. A new one starts, without the \
                        earlier messages."
                     .into(),
             });

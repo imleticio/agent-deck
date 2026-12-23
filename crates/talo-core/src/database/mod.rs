@@ -66,7 +66,7 @@ impl Database {
         {
             return Err(AppError::new(
                 "constraint",
-                "Conversation already has an external session",
+                "Thread already has an external session",
             ));
         }
         transaction.execute(
@@ -272,7 +272,7 @@ impl Database {
             )
             .optional()
             .map_err(sql_error)?
-            .ok_or_else(|| not_found("Conversation"))
+            .ok_or_else(|| not_found("Thread"))
     }
 
     pub fn rename_conversation(&self, id: &str, title: &str) -> AppResult<Conversation> {
@@ -284,7 +284,7 @@ impl Database {
             )
             .map_err(sql_error)?;
         if changed == 0 {
-            return Err(not_found("Conversation"));
+            return Err(not_found("Thread"));
         }
         self.get_conversation(id)
     }
@@ -302,7 +302,7 @@ impl Database {
             )
             .map_err(sql_error)?;
         if changed == 0 {
-            return Err(not_found("Conversation"));
+            return Err(not_found("Thread"));
         }
         Ok(())
     }
@@ -313,7 +313,7 @@ impl Database {
             .execute("DELETE FROM conversations WHERE id = ?1", [id])
             .map_err(sql_error)?;
         if changed == 0 {
-            return Err(not_found("Conversation"));
+            return Err(not_found("Thread"));
         }
         Ok(())
     }
@@ -386,7 +386,7 @@ impl Database {
             )
             .optional()
             .map_err(sql_error)?
-            .ok_or_else(|| not_found("Conversation"))?;
+            .ok_or_else(|| not_found("Thread"))?;
         let mut statement = connection
             .prepare("SELECT * FROM messages WHERE conversation_id = ?1 ORDER BY sequence")
             .map_err(sql_error)?;

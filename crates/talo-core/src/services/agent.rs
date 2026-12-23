@@ -137,7 +137,7 @@ impl AgentService {
             Ok((_, adapter)) => {
                 return Err(AppError::new(
                     "constraint",
-                    format!("Conversation already has a session with {}", adapter.name()),
+                    format!("Thread already has a session with {}", adapter.name()),
                 ));
             }
             Err(error) if error.kind == "not_found" => {}
@@ -228,10 +228,7 @@ impl AgentService {
         }
         let mut runs = self.runs.lock().await;
         if runs.contains_key(&conversation_id) {
-            return Err(AppError::new(
-                "busy",
-                "Conversation already has an active run",
-            ));
+            return Err(AppError::new("busy", "Thread already has an active run"));
         }
         let events = adapter.events().await?;
         let id = conversation_id.clone();

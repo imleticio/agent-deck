@@ -53,7 +53,7 @@ impl Session {
 
     /// [`Session::start_with_config`] in the directory `cwd`; `None` is
     /// `$HOME`, and a leading `~` is `$HOME`. If `cwd` is not a directory
-    /// the shell does not start and `El directorio no existe: <cwd>` (the
+    /// the shell does not start and `The folder does not exist: <cwd>` (the
     /// path as given) is written to the screen instead.
     pub fn start_in(
         program: &str,
@@ -75,7 +75,7 @@ impl Session {
         let dir = cwd.map(expand_home);
         match (cwd, &dir) {
             (Some(given), Some(dir)) if !dir.is_dir() => {
-                let message = format!("El directorio no existe: {}", given.display());
+                let message = format!("The folder does not exist: {}", given.display());
                 session.term.feed(message.as_bytes());
             }
             _ => match Pty::spawn_in(program, args, dir.as_deref(), cols, rows, on_event) {

@@ -227,7 +227,7 @@ async fn ca4_a_session_that_is_gone_starts_again_and_says_so() {
     assert_eq!(reply.unwrap().content, "Hola mundo");
     let notices = events
         .iter()
-        .filter(|event| matches!(event, AgentEvent::Status { text } if text.contains("no longer has this chat's session")))
+        .filter(|event| matches!(event, AgentEvent::Status { text } if text.contains("no longer has this thread's session")))
         .count();
     assert_eq!(notices, 1);
 }

@@ -19,8 +19,8 @@ Ghostty's config, with overrides in the `[terminal]` section of `~/.config/agent
   until the widget is laid out) and `config`.
   - `cwd: None` starts in `$HOME`. A leading `~` is expanded to `$HOME`.
   - If `cwd` is not a directory, the shell does not start and the widget shows
-    `El directorio no existe: <ruta>`.
-  - If the shell cannot start, the widget shows `No se pudo iniciar la shell: <shell>: <reason>`.
+    `The folder does not exist: <path>`.
+  - If the shell cannot start, the widget shows `Could not start the shell: <shell>: <reason>`.
 - Focus: only a focused session gets keys. A new session is focused, so with several sessions,
   unfocus all but one with `set_focused(false)`. A click on a widget focuses its session and blurs the
   others. An unfocused terminal draws a hollow cursor.

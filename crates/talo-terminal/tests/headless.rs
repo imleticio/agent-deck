@@ -85,7 +85,7 @@ fn s2_backspace_erases_the_last_typed_char() {
     assert_eq!(session.grid().row_text(1), "hola");
 }
 
-const S10_MESSAGE: &str = "No se pudo iniciar la shell: /no/existe: No such file or directory";
+const S10_MESSAGE: &str = "Could not start the shell: /no/existe: No such file or directory";
 
 #[test]
 fn s10_spawn_error_message_is_exact() {
