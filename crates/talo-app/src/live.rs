@@ -95,7 +95,7 @@ impl Chat {
         }
         self.live.reply = None;
         if let Some(turn) = self.work.last().filter(|turn| turn.is_running()) {
-            let approvals = turn.approvals.clone();
+            let approvals = turn.requests.clone();
             self.live.reply = Some(turn.message_id.clone());
             for event in &approvals {
                 self.ask(event);
@@ -179,7 +179,9 @@ impl Chat {
     }
 
     fn ask(&mut self, event: &AgentEvent) {
-        if let AgentEvent::Approval { id, title, detail } = event
+        if let AgentEvent::Approval {
+            id, title, detail, ..
+        } = event
             && !self.live.answered.contains(id)
         {
             self.live.approvals.push(Approval {

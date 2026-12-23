@@ -8,10 +8,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use talo_core::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentTask,
-    AgentUpdate, EventStream, PromptAttachments, RunLimits,
+    AgentUpdate, EventStream, PromptAttachments, Question, QuestionOption, RunLimits, Subagent,
 };
 use talo_core::database::Database;
-use talo_core::errors::AppResult;
+use talo_core::errors::{AppError, AppResult};
 use talo_core::models::{Message, MessageStatus};
 use talo_core::services::agent::{AgentNotification, AgentService, STOP_LIMIT};
 use talo_core::services::persistence;
@@ -34,6 +34,8 @@ struct Scripted {
     killing: Mutex<Vec<String>>,
     /// It never stops when it is told to.
     deaf: AtomicBool,
+    /// It says that it cannot stop.
+    broken: AtomicBool,
     /// It never says whether it is available.
     stuck: AtomicBool,
     /// The reply that starts when it is told to stop.
@@ -129,6 +131,9 @@ impl AgentAdapter for Scripted {
         }
         if self.deaf.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
+        }
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(AppError::new("unavailable", "no"));
         }
         Ok(())
     }
@@ -286,6 +291,24 @@ fn approval(id: &str) -> AgentEvent {
         id: id.into(),
         title: "Run this command?".into(),
         detail: "ls".into(),
+        subagent: None,
+    }
+}
+
+fn question(id: &str) -> AgentEvent {
+    AgentEvent::Question {
+        id: id.into(),
+        questions: vec![Question {
+            text: "Which one?".into(),
+            options: vec![QuestionOption {
+                label: "This".into(),
+                description: String::new(),
+            }],
+            multiple: true,
+        }],
+        subagent: Some(Subagent {
+            description: Some("Review".into()),
+        }),
     }
 }
 
@@ -367,14 +390,14 @@ async fn ca1_a_snapshot_has_the_turns_tools_and_approvals() {
             TurnItem::Event(tool("two", "running"))
         ]
     );
-    assert_eq!(turn.approvals, [approval("b")]);
+    assert_eq!(turn.requests, [approval("b")]);
 
     setup.agent.say("r1", AgentEvent::Completed);
     run.end().await.0.unwrap();
     let ended = setup.thread().await;
     let turn = ended.turns.last().unwrap();
     assert_eq!(turn.status, MessageStatus::Completed);
-    assert!(turn.approvals.is_empty());
+    assert!(turn.requests.is_empty());
     assert_eq!(turn.items.len(), 3);
     assert_eq!(ended.messages[1].status, MessageStatus::Completed);
 }
@@ -481,6 +504,51 @@ async fn ca5_a_thread_without_events_or_waiting_for_an_approval_goes_on() {
     }
 }
 
+#[tokio::test]
+async fn hu31_ca5_a_question_waits_in_the_snapshot_until_it_is_answered() {
+    let setup = setup().await;
+    let (mut run, _) = setup.start("hello").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.say("r1", question("q"));
+    setup.agent.say("r1", approval("a"));
+    while !matches!(run.next().await.event, AgentEvent::Approval { .. }) {}
+    // However many times it is read.
+    for _ in 0..2 {
+        let turn = setup.thread().await.turns.pop().unwrap();
+        assert_eq!(turn.requests, [question("q"), approval("a")]);
+    }
+    setup
+        .agent
+        .say("r1", AgentEvent::AttentionResolved { id: "q".into() });
+    while !matches!(run.next().await.event, AgentEvent::AttentionResolved { .. }) {}
+    let turn = setup.thread().await.turns.pop().unwrap();
+    assert_eq!(turn.requests, [approval("a")]);
+}
+
+#[tokio::test]
+async fn hu31_ca6_a_request_expires_with_a_failure_but_not_when_i_stop() {
+    for stop in [false, true] {
+        let setup = setup().await;
+        let (mut run, _) = setup.start("hello").await;
+        setup.agent.say("r1", AgentEvent::Started);
+        setup.agent.say("r1", question("q"));
+        run.next().await;
+        if stop {
+            setup.agent.broken.store(true, Ordering::SeqCst);
+            let stopped = setup.service.cancel(setup.id.clone(), |_| {}).await;
+            assert_eq!(stopped.unwrap_err().message, "no");
+        } else {
+            let message = "gone".into();
+            setup.agent.say("r1", AgentEvent::Error { message });
+        }
+        run.end().await.0.unwrap_err();
+        let turn = setup.thread().await.turns.pop().unwrap();
+        assert_eq!(turn.status, MessageStatus::Failed);
+        let expired: &[AgentEvent] = if stop { &[] } else { &[question("q")] };
+        assert_eq!(turn.requests, expired);
+    }
+}
+
 #[test]
 fn numbered_events_and_turns_can_be_written_and_read_back() {
     let events = [
@@ -502,6 +570,12 @@ fn numbered_events_and_turns_can_be_written_and_read_back() {
             detail: None,
         },
         approval("a"),
+        question("q"),
+        AgentEvent::Answered {
+            id: "q".into(),
+            question: "Which one?".into(),
+            answer: Some("This".into()),
+        },
         AgentEvent::AttentionResolved { id: "a".into() },
         AgentEvent::FilesChanged {
             files: vec!["a".into()],
@@ -533,7 +607,7 @@ fn numbered_events_and_turns_can_be_written_and_read_back() {
         })
         .chain(events.map(TurnItem::Event))
         .collect(),
-        approvals: vec![approval("a")],
+        requests: vec![approval("a"), question("q")],
     };
     let written = serde_json::to_string(&turn).unwrap();
     assert_eq!(

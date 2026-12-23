@@ -90,6 +90,7 @@ impl<'a> Run<'a> {
             id: format!("a{}", self.number),
             title: "Run this command?".into(),
             detail: command.into(),
+            subagent: None,
         };
         self.tell(app, event).await;
     }

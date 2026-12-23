@@ -216,7 +216,7 @@ fn loaded(thread: &str, text: &str, last_event: u64, activity: &[AgentEvent]) ->
                 })
                 .chain(activity.iter().cloned().map(TurnItem::Event))
                 .collect(),
-                approvals: Vec::new(),
+                requests: Vec::new(),
             }],
         }),
     }
@@ -323,6 +323,7 @@ async fn ca3_an_event_of_an_earlier_reply_does_not_change_the_new_one() {
             id: "x".into(),
             title: "Run this command?".into(),
             detail: "ls".into(),
+            subagent: None,
         },
         AgentEvent::Error {
             message: "tarde".into(),

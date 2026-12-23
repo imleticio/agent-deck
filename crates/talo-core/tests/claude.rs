@@ -7,10 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use talo_core::agents::claude::ClaudeAdapter;
-use talo_core::agents::{AgentAdapter, AgentEvent, AgentTask, PromptContext};
+use talo_core::agents::{
+    AgentAdapter, AgentEvent, AgentTask, Answer, PromptContext, Question, Subagent,
+};
 use talo_core::database::Database;
 use talo_core::errors::AppResult;
 use talo_core::models::{Message, MessageStatus};
+use talo_core::services::activity;
 use talo_core::services::agent::AgentService;
 use talo_core::services::persistence;
 use tempfile::{TempDir, tempdir};
@@ -150,7 +153,7 @@ impl Setup {
 async fn approval(events: &mut mpsc::UnboundedReceiver<AgentEvent>) -> (String, String, String) {
     let wait = async {
         loop {
-            if let AgentEvent::Approval { id, title, detail } = events.recv().await.unwrap() {
+            if let AgentEvent::Approval { id, title, detail, .. } = events.recv().await.unwrap() {
                 return (id, title, detail);
             }
         }
@@ -268,7 +271,7 @@ async fn ca4_a_session_that_is_gone_starts_again_and_says_so() {
 
 #[tokio::test]
 async fn ca3_ca5_a_command_waits_for_approval_and_the_answer_reaches_claude() {
-    for (allow, outcome, state) in [(true, "permitido", "completed"), (false, "negado", "error")] {
+    for (allow, outcome, state) in [(true, "permitido", "completed"), (false, "negado", "declined")] {
         let setup = setup();
         let id = setup.conversation().await;
         let (run, mut events) = setup.start(&id, "pide permiso");
@@ -811,6 +814,245 @@ async fn hu30_a_command_in_progress_when_i_stop_does_not_fail() {
     );
 }
 
+async fn questions(events: &mut mpsc::UnboundedReceiver<AgentEvent>) -> (String, Vec<Question>) {
+    loop {
+        if let AgentEvent::Question { id, questions, .. } = events.recv().await.unwrap() {
+            return (id, questions);
+        }
+    }
+}
+
+impl Setup {
+    /// What the last turn of `id` shows, with its state.
+    async fn rows(&self, id: &str) -> Vec<String> {
+        let turn = self.service.thread(id.to_owned()).await.unwrap().turns.pop().unwrap();
+        activity::entries(&turn, None)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                activity::Entry::Row(row) => Some(row.line()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The last answer Claude got.
+    fn answered(&self) -> serde_json::Value {
+        let answers = self.read("answers");
+        serde_json::from_str(answers.lines().last().expect("an answer")).unwrap()
+    }
+}
+
+fn choices(answers: &[&[&str]]) -> Answer {
+    let texts = |texts: &&[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+    Answer::Choices(answers.iter().map(texts).collect())
+}
+
+#[tokio::test]
+async fn hu31_ca1_ca2_ca8_a_question_is_asked_and_its_answer_reaches_claude() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(&id, "pregunta");
+
+    let (request, asked) = questions(&mut events).await;
+
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].text, "Which database should I use?");
+    assert!(!asked[0].multiple);
+    let options: Vec<_> = asked[0]
+        .options
+        .iter()
+        .map(|option| (option.label.as_str(), option.description.as_str()))
+        .collect();
+    assert_eq!(options, [("SQLite", "One file."), ("PostgreSQL", "A server.")]);
+    assert!(setup.rows(&id).await.is_empty(), "the tool itself has no row");
+    let answer = choices(&[&["PostgreSQL"]]);
+    setup.service.respond(id.clone(), request, answer).await.unwrap();
+
+    // The same turn goes on.
+    assert_eq!(run.await.unwrap().unwrap().content, "respondida");
+    let sent = setup.answered();
+    assert_eq!(sent["response"]["request_id"], "req_q1");
+    let sent = &sent["response"]["response"];
+    assert_eq!(sent["behavior"], "allow");
+    // With what it asked, as recorded from the real one.
+    assert_eq!(sent["updatedInput"]["questions"][0]["question"], asked[0].text.as_str());
+    assert_eq!(
+        sent["updatedInput"]["answers"],
+        serde_json::json!({"Which database should I use?": "PostgreSQL"})
+    );
+    assert_eq!(
+        setup.rows(&id).await,
+        ["Answered · Which database should I use? · PostgreSQL"]
+    );
+}
+
+#[tokio::test]
+async fn hu31_ca2_several_answers_are_sent_as_chosen_and_written() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(&id, "varias");
+    let (request, asked) = questions(&mut events).await;
+    assert_eq!([asked[0].multiple, asked[1].multiple], [false, true]);
+
+    // What does not answer every question is refused, and the request still waits.
+    for wrong in [
+        choices(&[]),
+        choices(&[&["SQLite"]]),
+        choices(&[&["SQLite"], &[]]),
+        choices(&[&["SQLite"], &["   "]]),
+        choices(&[&["SQLite", "PostgreSQL"], &["Lint"]]),
+        Answer::Approve,
+        Answer::Decline,
+    ] {
+        let refused = setup.service.respond(id.clone(), request.clone(), wrong).await;
+        assert_eq!(refused.unwrap_err().kind, "validation");
+        assert_eq!(setup.read("answers"), "");
+    }
+    let answer = choices(&[&["a file, please"], &["Lint", "Test", "my own"]]);
+    setup.service.respond(id.clone(), request.clone(), answer.clone()).await.unwrap();
+    // Once at most.
+    assert!(setup.service.respond(id.clone(), request, answer).await.is_err());
+
+    assert_eq!(run.await.unwrap().unwrap().content, "respondida");
+    assert_eq!(setup.read("answers").lines().count(), 1);
+    assert_eq!(
+        setup.answered()["response"]["response"]["updatedInput"]["answers"],
+        serde_json::json!({
+            "Which database should I use?": "a file, please",
+            "Which checks?": "Lint, Test, my own",
+        })
+    );
+    assert_eq!(
+        setup.rows(&id).await,
+        [
+            "Answered · Which database should I use? · a file, please",
+            "Answered · Which checks? · Lint, Test, my own",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn hu31_ca3_a_skipped_question_is_told_and_the_turn_goes_on() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(&id, "pregunta");
+    let (request, _) = questions(&mut events).await;
+
+    setup.service.respond(id.clone(), request, Answer::Skip).await.unwrap();
+
+    assert_eq!(run.await.unwrap().unwrap().content, "omitida");
+    let sent = &setup.answered()["response"]["response"];
+    assert_eq!(sent["behavior"], "deny");
+    assert_eq!(sent["message"], "The user skipped this question.");
+    assert_eq!(setup.rows(&id).await, ["Skipped · Which database should I use?"]);
+}
+
+#[tokio::test]
+async fn hu31_a_question_that_cannot_be_shown_is_a_failed_tool() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    for prompt in ["vacia", "rechazada"] {
+        let (reply, events) = setup.send(&id, prompt).await;
+        reply.unwrap();
+        assert!(!events.iter().any(|event| matches!(event, AgentEvent::Question { .. })));
+        assert_eq!(setup.rows(&id).await, ["Used AskUserQuestion · failed"], "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn hu31_ca4_a_request_says_which_subagent_makes_it() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(&id, "encarga");
+    for description in [Some("Review the tests"), None] {
+        let request = loop {
+            if let AgentEvent::Approval {
+                id,
+                detail,
+                subagent,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                assert_eq!(detail, "cargo test");
+                let description = description.map(str::to_owned);
+                assert_eq!(subagent, Some(Subagent { description }));
+                break id;
+            }
+        };
+        let allow = description.is_none();
+        setup.service.respond(id.clone(), request, allow).await.unwrap();
+    }
+    run.await.unwrap().unwrap();
+    // What a subagent does has no row, but what I declined has.
+    assert_eq!(
+        setup.rows(&id).await,
+        ["Review the tests · Done", "Declined · cargo test"]
+    );
+
+    // One of the agent itself says nothing.
+    let (run, mut events) = setup.start(&id, "permiso");
+    loop {
+        if let AgentEvent::Approval { subagent, .. } = events.recv().await.unwrap() {
+            assert_eq!(subagent, None);
+            break;
+        }
+    }
+    setup.service.cancel(id, |_| {}).await.unwrap();
+    assert!(run.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn hu31_ca6_what_waits_when_the_agent_dies_expires_but_not_when_i_stop() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(&id, "cae");
+    let (request, ..) = approval(&mut events).await;
+    std::fs::write(setup.bin.path().join("die"), "").unwrap();
+    run.await.unwrap().unwrap_err();
+    let turn = setup.service.thread(id.clone()).await.unwrap().turns.pop().unwrap();
+    assert_eq!(turn.status, MessageStatus::Failed);
+    assert_eq!(turn.requests.len(), 1);
+    let late = setup.service.respond(id.clone(), request, true).await;
+    assert_eq!(late.unwrap_err().message, "Claude is not waiting any more");
+    assert_eq!(setup.read("answers"), "");
+
+    let (run, mut events) = setup.start(&id, "pregunta");
+    let (request, _) = questions(&mut events).await;
+    setup.service.cancel(id.clone(), |_| {}).await.unwrap();
+    run.await.unwrap().unwrap_err();
+    let turn = setup.service.thread(id.clone()).await.unwrap().turns.pop().unwrap();
+    assert!(turn.requests.is_empty());
+    assert!(setup.service.respond(id, request, Answer::Skip).await.is_err());
+}
+
+#[tokio::test]
+async fn hu31_ca7_nothing_is_approved_once_the_request_was_withdrawn_or_the_turn_stopped() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(&id, "retira");
+    let (request, ..) = approval(&mut events).await;
+    std::fs::write(setup.bin.path().join("withdraw"), "").unwrap();
+    while !matches!(events.recv().await.unwrap(), AgentEvent::AttentionResolved { .. }) {}
+    let late = setup.service.respond(id.clone(), request, true).await;
+    assert_eq!(late.unwrap_err().message, "Claude is not waiting any more");
+    std::fs::write(setup.bin.path().join("go"), "").unwrap();
+    run.await.unwrap().unwrap();
+    assert_eq!(setup.read("answers"), "");
+
+    // I stop it and then click: only the interrupt reaches Claude.
+    let (run, mut events) = setup.start(&id, "permiso");
+    let (request, ..) = approval(&mut events).await;
+    let (stopped, late) = tokio::join!(
+        biased;
+        setup.service.cancel(id.clone(), |_| {}),
+        setup.service.respond(id.clone(), request, true),
+    );
+    stopped.unwrap();
+    assert!(late.is_err());
+    run.await.unwrap().unwrap_err();
+    assert!(!setup.read("answers").contains("allow"), "{}", setup.read("answers"));
+}
+
 /// `cargo test -p talo-core --test claude -- --ignored`: uses the real `claude` and your account.
 #[tokio::test]
 #[ignore = "uses the real Claude Code and its account"]
@@ -851,4 +1093,55 @@ async fn real_claude_code_answers_asks_and_remembers() {
         .send(&id, "Which word did I ask you to remember? Only the word.")
         .await;
     assert!(reply.unwrap().content.to_lowercase().contains("mango"));
+}
+
+#[tokio::test]
+#[ignore = "uses the real Claude Code and its account"]
+async fn hu31_real_claude_code_asks_and_says_who_does() {
+    let setup = setup();
+    let claude = ClaudeAdapter::new(setup.data.path().join("scratch"));
+    let setup = Setup {
+        service: Arc::new(AgentService::new(setup.db.clone(), Arc::new(claude))),
+        ..setup
+    };
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(
+        &id,
+        "Use AskUserQuestion once to ask me exactly \"Which database should I use?\" with the \
+         options SQLite and PostgreSQL. Then start one general-purpose subagent with the Agent \
+         tool, with the description \"Review the tests\", whose only job is to run exactly this \
+         Bash command once: touch c.txt",
+    );
+    let (request, asked) = questions(&mut events).await;
+    assert_eq!(asked[0].options[1].label, "PostgreSQL");
+    let answer = choices(&[&["PostgreSQL"]]);
+    setup.service.respond(id.clone(), request, answer).await.unwrap();
+    let request = loop {
+        if let AgentEvent::Approval { id, subagent, .. } = events.recv().await.unwrap() {
+            let description = Some("Review the tests".to_owned());
+            assert_eq!(subagent, Some(Subagent { description }));
+            break id;
+        }
+    };
+    setup.service.respond(id.clone(), request, false).await.unwrap();
+    // It may ask again.
+    let again = tokio::spawn({
+        let (service, id) = (setup.service.clone(), id.clone());
+        async move {
+            while let Some(event) = events.recv().await {
+                if let AgentEvent::Approval { id: request, .. } = event {
+                    let _ = service.respond(id.clone(), request, false).await;
+                }
+            }
+        }
+    });
+    run.await.unwrap().unwrap();
+    again.await.unwrap();
+    assert!(!setup.repo.path().join("c.txt").exists());
+    let rows = setup.rows(&id).await;
+    let answered = "Answered · Which database should I use? · PostgreSQL";
+    assert!(rows.iter().any(|row| row == answered), "{rows:?}");
+    // It may add something to the command.
+    let declined = |row: &String| row.starts_with("Declined · touch c.txt");
+    assert!(rows.iter().any(declined), "{rows:?}");
 }

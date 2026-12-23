@@ -313,11 +313,12 @@ impl App {
             Kind::Tool => Icon::Tool,
             Kind::Subagent => Icon::Subagent,
             Kind::Tasks => Icon::Tasks,
+            Kind::Question => Icon::Question,
         };
         let color = match row.state {
             State::Failed => p.failed,
             State::Running => p.working,
-            State::Done | State::Stopped => p.muted_foreground,
+            State::Done | State::Declined | State::Stopped => p.muted_foreground,
         };
         let key = key(turn, Some(row.item));
         let details = chat

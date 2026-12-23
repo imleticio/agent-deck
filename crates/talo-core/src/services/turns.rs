@@ -44,8 +44,9 @@ pub struct TurnSnapshot {
     pub status: MessageStatus,
     /// In the order they began. New ones go at the end, so the place of one never changes.
     pub items: Vec<TurnItem>,
-    /// The approvals nobody answered yet, oldest first.
-    pub approvals: Vec<AgentEvent>,
+    /// The `Approval`s and `Question`s nobody answered yet, oldest first. In a turn that failed they
+    /// expired: nobody waits for their answer any more.
+    pub requests: Vec<AgentEvent>,
 }
 
 /// A thread as it was right after its event `last_event`.
@@ -76,7 +77,7 @@ impl TurnSnapshot {
             message_id,
             status: MessageStatus::Streaming,
             items: Vec::new(),
-            approvals: Vec::new(),
+            requests: Vec::new(),
         }
     }
 
@@ -109,11 +110,14 @@ impl TurnSnapshot {
             }
             AgentEvent::Status { .. }
             | AgentEvent::Attention { .. }
+            | AgentEvent::Answered { .. }
             | AgentEvent::FilesChanged { .. } => self.put(event, |_| false),
-            AgentEvent::Approval { .. } => self.approvals.push(event.clone()),
-            AgentEvent::AttentionResolved { id } => self.approvals.retain(
-                |event| !matches!(event, AgentEvent::Approval { id: waiting, .. } if waiting == id),
-            ),
+            AgentEvent::Approval { .. } | AgentEvent::Question { .. } => {
+                self.requests.push(event.clone());
+            }
+            AgentEvent::AttentionResolved { id } => {
+                self.requests.retain(|event| event.request_id() != Some(id));
+            }
             AgentEvent::Completed => self.end(MessageStatus::Completed),
             AgentEvent::Error { .. } => self.end(MessageStatus::Failed),
             AgentEvent::Cancelled => self.end(MessageStatus::Interrupted),
@@ -154,7 +158,9 @@ impl TurnSnapshot {
     /// It ended, with `status`.
     pub fn end(&mut self, status: MessageStatus) {
         self.status = status;
-        self.approvals.clear();
+        if status != MessageStatus::Failed {
+            self.requests.clear();
+        }
     }
 }
 

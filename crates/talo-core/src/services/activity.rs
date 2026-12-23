@@ -21,7 +21,12 @@ pub enum Kind {
     Subagent,
     /// The agent's list of tasks.
     Tasks,
+    /// One question to the user, with their answer.
+    Question,
 }
+
+/// The longest answer that a row says in its note; a longer one is cut with its question.
+const MAX_ANSWER_NOTE: usize = 40;
 
 /// How an action is, or the worst of a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +34,8 @@ pub enum State {
     Running,
     Done,
     Failed,
+    /// The user did not let it.
+    Declined,
     /// The turn ended before it did.
     Stopped,
 }
@@ -75,6 +82,8 @@ pub struct Detail<'a> {
 
 /// What `turn` shows, in order. Paths inside `folder`, the thread's, are relative to it.
 pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
+    // It did not happen, so it is not one of `Ran 3 commands`.
+    let is_declined = |item| state(turn, item) == State::Declined;
     let mut entries: Vec<Entry> = Vec::new();
     for (item, content) in turn.items.iter().enumerate() {
         let event = match content {
@@ -98,6 +107,9 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
             AgentEvent::Tasks { tasks } if !tasks.is_empty() => {
                 entries.push(Entry::Row(Row::new(item, Kind::Tasks)));
             }
+            AgentEvent::Answered { .. } => {
+                entries.push(Entry::Row(Row::new(item, Kind::Question)));
+            }
             AgentEvent::Tool { action, .. } => {
                 let kind = kind(action);
                 // A note is neither a text nor an action: it does not split a group.
@@ -106,7 +118,12 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
                     .rev()
                     .find(|entry| !matches!(entry, Entry::Note(_)));
                 match last {
-                    Some(Entry::Row(row)) if row.kind == kind && kind != Kind::Subagent => {
+                    Some(Entry::Row(row))
+                        if row.kind == kind
+                            && kind != Kind::Subagent
+                            && !is_declined(row.item)
+                            && !is_declined(item) =>
+                    {
                         row.actions.push(item);
                     }
                     _ => entries.push(Entry::Row(Row::new(item, kind))),
@@ -154,7 +171,9 @@ pub fn outcome(turn: &TurnSnapshot, took: Duration) -> Option<String> {
                 worked = true;
                 failed += usize::from(state(turn, item) == State::Failed);
             }
-            TurnItem::Event(AgentEvent::Tasks { .. }) => worked = true,
+            TurnItem::Event(AgentEvent::Tasks { .. } | AgentEvent::Answered { .. }) => {
+                worked = true;
+            }
             _ => {}
         }
     }
@@ -245,6 +264,17 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
         };
         return tasks.iter().map(detail).collect();
     }
+    if let Some(AgentEvent::Answered {
+        question, answer, ..
+    }) = event(turn, row.item)
+    {
+        return vec![Detail {
+            item: row.item,
+            title: question,
+            output: Some(answer.as_deref().unwrap_or("Skipped")),
+            state: State::Done,
+        }];
+    }
     row.actions
         .iter()
         .filter_map(|&item| {
@@ -290,6 +320,7 @@ fn state(turn: &TurnSnapshot, item: usize) -> State {
         Some(AgentEvent::Tool { state, .. }) => match state.as_str() {
             "completed" => State::Done,
             "error" => State::Failed,
+            "declined" => State::Declined,
             _ if turn.is_running() => State::Running,
             _ => State::Stopped,
         },
@@ -311,7 +342,16 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     } else {
         State::Done
     };
+    if states[0] == State::Declined {
+        row.state = State::Declined;
+        row.label = format!("Declined · {}", subject(turn, row, folder));
+        return;
+    }
     match row.kind {
+        Kind::Question => {
+            describe_answer(turn, row);
+            return;
+        }
         Kind::Tasks => {
             row.label = tasks_label(turn, row.item);
             return;
@@ -321,6 +361,7 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
                 State::Running => "Running",
                 State::Done => "Done",
                 State::Failed => "Failed",
+                State::Declined => "Declined",
                 State::Stopped => "Stopped",
             };
             row.label = name(turn, row.item);
@@ -356,13 +397,37 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     row.note = notes.join(" ");
 }
 
+/// `Answered · Which database? · PostgreSQL`, or `Skipped · Which database?`.
+fn describe_answer(turn: &TurnSnapshot, row: &mut Row) {
+    let Some(AgentEvent::Answered {
+        question, answer, ..
+    }) = event(turn, row.item)
+    else {
+        return;
+    };
+    let question = one_line(question);
+    let Some(answer) = answer else {
+        row.label = format!("Skipped · {question}");
+        return;
+    };
+    let answer = one_line(answer);
+    row.label = format!("Answered · {question}");
+    if answer.chars().count() > MAX_ANSWER_NOTE {
+        row.label = format!("{} · {answer}", row.label);
+    } else {
+        row.note = format!("· {answer}");
+    }
+}
+
 /// What the actions of `row` are about: its command, file or tool, or how many there are.
 fn subject(turn: &TurnSnapshot, row: &Row, folder: Option<&Path>) -> String {
     let several = row.actions.len() > 1;
     match row.kind {
         Kind::Command if several => format!("{} commands", row.actions.len()),
         Kind::Tool if several => format!("{} tools", row.actions.len()),
-        Kind::Command | Kind::Tool | Kind::Subagent | Kind::Tasks => name(turn, row.item),
+        Kind::Command | Kind::Tool | Kind::Subagent | Kind::Tasks | Kind::Question => {
+            name(turn, row.item)
+        }
         Kind::Read | Kind::Change => {
             let mut files = BTreeSet::new();
             for &item in &row.actions {
@@ -413,7 +478,12 @@ fn name(turn: &TurnSnapshot, item: usize) -> String {
     let Some(AgentEvent::Tool { title, command, .. }) = event(turn, item) else {
         return String::new();
     };
-    let text = command.as_ref().unwrap_or(title).trim();
+    one_line(command.as_ref().unwrap_or(title))
+}
+
+/// The first line of `text`, that says if there are more.
+fn one_line(text: &str) -> String {
+    let text = text.trim();
     match text.split_once('\n') {
         Some((first, _)) => format!("{} …", first.trim_end()),
         None => text.to_owned(),
