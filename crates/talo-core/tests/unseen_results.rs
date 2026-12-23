@@ -237,3 +237,61 @@ async fn ca7_the_threads_copied_from_talo_count_as_seen_and_talos_file_stays_at_
         .unwrap();
     assert_eq!(version, 5);
 }
+
+/// Every version agent-deck could have left, with a reply cut by a crash, opened twice.
+#[test]
+fn ca7_every_older_version_opens_with_its_threads_seen() {
+    for version in 1..=5 {
+        let dir = tempdir().unwrap();
+        old(dir.path(), version);
+        for _ in 0..2 {
+            let db = Database::initialize(dir.path()).unwrap();
+            let threads = db.list_conversations(None).unwrap();
+            assert_eq!(threads.len(), 3, "version {version}");
+            assert!(threads.iter().all(|thread| thread.unseen.is_none()));
+        }
+    }
+}
+
+#[test]
+fn a_migration_that_fails_halfway_leaves_version_5_as_it_was() {
+    let dir = tempdir().unwrap();
+    let connection = old(dir.path(), 5);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fails BEFORE UPDATE ON conversations
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    assert!(Database::initialize(dir.path()).is_err());
+    let version: u32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 5);
+    assert!(connection.prepare("SELECT seen_sequence FROM conversations").is_err());
+}
+
+/// A database of `version` with a thread per way a reply can be left.
+fn old(dir: &std::path::Path, version: usize) -> Connection {
+    let connection = Connection::open(dir.join("talo.db")).unwrap();
+    for migration in &VERSION_5[..version] {
+        connection.execute_batch(migration).unwrap();
+    }
+    connection
+        .pragma_update(None, "user_version", version as u32)
+        .unwrap();
+    // The messages have an order of their own since version 3.
+    let (column, value) = if version >= 3 { ("sequence, ", "1, ") } else { ("", "") };
+    for status in ["completed", "failed", "streaming"] {
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO conversations (id, title, created_at, updated_at)
+                 VALUES ('{status}', 'T', 'a', 'a');
+                 INSERT INTO messages (id, conversation_id, {column}role, content, status,
+                    created_at, updated_at)
+                 VALUES ('m-{status}', '{status}', {value}'assistant', 'x', '{status}', 'a', 'a');"
+            ))
+            .unwrap();
+    }
+    connection
+}

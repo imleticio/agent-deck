@@ -233,6 +233,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
   something happens in the app or its window gets the focus.
 - After a restart a `Failed` thread does not say why: the error is not stored. If it cannot be stored
   that a result was seen, it may be back after a restart.
+- A message that never reached its agent (its folder is gone, the agent is not available) leaves no reply
+  to store: its `Failed` and its text are lost when the app closes.
 - `Question` comes only from OpenCode for now, also for its permissions: Claude's questions are turned
   off ([#31](https://github.com/imleticio/agent-deck/issues/31)).
 - Whether `Working` is folded is not kept after a restart.

@@ -578,3 +578,41 @@ fn ca1_every_state_has_its_icon_and_color_and_the_time_has_none() {
         assert_eq!(state_mark(p, state), mark);
     }
 }
+
+/// Closing right after opening an unseen result waits for it to be stored.
+#[tokio::test]
+async fn ca6_closing_while_an_opened_result_is_stored_waits_for_it() {
+    let (dir, mut app, ids) = chats(&["A", "B"]).await;
+    for id in &ids {
+        open(&mut app, id).await;
+        let sending = start(&mut app, "hola");
+        finish(&mut app, sending).await;
+    }
+    send(&mut app, FOCUS).await; // B is on screen
+    let first = app.update(Message::Open(ids[0].clone()));
+    let close = app.update(Message::CloseRequested(iced::window::Id::unique()));
+    assert!(!app.exiting());
+    drop(close);
+    run(&mut app, first).await;
+    assert!(app.exiting());
+    drop(app);
+    let app = boot(dir.path().to_path_buf()).await;
+    assert_eq!([label(&app, "A"), label(&app, "B")], ["now", "now"]);
+}
+
+/// The first reply was seen, the second one ends with the app in the background.
+#[tokio::test]
+async fn ca7_a_second_reply_is_a_new_result() {
+    let (dir, mut app, ids) = chats(&["A"]).await;
+    send(&mut app, FOCUS).await;
+    open(&mut app, &ids[0]).await;
+    let sending = start(&mut app, "hola");
+    finish(&mut app, sending).await;
+    let sending = start(&mut app, "muere");
+    send(&mut app, Message::WindowFocused(false)).await;
+    finish(&mut app, sending).await;
+    assert_eq!(label(&app, "A"), "Failed");
+    drop(app);
+    let app = boot(dir.path().to_path_buf()).await;
+    assert_eq!(label(&app, "A"), "Failed");
+}
