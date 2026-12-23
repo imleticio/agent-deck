@@ -28,9 +28,10 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   column of icons), the sections `Chat` (active), `Repository`, `Agents` and `Projects` (no
   action yet), then `Projects` (or `No projects yet`) and `Recent chats`: a `New chat` row, then
   every conversation, with or without a project, last updated first, its title cut with `…` and
-  its branch below. At the bottom, `OpenCode · checking|ready|error` and `Settings` (no action
-  yet). A click on a conversation opens it (highlighted); a click on a project selects it for new
-  chats, a second click selects no project. Folded, the chat icon opens a new chat.
+  its branch below. At the bottom, `OpenCode · checking|ready|error` and `Settings`. A click on a
+  conversation opens it (highlighted); a click on a project selects it for new chats, a second
+  click selects no project. `Chat` goes back to the chat from Settings; folded, the chat icon opens
+  a new chat.
 - **Central panel**: a card with Talo's radius and border, holding the chat and the terminal.
 - **Glass** (macOS, dark palette): like Talo, the window is transparent over an
   `NSVisualEffectView`, and the sidebar and the margins around the card are tinted
@@ -55,6 +56,42 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   repo shows as `~/path · branch` and the conversation gets that repo and branch; another folder
   shows talo-core's error and leaves the draft without a repo. If the conversation cannot be
   created, `No se pudo crear la conversación: <error>` shows and the text goes back to the field.
+- **Settings** ([#20](https://github.com/imleticio/agent-deck/issues/20)): `Settings` (unfolded or
+  folded) shows Talo's `Appearance` page in the card, highlighted in the sidebar while open; `Chat`,
+  `New chat` or a conversation go back. Its `Haze background` section is Talo's: `Choose image`
+  opens the file picker (png, jpg, jpeg, webp, gif); the image is decoded (to reject one that
+  cannot be read: `Could not load the background image: <error>`, the preference unchanged) and
+  copied with talo-core's `save_chat_background` to `<data_dir>/backgrounds/`. With an image:
+  `Remove image`, `Show in chat` (`Before and during conversations` = `all`, the default, or `Only
+  before messages` = `empty`), `Empty chat intensity` and `Conversation intensity` (opacities 0–70,
+  24 and 14 by default, shown as a percentage of 70) and a preview (`Show conversation` / `Show
+  empty chat`) drawn with the same haze as the card. Talo's `Translucent window` and `About
+  Talo` sections are not shown. Every change is written to `<data_dir>/preferences.json` (a
+  slider when it is released), off the UI thread,
+  e.g. `{"imagePath":"/tmp/talo-demo/backgrounds/haze-….png","scope":"all","emptyOpacity":24,"sessionOpacity":14}`
+  (a temporary file, then a rename), and read at startup: a missing or invalid file gives the
+  defaults, a field of the wrong type its default, an opacity out of range is clamped. If the saved
+  image no longer exists there is no background and Settings shows `The saved background image
+  could not be found.`; if the file cannot be written, the change stays until the app closes and
+  Settings shows `Background changed, but the preference could not be saved.`.
+- **Haze** (#20): with a background image, the central card shows Talo's
+  `.gradient-blur-background`: the image `cover`ed and raised by `clamp(48px, 14vh, 180px)`, its
+  soft (7 px) and strong (18 px) blurred copies under their masks, the scanlines and overlay, then
+  `saturate(1.6) brightness(1.3)` at the empty-chat opacity, faded downwards. In a chat with
+  messages it is `brightness(0.95)` at the conversation opacity with the transcript gradient on
+  top; with `Only before messages` there is none. It is computed once per image, size, scale
+  factor and variant on its own thread (after 150 ms without changes, one at a time), composited
+  over `background` into one opaque image and kept (the last 4); idle, nothing is redrawn. In
+  debug builds a full-window haze takes a few seconds to appear. While a new one renders (a
+  resize, a slider drag) the previous one of the same variant stays, stretched.
+- **Haze around** (#20): with an image (whatever the scope and the chat), the sidebar shows Talo's
+  glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
+  `min(0.42, empty × 1.25)`; over the glass it stays translucent), the message field is translucent
+  (`background` 18 % in dark, a `foreground` 16 % border, the placeholder in `foreground` 94 %) and
+  the welcome greeting and `what’s next.` take Talo's haze colors (`foreground` 80 %, and the
+  middle of its 98 %→65 % gradient: iced text has no gradient fill).
+- **Closing**: the window's close button writes a pending preference (a slider not released, or a
+  write running) and then exits.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
   `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
   another one. If the shell exits, Cmd+J twice starts a new one.
@@ -91,12 +128,12 @@ cargo test -p talo-app
 
 They drive `App::update` without a window, on temporary data folders, with a fake OpenCode server
 (`tests/agent.rs`); the welcome greeting's hour is injected (`App::with_clock`). They do not depend on whether OpenCode is installed (`tests/hermetic.rs`). The
-terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder dialog, the window and the
+terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 
 ## Out of scope
 
-Chat backgrounds and the other parts of #15's out of scope; creating, renaming or deleting projects;
+Talo's title-bar glow, the composer's backdrop blur, image-clipped welcome letters and the haze transitions (#20), and the other parts of #15's out of scope; creating, renaming or deleting projects;
 renaming or deleting conversations; model picker, skills, file mentions and the GitHub panel;
 switching branches; detailed tool/task/attention views; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications

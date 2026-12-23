@@ -21,7 +21,12 @@ talo-terminal = { path = "../talo-terminal" }
 # ("tokio" takes precedence over talo-terminal's "thread-pool").
 # "markdown" + "highlighter": assistant replies as markdown with highlighted code blocks (HU #15).
 # "svg": the Lucide icons, embedded SVGs (HU #15).
-iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio", "markdown", "highlighter", "svg"] }
+# "image-without-codecs": the chat background image (HU #20), with only Talo's codecs (`image` below).
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio", "markdown", "highlighter", "svg", "image-without-codecs"] }
+# Decodes the chat background (HU #20): the `image` iced uses, with the formats Talo accepts.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# `<data_dir>/preferences.json` (HU #20 CA4).
+serde_json = "1"
 # Native folder picker of the draft's repository control (async, in a Task).
 rfd = "0.18.0"
 # The local hour of the welcome greeting (HU #18 CA2); the same chrono and features as talo-core.
@@ -39,7 +44,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"]
 # Fake OpenCode server, as in talo-core/tests/core.rs.
 axum = "0.8"
 async-stream = "0.3"
-serde_json = "1"
 # Runs the app's Tasks in tests without a window (iced does not re-export it).
 iced_runtime = "0.14.0"
 # Decodes the embedded icons in tests; the same resvg as iced_wgpu's "svg".
