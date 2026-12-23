@@ -319,6 +319,9 @@ async fn ca5_only_ordinary_edits_inside_the_project_are_not_asked() {
         repo.join("src/../../a.rs"),
         repo.join(".git/hooks/pre-commit"),
         repo.join(".Claude/settings.json"),
+        // Only absolute paths say where they end: the home folder is not one named `~` here.
+        PathBuf::from("~/.zshrc"),
+        PathBuf::from("src/a.rs"),
     ];
     for path in asked {
         let (run, mut events) = setup.start(&id, &format!("edita:{}", path.display()));

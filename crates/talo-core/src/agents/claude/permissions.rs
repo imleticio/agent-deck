@@ -26,11 +26,17 @@ pub(super) fn is_project_edit(request: &Value, directory: &Path) -> bool {
 }
 
 /// Whether writing to `path` stays in `directory` once links are followed.
+///
+/// Only an absolute path, as Claude Code documents them: it expands `~`, and one relative to
+/// another folder would be misread here.
 fn is_inside(path: &Path, directory: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
     let Ok(directory) = directory.canonicalize() else {
         return false;
     };
-    let Some(path) = resolve(&directory.join(path)) else {
+    let Some(path) = resolve(path) else {
         return false;
     };
     path.strip_prefix(&directory).is_ok_and(|inside| {
