@@ -14,7 +14,27 @@ cargo run -p talo-app                                    # your data
 AGENT_DECK_DATA_DIR=/tmp/demo cargo run -p talo-app      # separate data, to try it without touching yours
 ```
 
-The binary is `agent-deck`: macOS names the menu after it.
+The binary is `agent-deck`.
+
+### Install it as a Mac app
+
+([#37](https://github.com/imleticio/agent-deck/issues/37))
+
+```sh
+scripts/bundle-macos.sh                                  # makes target/release/agent-deck.app
+cp -R target/release/agent-deck.app /Applications/
+open /Applications/agent-deck.app
+```
+
+To update it, quit it and delete `/Applications/agent-deck.app` before the copy: `cp -R` mixes the new
+one with the old one. The script needs only Rust and what macOS has, and prints the bundle's path in
+its last line. If anything fails it ends with a code other than 0 and leaves the previous bundle, or
+none. The app does not need the repository afterwards. It uses the same [data folder](#data-folder)
+as `cargo run`, so one of them runs at a time.
+
+It is signed for this Mac only (ad hoc): on another one macOS may block it. The version is the one in
+`Cargo.toml`. In `macos/` are the `Info.plist` and the icon: `icon.svg` is the drawing, made for
+agent-deck, and `scripts/make-icon.sh` makes `icon.icns` from it.
 
 ### Data folder
 
@@ -342,7 +362,8 @@ cargo test -p talo-app
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
 (`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/rename.rs`, `tests/delete.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
-terminal tests run `/bin/sh` with `HOME=/var/empty`. `tests/menu_bar.rs` presses the keys of the real menu bar, without a window. The native folder and image dialogs, the window and the
+terminal tests run `/bin/sh` with `HOME=/var/empty`. `tests/bundle_script.rs` runs `scripts/bundle-macos.sh` with a `cargo` that does not build, and
+`tests/menu_bar.rs` presses the keys of the real menu bar, without a window. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 
 ## Out of scope

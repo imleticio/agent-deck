@@ -1,0 +1,22 @@
+<!-- agent-deck's icon, drawn for it. scripts/make-icon.sh turns it into icon.icns. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#26232f"/>
+      <stop offset="1" stop-color="#0b0a0f"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8b6cf6"/>
+      <stop offset="1" stop-color="#6d43e0"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS's grid: 824 of 1024, with its margin. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#ground)"/>
+  <!-- A deck of threads: two behind, the open one in front with its prompt. -->
+  <rect x="316" y="262" width="392" height="200" rx="44" fill="#453b66"/>
+  <rect x="272" y="334" width="480" height="240" rx="50" fill="#5f4ba3"/>
+  <rect x="228" y="418" width="568" height="350" rx="58" fill="url(#front)"/>
+  <path d="M322 522 L396 593 L322 664" fill="none" stroke="#fff" stroke-width="46"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M458 664 H602" fill="none" stroke="#fff" stroke-width="46" stroke-linecap="round"/>
+</svg>
