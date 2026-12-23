@@ -18,6 +18,7 @@ async fn s6_without_opencode_the_banner_shows_and_sending_is_disabled_but_the_re
     let empty_path = tempdir().unwrap();
     // SAFETY: the only test in this binary; set before any Core exists.
     unsafe {
+        std::env::set_var("TALO_AGENT", "opencode");
         std::env::set_var("TALO_OPENCODE_ENDPOINT", "http://127.0.0.1:9");
         std::env::set_var("PATH", empty_path.path());
     }
@@ -40,7 +41,7 @@ async fn s6_without_opencode_the_banner_shows_and_sending_is_disabled_but_the_re
 
     assert_eq!(
         app.agent_error(),
-        Some("OpenCode no está disponible: OpenCode is not available on PATH")
+        Some("OpenCode is not available: OpenCode is not available on PATH")
     );
     // The sidebar and the stored messages still load.
     assert_eq!(app.sidebar().unassigned[0].title, "Guardada");

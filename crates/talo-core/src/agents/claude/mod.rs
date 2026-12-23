@@ -1,0 +1,540 @@
+//! Claude Code, through the user's own `claude` command and its login.
+//!
+//! Each message runs `claude --print` once with `stream-json` on both sides, in the chat's
+//! folder, and resumes the chat's session. The process stays open while the turn runs, so it can
+//! be asked for permission and be interrupted.
+
+mod permissions;
+mod protocol;
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStderr, ChildStdin, Command};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{Instant, timeout};
+
+use crate::agents::{
+    AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentUpdate,
+    EventStream, PromptAttachments,
+};
+use crate::errors::{AppError, AppResult};
+use protocol::{Output, Translator};
+
+/// The agent as stored with each conversation.
+pub const PROVIDER: &str = "claude";
+
+/// Every update of a turn belongs to one reply.
+const REPLY: &str = "reply";
+
+/// How long `claude --version` and `claude auth status` may take.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the process may take to end once its turn did, or after an interrupt.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How much of the end of stderr is kept to explain a crash.
+const MAX_STDERR: usize = 2_000;
+
+/// Tools that need a screen this app does not have yet.
+const DISALLOWED_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
+
+/// Set when this app itself was started from a Claude Code session; the child is not part of it.
+const INHERITED_ENV: [&str; 5] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_PROJECT_DIR",
+];
+
+pub struct ClaudeAdapter {
+    program: OsString,
+    /// Where chats without a repository run.
+    scratch: PathBuf,
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    subscribers: Mutex<Vec<mpsc::UnboundedSender<AppResult<AgentUpdate>>>>,
+    /// The process of each session, until it ends.
+    runs: Mutex<HashMap<String, Run>>,
+    /// Sessions given an id but not started yet, so there is nothing to resume.
+    fresh: Mutex<HashSet<String>>,
+}
+
+#[derive(Clone)]
+struct Run {
+    input: mpsc::UnboundedSender<Input>,
+    ended: watch::Receiver<bool>,
+}
+
+enum Input {
+    Answer {
+        id: String,
+        allow: bool,
+        /// Told once the answer reached Claude; dropped if it was not waiting for it.
+        taken: oneshot::Sender<()>,
+    },
+    Interrupt,
+}
+
+/// How a process ended.
+enum Ending {
+    Finished,
+    SessionNotFound,
+}
+
+struct Turn {
+    program: OsString,
+    session: String,
+    content: String,
+    model: Option<AgentModelChoice>,
+    directory: PathBuf,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl ClaudeAdapter {
+    /// Runs `claude` from PATH; chats without a repository run in `scratch`.
+    pub fn new(scratch: PathBuf) -> Self {
+        Self::with_program(scratch, "claude".into())
+    }
+
+    /// Another `claude` program, for tests.
+    pub fn with_program(scratch: PathBuf, program: OsString) -> Self {
+        Self {
+            program,
+            scratch,
+            shared: Arc::default(),
+        }
+    }
+
+    /// The output of a short `claude` command; `None` if it could not run or took too long.
+    async fn check(&self, args: &[&str]) -> Option<std::process::Output> {
+        let output = command(&self.program)
+            .args(args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        timeout(CHECK_TIMEOUT, output).await.ok()?.ok()
+    }
+
+    async fn version(&self) -> Option<String> {
+        let output = self.check(&["--version"]).await?;
+        let version = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+        (output.status.success() && !version.is_empty()).then_some(version)
+    }
+
+    /// Whether `claude auth status` says there is no login. Anything unclear counts as signed in:
+    /// the turn itself then shows Claude's own error.
+    async fn signed_out(&self) -> bool {
+        self.check(&["auth", "status"])
+            .await
+            .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+            .is_some_and(|status| status["loggedIn"] == false)
+    }
+
+    fn run(&self, session: &str) -> Option<Run> {
+        lock(&self.shared.runs).get(session).cloned()
+    }
+}
+
+fn command(program: &OsString) -> Command {
+    let mut command = Command::new(program);
+    for name in INHERITED_ENV {
+        command.env_remove(name);
+    }
+    command
+}
+
+#[async_trait]
+impl AgentAdapter for ClaudeAdapter {
+    fn provider(&self) -> &'static str {
+        PROVIDER
+    }
+
+    fn name(&self) -> &'static str {
+        "Claude"
+    }
+
+    async fn info(&self) -> AppResult<AgentInfo> {
+        let version = self.version().await;
+        let problem = if version.is_none() {
+            Some("Claude Code is not installed, or `claude` is not on PATH")
+        } else if self.signed_out().await {
+            Some("you are not signed in. Run `claude auth login` in a terminal")
+        } else {
+            None
+        };
+        Ok(AgentInfo {
+            name: self.name(),
+            installed: version.is_some(),
+            available: problem.is_none(),
+            version,
+            endpoint: None,
+            problem: problem.map(str::to_owned),
+        })
+    }
+
+    async fn ensure_available(&self) -> AppResult<()> {
+        if self.version().await.is_none() {
+            return Err(AppError::new(
+                "not_installed",
+                "Claude Code is not installed, or `claude` is not on PATH",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn models(&self) -> AppResult<Vec<AgentModel>> {
+        Ok(Vec::new())
+    }
+
+    async fn skills(&self, _directory: Option<&str>) -> AppResult<Vec<AgentSkill>> {
+        Ok(Vec::new())
+    }
+
+    async fn files(&self, _directory: &str, _query: &str) -> AppResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Only picks the id: Claude Code creates the session with the first message.
+    async fn create_session(&self, _title: &str) -> AppResult<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        lock(&self.shared.fresh).insert(id.clone());
+        Ok(id)
+    }
+
+    async fn get_session(&self, id: &str) -> AppResult<String> {
+        Ok(id.to_owned())
+    }
+
+    async fn send_message(
+        &self,
+        session: &str,
+        content: &str,
+        model: Option<&AgentModelChoice>,
+    ) -> AppResult<()> {
+        self.send_with_attachments(session, content, model, &PromptAttachments::default())
+            .await
+    }
+
+    async fn send_with_attachments(
+        &self,
+        session: &str,
+        content: &str,
+        model: Option<&AgentModelChoice>,
+        attachments: &PromptAttachments,
+    ) -> AppResult<()> {
+        if !attachments.files.is_empty() {
+            return Err(AppError::new(
+                "validation",
+                "File references are not available with Claude yet.",
+            ));
+        }
+        // The last process may still be closing; two on one session would lose messages.
+        if let Some(mut last) = self.run(session) {
+            let _ = last.ended.wait_for(|ended| *ended).await;
+        }
+        let directory = match &attachments.directory {
+            Some(directory) => PathBuf::from(directory),
+            None => {
+                tokio::fs::create_dir_all(&self.scratch)
+                    .await
+                    .map_err(|_| AppError::new("storage", "Could not create the chat's folder"))?;
+                self.scratch.clone()
+            }
+        };
+        let (input, inputs) = mpsc::unbounded_channel();
+        let (end, ended) = watch::channel(false);
+        lock(&self.shared.runs).insert(session.to_owned(), Run { input, ended });
+        let turn = Turn {
+            program: self.program.clone(),
+            session: session.to_owned(),
+            content: content.to_owned(),
+            model: model.cloned(),
+            directory,
+        };
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            turn.drive(&shared, inputs).await;
+            lock(&shared.runs).remove(&turn.session);
+            let _ = end.send(true);
+        });
+        Ok(())
+    }
+
+    async fn respond(&self, session: &str, request: &str, allow: bool) -> AppResult<()> {
+        let not_waiting = || AppError::new("not_found", "Claude is not waiting any more");
+        let (taken, answered) = oneshot::channel();
+        let answer = Input::Answer {
+            id: request.to_owned(),
+            allow,
+            taken,
+        };
+        self.run(session)
+            .and_then(|run| run.input.send(answer).ok())
+            .ok_or_else(not_waiting)?;
+        answered.await.map_err(|_| not_waiting())
+    }
+
+    /// Interrupts the turn and waits for its process to end, so the session keeps what was said.
+    async fn cancel(&self, session: &str) -> AppResult<()> {
+        if let Some(mut run) = self.run(session) {
+            let _ = run.input.send(Input::Interrupt);
+            let _ = run.ended.wait_for(|ended| *ended).await;
+        }
+        Ok(())
+    }
+
+    async fn events(&self) -> AppResult<EventStream> {
+        let (sender, mut updates) = mpsc::unbounded_channel();
+        lock(&self.shared.subscribers).push(sender);
+        Ok(Box::pin(async_stream::stream! {
+            while let Some(update) = updates.recv().await {
+                yield update;
+            }
+        }))
+    }
+
+    async fn shutdown(&self) -> AppResult<()> {
+        let sessions: Vec<String> = lock(&self.shared.runs).keys().cloned().collect();
+        futures_util::future::join_all(sessions.iter().map(|session| self.cancel(session))).await;
+        Ok(())
+    }
+}
+
+impl Shared {
+    fn emit(&self, session: &str, part: Option<String>, event: AgentEvent, model: Option<String>) {
+        lock(&self.subscribers).retain(|subscriber| {
+            subscriber
+                .send(Ok(AgentUpdate {
+                    session_id: session.to_owned(),
+                    message_id: Some(REPLY.to_owned()),
+                    part_id: part.clone(),
+                    snapshot: false,
+                    response_model: model.clone().map(|model| (PROVIDER.to_owned(), model)),
+                    event: event.clone(),
+                }))
+                .is_ok()
+        });
+    }
+}
+
+impl Turn {
+    /// Runs the turn to its end, which is always reported: completed or with an error.
+    async fn drive(&self, shared: &Shared, mut inputs: mpsc::UnboundedReceiver<Input>) {
+        let event = |event| shared.emit(&self.session, None, event, None);
+        // Before the process says anything, so what comes first is not dropped.
+        event(AgentEvent::Started);
+        let resume = !lock(&shared.fresh).contains(&self.session);
+        let mut ending = self.process(shared, &mut inputs, resume).await;
+        if resume && matches!(ending, Ok(Ending::SessionNotFound)) {
+            event(AgentEvent::Status {
+                text: "Claude no longer has this chat's session. A new one starts, without the \
+                       earlier messages."
+                    .into(),
+            });
+            ending = self.process(shared, &mut inputs, false).await;
+        }
+        match ending {
+            Ok(Ending::Finished) => {}
+            Ok(Ending::SessionNotFound) => event(AgentEvent::Error {
+                message: "Claude could not start the session".into(),
+            }),
+            Err(message) => event(AgentEvent::Error { message }),
+        }
+    }
+
+    fn command(&self, resume: bool) -> Command {
+        let mut command = command(&self.program);
+        command
+            .args(["--print", "--verbose", "--include-partial-messages"])
+            .args(["--input-format", "stream-json"])
+            .args(["--output-format", "stream-json"])
+            .args(["--permission-prompt-tool", "stdio"])
+            // Whatever the user's default is: this app decides what does not need asking.
+            .args(["--permission-mode", "default"])
+            .args(["--disallowedTools", DISALLOWED_TOOLS])
+            .args([
+                if resume { "--resume" } else { "--session-id" },
+                &self.session,
+            ]);
+        if let Some(model) = &self.model {
+            command.args(["--model", &model.model_id]);
+            if let Some(effort) = &model.variant {
+                command.args(["--effort", effort]);
+            }
+        }
+        command
+            // The process ends with the turn, so nothing can be left running behind it.
+            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+            .current_dir(&self.directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn process(
+        &self,
+        shared: &Shared,
+        inputs: &mut mpsc::UnboundedReceiver<Input>,
+        resume: bool,
+    ) -> Result<Ending, String> {
+        let mut child = self
+            .command(resume)
+            .spawn()
+            .map_err(|error| format!("Could not start Claude Code: {error}"))?;
+        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err("Could not talk to Claude Code".into());
+        };
+        let stderr = tokio::spawn(tail(stderr));
+        let mut lines = BufReader::new(stdout).lines();
+        let mut translator = Translator::default();
+        // Requests waiting for the user, with the input to approve.
+        let mut waiting: HashMap<String, Value> = HashMap::new();
+        let mut deadline: Option<Instant> = None;
+        let mut ending = None;
+
+        // A process that is already gone is noticed below, when its output ends.
+        write(&mut stdin, &protocol::initialize()).await;
+        write(&mut stdin, &protocol::user(&self.content)).await;
+        while ending.is_none() {
+            let line = tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => line,
+                    Ok(None) | Err(_) => break,
+                },
+                Some(input) = inputs.recv() => {
+                    match input {
+                        Input::Interrupt => {
+                            write(&mut stdin, &protocol::interrupt()).await;
+                            deadline = Some(Instant::now() + EXIT_TIMEOUT);
+                        }
+                        Input::Answer { id, allow, taken } => {
+                            if let Some(input) = waiting.remove(&id) {
+                                write(&mut stdin, &protocol::permission(&id, &input, allow)).await;
+                                let _ = taken.send(());
+                                shared.emit(&self.session, None, AgentEvent::AttentionResolved { id }, None);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                () = sleep_until(deadline) => break,
+            };
+            for output in translator.line(&line) {
+                match output {
+                    Output::Started { model } => {
+                        lock(&shared.fresh).remove(&self.session);
+                        shared.emit(&self.session, None, AgentEvent::Started, model);
+                    }
+                    Output::Event { part, event } => {
+                        shared.emit(&self.session, part, event, None);
+                    }
+                    Output::Request { id, request } => {
+                        if request["subtype"] != "can_use_tool" {
+                            write(&mut stdin, &protocol::unsupported(&id)).await;
+                        } else if permissions::is_project_edit(&request, &self.directory) {
+                            let answer = protocol::permission(&id, &request["input"], true);
+                            write(&mut stdin, &answer).await;
+                        } else {
+                            let approval = protocol::approval(&id, &request);
+                            waiting.insert(id, request["input"].clone());
+                            shared.emit(&self.session, None, approval, None);
+                        }
+                    }
+                    Output::RequestCancelled { id } => {
+                        waiting.remove(&id);
+                        shared.emit(
+                            &self.session,
+                            None,
+                            AgentEvent::AttentionResolved { id },
+                            None,
+                        );
+                    }
+                    Output::SessionNotFound => ending = Some(Ok(Ending::SessionNotFound)),
+                    Output::Finished(Ok(())) => {
+                        shared.emit(&self.session, None, AgentEvent::Completed, None);
+                        ending = Some(Ok(Ending::Finished));
+                    }
+                    Output::Finished(Err(message)) => ending = Some(Err(message)),
+                }
+            }
+        }
+        // It did not listen to the interrupt: do not wait again.
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            let _ = child.start_kill();
+        }
+        // Closing its input lets it save the session and leave.
+        drop(stdin);
+        // Read on, or a full pipe would keep it from ending.
+        let drain = async {
+            while let Ok(Some(_)) = lines.next_line().await {}
+            child.wait().await
+        };
+        let status = timeout(EXIT_TIMEOUT, drain).await;
+        if status.is_err() {
+            let _ = child.kill().await;
+        }
+        match (ending, status) {
+            (Some(ending), _) => ending,
+            (None, _) if deadline.is_some() => Err("Claude was stopped".into()),
+            (None, status) => {
+                let status = match status {
+                    Ok(Ok(status)) => format!(" ({status})"),
+                    _ => String::new(),
+                };
+                // Given up on if something it started keeps stderr open.
+                let reason = timeout(EXIT_TIMEOUT, stderr).await;
+                Err(match reason {
+                    Ok(Ok(reason)) if !reason.is_empty() => {
+                        format!("Claude Code ended early{status}: {reason}")
+                    }
+                    _ => format!("Claude Code ended early{status}"),
+                })
+            }
+        }
+    }
+}
+
+async fn write(stdin: &mut ChildStdin, message: &Value) {
+    let mut line = message.to_string();
+    line.push('\n');
+    let _ = stdin.write_all(line.as_bytes()).await;
+    let _ = stdin.flush().await;
+}
+
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Reads stderr to its end and gives its last part.
+async fn tail(mut stderr: ChildStderr) -> String {
+    let mut kept = Vec::new();
+    let mut buffer = [0; 1024];
+    while let Ok(read @ 1..) = stderr.read(&mut buffer).await {
+        kept.extend_from_slice(&buffer[..read]);
+        let excess = kept.len().saturating_sub(MAX_STDERR);
+        kept.drain(..excess);
+    }
+    String::from_utf8_lossy(&kept).trim().to_owned()
+}

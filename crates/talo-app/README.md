@@ -2,7 +2,7 @@
 
 The native Talo app ([#13](https://github.com/imleticio/agent-deck/issues/13)): a window on
 [iced](https://iced.rs) 0.14 that joins [`talo-core`](../talo-core) (projects, conversations,
-messages and the OpenCode agent) and [`talo-terminal`](../talo-terminal) (a libghostty-vt terminal).
+messages and the agents: Claude Code, or OpenCode) and [`talo-terminal`](../talo-terminal) (a libghostty-vt terminal).
 Sidebar, chat and a terminal per conversation, with Talo's look being added in
 [#15](https://github.com/imleticio/agent-deck/issues/15) (colors, `app-shell` layout, chat, Talo's
 Lucide icons embedded as SVG: [`assets/icons/`](assets/icons/README.md)).
@@ -15,8 +15,9 @@ TALO_DATA_DIR=/tmp/talo-demo cargo run -p talo-app # separate data, to try it wi
 ```
 
 Without `TALO_DATA_DIR` the app uses the same data as the Tauri Talo
-(`~/Library/Application Support/app.talo.desktop` on macOS). `TALO_OPENCODE_ENDPOINT` points the
-agent at another OpenCode server, as in talo-core. `TALO_THEME=light` or `TALO_THEME=dark` picks Talo's
+(`~/Library/Application Support/app.talo.desktop` on macOS). New chats use Claude Code;
+`TALO_AGENT=opencode` makes them use OpenCode, and `TALO_OPENCODE_ENDPOINT` points it at another
+server, as in talo-core. `TALO_THEME=light` or `TALO_THEME=dark` picks Talo's
 palette (dark by default, as Talo, whatever macOS's appearance); another value prints
 `Tema desconocido: <valor>. Usá light o dark` on stderr and uses dark. The colors and radii are
 Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to compare with are in
@@ -27,8 +28,10 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
 - **Sidebar** (Talo's `app-shell`): the fold button on top (unfolded by default; folded it is a
   column of icons), the sections `Chat` (active), `Repository`, `Agents` and `Projects` (no
   action yet), then `Projects` (or `No projects yet`) and `Recent chats`: a `New chat` row, then
-  every conversation, with or without a project, last updated first, its title cut with `…` and
-  its branch below. At the bottom, `OpenCode · checking|ready|error` and `Settings`. A click on a
+  every conversation, with or without a project, last updated first, its title cut with `…`,
+  `Needs approval` in amber while its agent waits for an answer, and its branch below. At the
+  bottom, `Claude · checking|ready|error` (its dot turns amber when any chat needs an approval) and
+  `Settings`. A click on a
   conversation opens it (highlighted); a click on a project selects it for new chats, a second
   click selects no project. `Chat` goes back to the chat from Settings; folded, the chat icon opens
   a new chat.
@@ -41,11 +44,25 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
 - **Chat** (Talo's `chat-message`): title, repo and branch (`~/dev/api · main`), and the messages
   in order in a centered column (672 pt at most): mine as bubbles on the right, the replies as
   markdown on the left (inline code, code blocks with their language, highlighted);
-  `Interrumpido` below an interrupted reply. The reply streams in while OpenCode writes it; tool,
-  task, status and attention events show as one line each. Errors show as a red card above the
+  `Interrumpido` below an interrupted reply. The reply streams in while the agent writes it; tool,
+  task, status and attention events show as one line each. A tool keeps its line when it ends, with
+  `(failed)` if it did. Errors show as a red card above the
   message field, a card whose round button sends (up arrow) or, while the reply runs, stops it.
-- **OpenCode**: checked once at startup. If it is neither running nor installed, the banner
-  `OpenCode no está disponible: <error>` shows and sending is disabled; the rest works.
+- **Claude Code** ([#25](https://github.com/imleticio/agent-deck/issues/25)): each message runs your
+  `claude` command in the chat's repo folder (or `<data_dir>/scratch` without one) and goes on with
+  the chat's session, also after a restart. It uses the CLI's own sign-in; the app neither reads nor
+  stores credentials. It is checked once at startup: if it is not installed or not signed in,
+  `Claude is not available: <reason>` shows and sending is disabled; the rest works.
+- **Approvals** (#25): before Claude runs a command, a card over the message field shows it whole,
+  with `Decline` and `Approve`. Ordinary edits inside the project folder do not ask; edits outside
+  it, through a symlink that leaves it, that Claude marks as sensitive, or to what can make something
+  run later (`.git`, `.claude`, `.vscode`, `.idea`, `.husky`, `.mcp.json`, `.envrc`, `CLAUDE.md`,
+  `CLAUDE.local.md`) do, and the card shows what would be written. A request that arrives
+  while another chat is open waits there. Several wait in order (`1 of n`); after an answer, clicks
+  are ignored for 400 ms, so a double click does not answer the next one. There is no time limit.
+- **OpenCode**: chats that started with it stay with it. A reply fails after 2 minutes without
+  events or 10 minutes in all. Only OpenCode 1.x works; with 2.x, sending
+  says it is not supported yet.
 - **New chat** ([#18](https://github.com/imleticio/agent-deck/issues/18)): the `New chat` row,
   Cmd+N or the folded sidebar's chat icon open a draft, as does starting the app: the welcome
   screen (`Good morning` before 12, `Good afternoon` until 17:59, `Good evening` from 18, local
@@ -61,7 +78,7 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   created, `No se pudo crear la conversación: <error>` shows and the text goes back to the field.
 - **Each chat keeps its own** ([#22](https://github.com/imleticio/agent-deck/issues/22)): the
   unsent text belongs to its conversation or to the draft, while the app runs, and a failed send
-  gives the text back there. Every message tells OpenCode the conversation's repo folder; if it no
+  gives the text back there. If the conversation's repo folder no
   longer exists nothing is sent and the chat shows `No se pudo enviar el mensaje: la carpeta del
   proyecto no está disponible: <path>`. A message cannot be sent while the conversation's messages
   load.
@@ -120,10 +137,14 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 
 ## Known limits
 
-- The repo folder goes to OpenCode as an instruction in each message; its session does not run in
+- No model, effort or permission level picker, no "always allow", no plan mode and no questions with
+  options from Claude (they are turned off), and no work in the background between messages.
+- The project's own Claude settings apply, as in the CLI: what its `permissions` allow does not ask,
+  and its hooks run.
+- With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
   that folder.
 - Unsent text is lost when the app closes.
-- OpenCode is checked once, at startup: the banner stays until you restart the app.
+- The agent is checked once, at startup: the banner stays until you restart the app.
 - The stop button and Esc stop the reply of the open conversation only. To stop another one, open it.
 - A message sent from a draft opens its new conversation when it is created, even if you opened
   another chat meanwhile.
@@ -139,7 +160,7 @@ cargo test -p talo-app
 ```
 
 They drive `App::update` without a window, on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`); the welcome greeting's hour is injected (`App::with_clock`). They do not depend on whether OpenCode is installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`); the welcome greeting's hour is injected (`App::with_clock`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 

@@ -14,11 +14,30 @@ use tokio::sync::Mutex;
 
 use crate::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentUpdate,
-    EventStream, PromptAttachments,
+    EventStream, PromptAttachments, RunLimits,
 };
 use crate::errors::{AppError, AppResult};
 
+/// The agent as stored with each conversation.
+pub const PROVIDER: &str = "opencode";
+
 const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:4096";
+
+const NOT_INSTALLED: &str = "OpenCode is not available on PATH";
+
+const UNSUPPORTED: &str =
+    "this version of OpenCode is not supported yet. Start a new chat to use Claude";
+
+/// Whether `version` (`1.2.3`, or `opencode v2.2.5`) has the 1.x API this adapter uses. One that
+/// cannot be read is given a try.
+fn is_supported(version: &str) -> bool {
+    version
+        .split_whitespace()
+        .last()
+        .and_then(|version| version.trim_start_matches('v').split('.').next())
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_none_or(|major| major < 2)
+}
 
 pub struct OpenCodeAdapter {
     client: Mutex<OpenCodeClient>,
@@ -69,6 +88,19 @@ impl OpenCodeAdapter {
 
 #[async_trait]
 impl AgentAdapter for OpenCodeAdapter {
+    fn provider(&self) -> &'static str {
+        PROVIDER
+    }
+    fn name(&self) -> &'static str {
+        "OpenCode"
+    }
+    /// It takes no approvals here, so a long silence is a stalled server.
+    fn limits(&self) -> Option<RunLimits> {
+        Some(RunLimits {
+            silence: Duration::from_secs(120),
+            total: Duration::from_secs(600),
+        })
+    }
     async fn models(&self) -> AppResult<Vec<AgentModel>> {
         self.client().await.models().await
     }
@@ -82,8 +114,15 @@ impl AgentAdapter for OpenCodeAdapter {
         let installed_version = Self::binary_version().await;
         let client = self.client().await;
         let health = client.health().await.ok().filter(|health| health.healthy);
+        let problem = match &installed_version {
+            _ if health.is_some() => None,
+            None => Some(NOT_INSTALLED),
+            Some(version) if !is_supported(version) => Some(UNSUPPORTED),
+            Some(_) => None,
+        };
         Ok(AgentInfo {
-            name: "OpenCode",
+            name: self.name(),
+            problem: problem.map(str::to_owned),
             installed: installed_version.is_some(),
             available: health.is_some(),
             version: health
@@ -112,11 +151,12 @@ impl AgentAdapter for OpenCodeAdapter {
                 "OpenCode server is not responding",
             ));
         }
-        if Self::binary_version().await.is_none() {
-            return Err(AppError::new(
-                "not_installed",
-                "OpenCode is not available on PATH",
-            ));
+        match Self::binary_version().await {
+            None => return Err(AppError::new("not_installed", NOT_INSTALLED)),
+            Some(version) if !is_supported(&version) => {
+                return Err(AppError::new("unsupported", UNSUPPORTED));
+            }
+            Some(_) => {}
         }
         // Reserve a loopback port; the child only receives fixed, validated arguments.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

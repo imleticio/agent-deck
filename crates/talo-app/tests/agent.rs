@@ -65,7 +65,8 @@ fn fake() -> &'static Fake {
         // The terminal test below starts a shell: /bin/sh with an empty HOME, so no user rc or
         // terminal config is read.
         unsafe {
-            std::env::set_var("TALO_OPENCODE_ENDPOINT", &url);
+            std::env::set_var("TALO_AGENT", "opencode");
+        std::env::set_var("TALO_OPENCODE_ENDPOINT", &url);
             std::env::set_var("SHELL", "/bin/sh");
             std::env::set_var("HOME", "/var/empty");
         }

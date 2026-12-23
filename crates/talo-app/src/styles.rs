@@ -124,7 +124,7 @@ pub fn banner(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The OpenCode status dot: green when ready, else `muted-foreground` (Talo's `bg-emerald-400`).
+/// The agent's status dot: green when ready, amber when it waits for me, else `muted-foreground` (Talo's `bg-emerald-400`).
 pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(color.into()),
@@ -135,6 +135,38 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
 
 /// Tailwind's `emerald-400`, the ready dot.
 pub const EMERALD_400: Color = Color::from_rgb8(0, 212, 146);
+
+/// Tailwind's `amber-400`: something waits for me.
+pub const AMBER_400: Color = Color::from_rgb8(255, 185, 0);
+
+/// The card of an approval over the message field: an amber border on a faint amber fill.
+pub fn approval(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, AMBER_400, 0.06).into()),
+        border: border::rounded(RADIUS_XL)
+            .width(1)
+            .color(mix(p.background, AMBER_400, 0.35)),
+        ..container::Style::default()
+    }
+}
+
+/// The main button of a card (`Approve`): `foreground` with `background` text.
+pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let fade = match status {
+            button::Status::Hovered | button::Status::Pressed => 0.9,
+            button::Status::Active | button::Status::Disabled => 1.0,
+        };
+        button::Style {
+            background: Some(mix(p.background, p.foreground, fade).into()),
+            text_color: p.background,
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
 
 /// A sidebar section, the fold button and `Settings`: `rounded-xl`; the active one on
 /// `sidebar-accent`, the rest `muted-foreground` with `sidebar-accent/60` on hover.

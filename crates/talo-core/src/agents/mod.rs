@@ -1,14 +1,25 @@
+pub mod claude;
 pub mod opencode;
 
 use std::pin::Pin;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 
-use crate::errors::AppResult;
+use crate::errors::{AppError, AppResult};
 
 pub type EventStream = Pin<Box<dyn Stream<Item = AppResult<AgentUpdate>> + Send>>;
+
+/// How long a run may take before it counts as failed.
+#[derive(Debug, Clone, Copy)]
+pub struct RunLimits {
+    /// Without any event.
+    pub silence: Duration,
+    /// In all.
+    pub total: Duration,
+}
 
 pub struct AgentUpdate {
     pub session_id: String,
@@ -50,6 +61,14 @@ pub enum AgentEvent {
         title: String,
         detail: Option<String>,
     },
+    /// The agent waits for the user to approve or decline this: [`AgentAdapter::respond`].
+    /// Ends with an `AttentionResolved` with its id, or with the run.
+    Approval {
+        id: String,
+        title: String,
+        /// What would run or change, whole.
+        detail: String,
+    },
     AttentionResolved {
         id: String,
     },
@@ -78,6 +97,8 @@ pub struct AgentInfo {
     pub available: bool,
     pub version: Option<String>,
     pub endpoint: Option<String>,
+    /// Why messages cannot be sent, and what to do; `None` if they can.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,12 +140,22 @@ pub struct PromptContext {
 
 #[derive(Debug, Default)]
 pub struct PromptAttachments {
+    /// The project folder, for agents that run in it.
+    pub directory: Option<String>,
     pub files: Vec<(String, String)>,
     pub instructions: Vec<String>,
 }
 
 #[async_trait]
 pub trait AgentAdapter: Send + Sync {
+    /// The agent as stored with each conversation.
+    fn provider(&self) -> &'static str;
+    /// The agent's name as shown.
+    fn name(&self) -> &'static str;
+    /// `None`: a run may wait as long as it needs, for instance for an approval.
+    fn limits(&self) -> Option<RunLimits> {
+        None
+    }
     async fn info(&self) -> AppResult<AgentInfo>;
     async fn ensure_available(&self) -> AppResult<()>;
     async fn models(&self) -> AppResult<Vec<AgentModel>>;
@@ -145,6 +176,13 @@ pub trait AgentAdapter: Send + Sync {
         model: Option<&AgentModelChoice>,
         attachments: &PromptAttachments,
     ) -> AppResult<()>;
+    /// Answers an [`AgentEvent::Approval`].
+    async fn respond(&self, _session: &str, _request: &str, _allow: bool) -> AppResult<()> {
+        Err(AppError::new(
+            "unsupported",
+            format!("{} does not take approvals here", self.name()),
+        ))
+    }
     async fn cancel(&self, session: &str) -> AppResult<()>;
     async fn events(&self) -> AppResult<EventStream>;
     async fn shutdown(&self) -> AppResult<()>;

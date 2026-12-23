@@ -1,0 +1,351 @@
+//! Claude Code's `stream-json` lines as [`AgentEvent`]s.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Value, json};
+
+use crate::agents::AgentEvent;
+
+/// The longest tool output kept with its event.
+const MAX_OUTPUT_CHARS: usize = 8_000;
+
+/// Shown when a turn ends without any text, since a completed message cannot be empty.
+const NO_TEXT: &str = "_Finished without a text reply._";
+
+/// One thing a line means.
+#[derive(Debug)]
+pub(super) enum Output {
+    /// The session started, with this model.
+    Started { model: Option<String> },
+    /// An event of the reply; text carries the id of its block.
+    Event {
+        part: Option<String>,
+        event: AgentEvent,
+    },
+    /// Claude asks something and waits for the answer.
+    Request { id: String, request: Value },
+    /// Claude does not wait for that answer any more.
+    RequestCancelled { id: String },
+    /// The session to resume does not exist.
+    SessionNotFound,
+    /// The turn ended; the error, if it failed.
+    Finished(Result<(), String>),
+}
+
+/// Reads the lines of one turn.
+#[derive(Default)]
+pub(super) struct Translator {
+    /// The message being streamed.
+    message: String,
+    /// Messages whose text came in pieces, so their full copy is skipped.
+    streamed: HashSet<String>,
+    /// The last text block, and whether any text was sent.
+    part: Option<String>,
+    tools: HashMap<String, AgentEvent>,
+}
+
+impl Translator {
+    pub(super) fn line(&mut self, line: &str) -> Vec<Output> {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return Vec::new();
+        };
+        // What a subagent writes is not part of the reply.
+        let nested = !value["parent_tool_use_id"].is_null();
+        match value["type"].as_str() {
+            Some("system") => Self::system(&value),
+            Some("stream_event") if !nested => self.stream(&value["event"]),
+            Some("assistant") if !nested => self.assistant(&value["message"]),
+            Some("user") if !nested => self.tool_results(&value["message"]),
+            Some("control_request") => vec![Output::Request {
+                id: string(&value["request_id"]),
+                request: value["request"].clone(),
+            }],
+            Some("control_cancel_request") => vec![Output::RequestCancelled {
+                id: string(&value["request_id"]),
+            }],
+            Some("result") => self.result(&value),
+            _ => Vec::new(),
+        }
+    }
+
+    fn system(value: &Value) -> Vec<Output> {
+        match value["subtype"].as_str() {
+            Some("init") => vec![Output::Started {
+                model: value["model"].as_str().map(str::to_owned),
+            }],
+            Some("api_retry") => vec![event(AgentEvent::Status {
+                text: "Claude is not answering; trying again…".into(),
+            })],
+            _ => Vec::new(),
+        }
+    }
+
+    fn stream(&mut self, event: &Value) -> Vec<Output> {
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.message = string(&event["message"]["id"]);
+                Vec::new()
+            }
+            Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+                let text = string(&event["delta"]["text"]);
+                self.streamed.insert(self.message.clone());
+                let part = format!("{}:{}", self.message, event["index"]);
+                self.text(part, text)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Text of block `part`; a new block starts a paragraph.
+    fn text(&mut self, part: String, text: String) -> Vec<Output> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let text = match &self.part {
+            Some(last) if *last != part => format!("\n\n{text}"),
+            _ => text,
+        };
+        self.part = Some(part.clone());
+        vec![Output::Event {
+            part: Some(part),
+            event: AgentEvent::Delta { text },
+        }]
+    }
+
+    fn assistant(&mut self, message: &Value) -> Vec<Output> {
+        let id = string(&message["id"]);
+        let mut outputs = Vec::new();
+        for (index, block) in blocks(&message["content"]).enumerate() {
+            match block["type"].as_str() {
+                // Not streamed: Claude Code's own messages, such as a login error.
+                Some("text") if !self.streamed.contains(&id) => {
+                    outputs.extend(self.text(format!("{id}:{index}"), string(&block["text"])));
+                }
+                Some("tool_use") => {
+                    let tool = tool(block);
+                    self.tools.insert(string(&block["id"]), tool.clone());
+                    outputs.push(event(tool));
+                }
+                _ => {}
+            }
+        }
+        outputs
+    }
+
+    fn tool_results(&mut self, message: &Value) -> Vec<Output> {
+        blocks(&message["content"])
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| {
+                let mut tool = self.tools.remove(block["tool_use_id"].as_str()?)?;
+                if let AgentEvent::Tool {
+                    state,
+                    output,
+                    files,
+                    path,
+                    action,
+                    ..
+                } = &mut tool
+                {
+                    let failed = block["is_error"] == true;
+                    *state = if failed { "error" } else { "completed" }.into();
+                    *output = Some(truncate(&result_text(&block["content"]), MAX_OUTPUT_CHARS));
+                    if !failed && action == "edit" {
+                        files.extend(path.clone());
+                    }
+                }
+                Some(event(tool))
+            })
+            .collect()
+    }
+
+    fn result(&mut self, value: &Value) -> Vec<Output> {
+        if value["startup_failure_reason"] == "resume_target_not_found" {
+            return vec![Output::SessionNotFound];
+        }
+        let text = string(&value["result"]);
+        if value["is_error"] == true || value["subtype"] != "success" {
+            let errors: Vec<&str> = value["errors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let message = match (text.trim(), value["subtype"].as_str()) {
+                ("", _) if !errors.is_empty() => errors.join("\n"),
+                ("", Some(subtype)) => format!("Claude stopped: {subtype}"),
+                ("", None) => "Claude stopped with an error".into(),
+                (text, _) => text.to_owned(),
+            };
+            return vec![Output::Finished(Err(message))];
+        }
+        let mut outputs = Vec::new();
+        if self.part.is_none() {
+            let text = if text.trim().is_empty() {
+                NO_TEXT.into()
+            } else {
+                text
+            };
+            outputs.extend(self.text("result".into(), text));
+        }
+        outputs.push(Output::Finished(Ok(())));
+        outputs
+    }
+}
+
+/// The approval to show for a `can_use_tool` request, with all that would be done: what is not
+/// shown would be approved unread.
+pub(super) fn approval(id: &str, request: &Value) -> AgentEvent {
+    let name = request["tool_name"].as_str().unwrap_or("tool");
+    let input = &request["input"];
+    let (title, detail) = match (name, input["command"].as_str(), edited_path(input)) {
+        ("Bash" | "PowerShell", Some(command), _) => ("Run this command?".into(), command.into()),
+        ("Write" | "Edit" | "MultiEdit" | "NotebookEdit", _, Some(path)) => {
+            ("Edit this file?".into(), edit_detail(path, input))
+        }
+        _ => (
+            format!("Allow {name}?"),
+            serde_json::to_string_pretty(input).unwrap_or_default(),
+        ),
+    };
+    AgentEvent::Approval {
+        id: id.to_owned(),
+        title,
+        detail,
+    }
+}
+
+/// The file and what would change in it: the new content, or the lines that go and come.
+fn edit_detail(path: &str, input: &Value) -> String {
+    let lines = |mark: &str, text: &str| {
+        text.lines()
+            .map(|line| format!("\n{mark} {line}"))
+            .collect::<String>()
+    };
+    let change = match (
+        input["content"].as_str(),
+        input["old_string"].as_str(),
+        input["new_string"].as_str(),
+    ) {
+        (Some(content), None, None) => format!("\n{content}"),
+        (None, Some(old), Some(new)) => {
+            let every = if input["replace_all"] == true {
+                "\nEvery occurrence:"
+            } else {
+                ""
+            };
+            format!("{every}{}{}", lines("-", old), lines("+", new))
+        }
+        _ => {
+            let mut rest = input.clone();
+            if let Some(rest) = rest.as_object_mut() {
+                rest.retain(|_, value| value.as_str() != Some(path));
+            }
+            format!(
+                "\n{}",
+                serde_json::to_string_pretty(&rest).unwrap_or_default()
+            )
+        }
+    };
+    format!("{path}\n{change}")
+}
+
+pub(super) fn initialize() -> Value {
+    json!({"type": "control_request", "request_id": "initialize",
+           "request": {"subtype": "initialize"}})
+}
+
+pub(super) fn interrupt() -> Value {
+    json!({"type": "control_request", "request_id": "interrupt",
+           "request": {"subtype": "interrupt"}})
+}
+
+pub(super) fn user(content: &str) -> Value {
+    json!({"type": "user", "message": {"role": "user", "content": content},
+           "parent_tool_use_id": null})
+}
+
+/// The answer to a `can_use_tool` request.
+pub(super) fn permission(id: &str, input: &Value, allow: bool) -> Value {
+    let answer = if allow {
+        json!({"behavior": "allow", "updatedInput": input})
+    } else {
+        json!({"behavior": "deny", "message": "The user declined this action."})
+    };
+    json!({"type": "control_response",
+           "response": {"subtype": "success", "request_id": id, "response": answer}})
+}
+
+/// The answer to a request this app does not know.
+pub(super) fn unsupported(id: &str) -> Value {
+    json!({"type": "control_response",
+           "response": {"subtype": "error", "request_id": id, "error": "Not supported"}})
+}
+
+fn event(event: AgentEvent) -> Output {
+    Output::Event { part: None, event }
+}
+
+fn string(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn blocks(content: &Value) -> impl Iterator<Item = &Value> {
+    content.as_array().into_iter().flatten()
+}
+
+fn edited_path(input: &Value) -> Option<&str> {
+    ["file_path", "notebook_path"]
+        .into_iter()
+        .find_map(|key| input[key].as_str())
+}
+
+fn tool(block: &Value) -> AgentEvent {
+    let name = string(&block["name"]);
+    let input = &block["input"];
+    let command = input["command"].as_str().map(str::to_owned);
+    let path = edited_path(input).map(str::to_owned);
+    let action = match name.as_str() {
+        "Bash" | "PowerShell" => "command",
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+        "Read" => "read",
+        _ => "tool",
+    };
+    let subject = command
+        .as_deref()
+        .and_then(|command| command.lines().next())
+        .or(path.as_deref())
+        .or(input["description"].as_str());
+    AgentEvent::Tool {
+        id: string(&block["id"]),
+        title: match subject {
+            Some(subject) => format!("{name} · {subject}"),
+            None => name.clone(),
+        },
+        name,
+        state: "running".into(),
+        action: action.into(),
+        path,
+        command,
+        output: None,
+        exit_code: None,
+        files: Vec::new(),
+    }
+}
+
+/// A tool result: plain text, or blocks of which the text ones count.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        _ => blocks(content)
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}

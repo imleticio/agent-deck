@@ -102,20 +102,20 @@ fn s3_long_titles_are_truncated_with_an_ellipsis() {
 }
 
 #[tokio::test]
-async fn s3_the_opencode_status_line_follows_the_startup_check() {
+async fn s3_the_agent_status_line_follows_the_startup_check() {
     let dir = tempdir().unwrap();
     let mut app = boot(dir.path().to_path_buf()).await;
-    assert_eq!(app.opencode_label(), "OpenCode · checking");
+    assert_eq!(app.agent_label(), "Claude · checking");
 
     send(&mut app, Message::AgentStatus(None)).await;
-    assert_eq!(app.opencode_label(), "OpenCode · ready");
+    assert_eq!(app.agent_label(), "Claude · ready");
 
     send(
         &mut app,
-        Message::AgentStatus(Some("OpenCode no está disponible: sin PATH".into())),
+        Message::AgentStatus(Some("Claude is not available: sin PATH".into())),
     )
     .await;
-    assert_eq!(app.opencode_label(), "OpenCode · error");
+    assert_eq!(app.agent_label(), "Claude · error");
 }
 
 #[test]
