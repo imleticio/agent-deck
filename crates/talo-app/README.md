@@ -298,6 +298,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
 - What the agent did before the version that saves it (#32) is not there: those replies have only their
   text. If it cannot be saved while the app closes, nothing says so.
+- Claude itself replaces a very long output (one of 53,000 characters, for instance) with its start and
+  the file where it left the rest: the app never gets it whole.
 - What is deleted is overwritten in the database, but the disk itself, its backups and its snapshots
   may still have it.
 - Claude only says what changes in its tasks, so one from before the app was opened is
