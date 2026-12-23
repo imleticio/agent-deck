@@ -204,7 +204,11 @@ fn ca1_the_program_is_the_one_just_built() {
         script.env("CARGO_BUILD_TARGET", "some-mac");
         let output = script.output().unwrap();
         assert!(output.status.success(), "{output:?}");
+        // With a data folder in the environment it would open.
+        let home = tempdir().unwrap();
         let run = Command::new(repository.app().join("Contents/MacOS/agent-deck"))
+            .env_clear()
+            .env("HOME", home.path())
             .env("TALO_DATA_DIR", "/no/such/folder")
             .output();
         assert_eq!(run.unwrap().status.code(), Some(2), "it is another one");
