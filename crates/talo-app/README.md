@@ -122,6 +122,12 @@ and uses dark. The colors, the state colors
   longer exists nothing is sent and the chat shows `Could not send the message: the project
   folder is not available: <path>`. A message cannot be sent while the conversation's messages
   load.
+- **Several replies at once** ([#28](https://github.com/imleticio/agent-deck/issues/28)): each thread
+  has its own run, open or not. Coming back to one that replies shows all its text and its tool
+  lines so far, and it goes on arriving; each piece shows once, also when the saved history and the
+  live events overlap (`src/live.rs`). If it failed meanwhile, `Could not send the message:
+  <reason>` waits there until you send another message in that thread. A Claude thread that says
+  nothing, or waits for an approval, never counts as failed.
 - **Settings** ([#20](https://github.com/imleticio/agent-deck/issues/20)): `Settings` shows
   the `Appearance` page in place of the chat, highlighted in the sidebar while open; `Settings`
   again, `New thread` or a conversation go back. `Haze background` (off by default,

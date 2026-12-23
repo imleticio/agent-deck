@@ -1,0 +1,243 @@
+//! Follows a thread's run, open or not (HU #28). The saved history and the live events can arrive
+//! in any order, and overlap: every event has a number, the history says the last one it
+//! includes, and [`Chat::receive`] and [`Chat::load`] apply each one once and in order.
+
+use std::collections::{BTreeMap, HashSet};
+
+use talo_core::agents::AgentEvent;
+use talo_core::models::{Conversation, MessageRole, MessageStatus};
+use talo_core::services::agent::AgentNotification;
+use talo_core::services::turns::ThreadSnapshot;
+
+use crate::{Approval, Chat};
+
+/// Where a [`Chat`] is in its thread's events.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Live {
+    /// The last event its messages include.
+    last_event: u64,
+    /// Its messages are the thread's: loaded, or sent from here. Events wait until they are.
+    loaded: bool,
+    /// The reply the events may change: the last one started, until it ends.
+    reply: Option<String>,
+    /// Events that arrived before the ones they follow.
+    held: BTreeMap<u64, AgentNotification>,
+    /// A reply started that is not among the messages.
+    incomplete: bool,
+    /// What the run waits to be allowed to do, oldest first.
+    approvals: Vec<Approval>,
+    /// Answered from here: a history read just before does not bring them back.
+    answered: HashSet<String>,
+    /// `Chat::error` is about the last load, so the next one clears it.
+    load_failed: bool,
+}
+
+impl Chat {
+    pub(crate) fn new(conversation: Conversation) -> Self {
+        Self {
+            conversation,
+            messages: Vec::new(),
+            activity: Vec::new(),
+            tool_lines: Default::default(),
+            error: None,
+            markdown: Vec::new(),
+            live: Live::default(),
+        }
+    }
+
+    /// The number of the last event shown, `0` without any.
+    pub fn last_event(&self) -> u64 {
+        self.live.last_event
+    }
+
+    pub(crate) fn approvals(&self) -> &[Approval] {
+        &self.live.approvals
+    }
+
+    /// An event was missed, so the history must be loaded again.
+    pub(crate) fn is_behind(&self) -> bool {
+        self.live.incomplete || !self.live.held.is_empty()
+    }
+
+    /// Applies `notification` when it is the next one. One already included is ignored; one that
+    /// comes too early waits for the history. A reply's start needs nothing before it.
+    pub(crate) fn receive(&mut self, notification: AgentNotification) {
+        if notification.number > self.live.last_event {
+            self.live.held.insert(notification.number, notification);
+        }
+        self.release();
+    }
+
+    /// Shows the thread as it was loaded, then the events after it. While it runs, a history that
+    /// says nothing new changes nothing: it could lack the message just sent.
+    pub(crate) fn load(&mut self, thread: ThreadSnapshot, running: bool) {
+        if std::mem::take(&mut self.live.load_failed) {
+            self.error = None;
+        }
+        let shown = self.live.last_event;
+        if self.live.loaded && (thread.last_event < shown || running && thread.last_event == shown)
+        {
+            return;
+        }
+        self.messages = thread.messages;
+        self.messages.sort_by_key(|message| message.sequence);
+        self.parse_markdown();
+        self.live.last_event = thread.last_event;
+        self.live.loaded = true;
+        self.live.incomplete = false;
+        match thread.turn {
+            Some(turn) => {
+                self.clear_turn();
+                for event in &turn.activity {
+                    self.add_activity(event);
+                }
+                for event in &turn.approvals {
+                    self.ask(event);
+                }
+                self.live.reply = turn.is_running().then_some(turn.message_id);
+            }
+            None => {
+                self.live.reply = self
+                    .messages
+                    .last()
+                    .filter(|message| message.status == MessageStatus::Streaming)
+                    .map(|message| message.id.clone());
+            }
+        }
+        self.release();
+    }
+
+    /// The history could not be loaded. The error of a message says more than this one.
+    pub(crate) fn load_failed(&mut self, error: String) {
+        if self.error.is_none() {
+            self.error = Some(error);
+            self.live.load_failed = true;
+        }
+    }
+
+    /// A message was sent from here: its reply is the next one to start.
+    pub(crate) fn sent(&mut self) {
+        self.live.loaded = true;
+        self.live.reply = None;
+        self.live.load_failed = false;
+        self.live.answered.clear();
+        self.clear_turn();
+        self.error = None;
+    }
+
+    /// Its run ended: nothing waits for an answer, and nothing changes its reply.
+    pub(crate) fn ended(&mut self) {
+        self.live.approvals.clear();
+        self.live.reply = None;
+    }
+
+    /// Whether it is kept while another thread is open: it runs, or has an error to show. Without
+    /// a run, its messages are loaded again when it opens.
+    pub(crate) fn keep(&mut self, running: bool) -> bool {
+        if !running {
+            self.messages.clear();
+            self.markdown.clear();
+            self.live.loaded = false;
+        }
+        running || self.error.is_some() && !self.live.load_failed
+    }
+
+    /// Removes an approval that was answered; whether it was waiting.
+    pub(crate) fn answer(&mut self, request_id: &str) -> bool {
+        let taken = self.take_approval(request_id);
+        if taken {
+            self.live.answered.insert(request_id.to_owned());
+        }
+        taken
+    }
+
+    fn take_approval(&mut self, request_id: &str) -> bool {
+        let before = self.live.approvals.len();
+        self.live
+            .approvals
+            .retain(|approval| approval.id != request_id);
+        self.live.approvals.len() < before
+    }
+
+    fn ask(&mut self, event: &AgentEvent) {
+        if let AgentEvent::Approval { id, title, detail } = event
+            && !self.live.answered.contains(id)
+        {
+            self.live.approvals.push(Approval {
+                id: id.clone(),
+                title: title.clone(),
+                detail: detail.clone(),
+            });
+        }
+    }
+
+    fn clear_turn(&mut self) {
+        self.activity.clear();
+        self.tool_lines.clear();
+        self.live.approvals.clear();
+    }
+
+    /// Applies the events that can be: the next ones, or a reply's start.
+    fn release(&mut self) {
+        while self.live.loaded
+            && let Some((&number, notification)) = self.live.held.first_key_value()
+        {
+            let included = number <= self.live.last_event;
+            if !included
+                && number != self.live.last_event + 1
+                && notification.event != AgentEvent::Started
+            {
+                return;
+            }
+            let notification = self.live.held.remove(&number);
+            if let Some(notification) = notification.filter(|_| !included) {
+                self.live.last_event = number;
+                self.apply(notification);
+            }
+        }
+    }
+
+    fn apply(&mut self, notification: AgentNotification) {
+        let id = notification.message_id;
+        if notification.event == AgentEvent::Started {
+            self.clear_turn();
+            // The empty reply shown since the message was sent has no id yet.
+            if let Some(reply) = self.messages.last_mut().filter(|message| {
+                matches!(message.role, MessageRole::Assistant)
+                    && message.status == MessageStatus::Streaming
+                    && message.id.is_empty()
+            }) {
+                reply.id.clone_from(&id);
+            }
+            self.live.incomplete = self.messages.last().is_none_or(|last| last.id != id);
+            self.live.reply = Some(id);
+            return;
+        }
+        // Said late by an earlier reply.
+        if self.live.reply.as_ref() != Some(&id) {
+            return;
+        }
+        let reply = self
+            .messages
+            .last_mut()
+            .filter(|message| message.id == id && message.status == MessageStatus::Streaming);
+        match notification.event {
+            AgentEvent::Delta { text } => {
+                if let Some(reply) = reply {
+                    reply.content.push_str(&text);
+                }
+            }
+            AgentEvent::Rewritten { text } => {
+                if let Some(reply) = reply {
+                    reply.content = text;
+                    self.parse_last();
+                }
+            }
+            AgentEvent::AttentionResolved { id } => {
+                self.take_approval(&id);
+            }
+            event @ AgentEvent::Approval { .. } => self.ask(&event),
+            event => self.add_activity(&event),
+        }
+    }
+}

@@ -2,6 +2,7 @@
 // Each test binary uses only some of these helpers.
 #![allow(dead_code)]
 
+pub mod claude;
 pub mod window;
 
 use std::path::PathBuf;
@@ -10,6 +11,19 @@ use iced::Task;
 use iced::futures::StreamExt;
 use iced_runtime::Action;
 use talo_app::{App, Message};
+use talo_core::agents::AgentEvent;
+use talo_core::services::agent::AgentNotification;
+
+/// `event` as the next one of the open thread's last reply.
+pub fn next_event(app: &App, event: AgentEvent) -> Message {
+    let chat = app.chat().expect("a thread is open");
+    Message::Agent(AgentNotification {
+        conversation_id: chat.conversation.id.clone(),
+        message_id: chat.messages.last().map(|reply| reply.id.clone()).unwrap_or_default(),
+        number: chat.last_event() + 1,
+        event,
+    })
+}
 
 /// Runs a task the way iced would and feeds every message it produces back into `update`.
 pub async fn run(app: &mut App, task: Task<Message>) {

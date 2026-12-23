@@ -13,6 +13,7 @@ use talo_app::{App, Body, ComposerAction, Message, MessageLayout, message_layout
 use talo_core::Core;
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Message as ChatMessage, MessageRole, MessageStatus};
+use talo_core::services::turns::ThreadSnapshot;
 use tempfile::tempdir;
 
 fn type_text(app: &mut App) {
@@ -52,7 +53,7 @@ async fn open_with(messages: Vec<ChatMessage>) -> (tempfile::TempDir, App) {
         &mut app,
         Message::MessagesLoaded {
             conversation_id: chat.id,
-            result: Ok(messages),
+            result: Ok(messages.into()),
         },
     )
     .await;
@@ -96,17 +97,9 @@ async fn s4_a_streaming_reply_is_parsed_again_as_it_grows() {
     ])
     .await;
     assert!(app.chat().unwrap().markdown(1).is_empty());
-    let id = app.chat().unwrap().conversation.id.clone();
 
-    for delta in ["Mirá:\n\n```toml\n", "a = 1\n", "```\n"] {
-        send(
-            &mut app,
-            Message::Agent {
-                conversation_id: id.clone(),
-                event: AgentEvent::Delta { text: delta.into() },
-            },
-        )
-        .await;
+    for text in ["Mirá:\n\n```toml\n", "a = 1\n", "```\n"] {
+        delta(&mut app, text).await;
     }
     // Short deltas wait for the flush tick (see the batching test below).
     send(&mut app, Message::FlushMarkdown).await;
@@ -171,15 +164,8 @@ async fn s4_the_send_button_is_enabled_only_when_a_message_can_be_sent() {
 
 /// Sends `text` as one `Delta` of the open conversation's run.
 async fn delta(app: &mut App, text: &str) {
-    let id = app.chat().unwrap().conversation.id.clone();
-    send(
-        app,
-        Message::Agent {
-            conversation_id: id,
-            event: AgentEvent::Delta { text: text.into() },
-        },
-    )
-    .await;
+    let next = common::next_event(app, AgentEvent::Delta { text: text.into() });
+    send(app, next).await;
 }
 
 #[tokio::test]
@@ -217,14 +203,19 @@ async fn s4_small_deltas_are_parsed_in_batches_and_the_last_render_equals_a_full
     // Completion reloads the saved messages, which are parsed in full.
     let id = app.chat().unwrap().conversation.id.clone();
     let done = format!("{content} **fin**");
+    let last_event = app.chat().unwrap().last_event() + 1;
     send(
         &mut app,
         Message::MessagesLoaded {
             conversation_id: id,
-            result: Ok(vec![
-                message(1, MessageRole::User, "hola", MessageStatus::Completed),
-                message(2, MessageRole::Assistant, &done, MessageStatus::Completed),
-            ]),
+            result: Ok(ThreadSnapshot {
+                last_event,
+                ..vec![
+                    message(1, MessageRole::User, "hola", MessageStatus::Completed),
+                    message(2, MessageRole::Assistant, &done, MessageStatus::Completed),
+                ]
+                .into()
+            }),
         },
     )
     .await;

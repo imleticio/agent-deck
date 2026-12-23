@@ -27,6 +27,8 @@ use talo_core::errors::AppError;
 use talo_core::models::{
     Conversation, Message as ChatMessage, MessageRole, MessageStatus, Project,
 };
+use talo_core::services::agent::AgentNotification;
+use talo_core::services::turns::ThreadSnapshot;
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
@@ -36,6 +38,7 @@ pub mod glass;
 pub mod haze;
 pub mod icons;
 pub mod instance;
+mod live;
 pub mod paste_dialog;
 pub mod reading;
 pub mod startup;
@@ -93,7 +96,8 @@ impl Sidebar {
     }
 }
 
-/// The conversation open in the central panel.
+/// A conversation as the central panel shows it. One that is not open is kept while it runs or has
+/// an error to show.
 #[derive(Debug, Clone)]
 pub struct Chat {
     pub conversation: Conversation,
@@ -103,10 +107,11 @@ pub struct Chat {
     pub activity: Vec<String>,
     /// The line in `activity` of each tool of the current run, by tool id.
     tool_lines: HashMap<String, usize>,
-    /// Why the messages could not be loaded or sent.
+    /// Why the messages could not be loaded or sent. Of one that was sent, it stays until the next.
     pub error: Option<String>,
     /// The parsed markdown of each message, by index (see [`Chat::body`]).
     markdown: Vec<Parsed>,
+    live: live::Live,
 }
 
 /// A message's markdown as last parsed, and how many bytes of its content that parse covers.
@@ -266,7 +271,7 @@ pub enum Message {
     Open(String),
     MessagesLoaded {
         conversation_id: String,
-        result: Result<Vec<ChatMessage>, String>,
+        result: Result<ThreadSnapshot, String>,
     },
     /// An action in the message field.
     Edit(text_editor::Action),
@@ -277,11 +282,8 @@ pub enum Message {
     /// Esc, unless a focused terminal takes it: cancels a paste that asks, else stops the reply if
     /// the message field is empty.
     Escape,
-    /// An event from the `send_with_context` callback.
-    Agent {
-        conversation_id: String,
-        event: AgentEvent,
-    },
+    /// An event from the `send_with_context` callback, of any conversation.
+    Agent(AgentNotification),
     /// `Approve` or `Decline` in an approval card.
     Respond {
         conversation_id: String,
@@ -446,6 +448,8 @@ pub struct App {
     core: Option<Core>,
     sidebar: Sidebar,
     chat: Option<Chat>,
+    /// The conversations not open that run or have an error to show, by id.
+    background: HashMap<String, Chat>,
     /// The draft, shown when no conversation is open (at startup and after `New thread`).
     draft: Option<Draft>,
     /// The draft's first message while its conversation is created (given back if it fails).
@@ -460,8 +464,6 @@ pub struct App {
     loading: HashMap<String, usize>,
     /// Conversations with a run in progress, with the text sent (given back if the send fails).
     running: HashMap<String, String>,
-    /// What the runs wait to be allowed to do, by conversation id, oldest first.
-    approvals: HashMap<String, Vec<Approval>>,
     /// When the last approval was answered (see [`ANSWER_PAUSE`]).
     answered: Option<Instant>,
     agent_error: Option<String>,
@@ -589,13 +591,13 @@ impl App {
             core: None,
             sidebar: Sidebar::default(),
             chat: None,
+            background: HashMap::new(),
             draft: None,
             creating: None,
             composer: text_editor::Content::new(),
             unsent: HashMap::new(),
             loading: HashMap::new(),
             running: HashMap::new(),
-            approvals: HashMap::new(),
             answered: None,
             agent_error: None,
             sidebar_error: None,
@@ -728,14 +730,11 @@ impl App {
                         self.loading.remove(&conversation_id);
                     }
                 }
-                if let Some(chat) = self.open_chat(&conversation_id) {
+                let running = self.running.contains_key(&conversation_id);
+                if let Some(chat) = self.chat_mut(&conversation_id) {
                     match result {
-                        Ok(mut messages) => {
-                            messages.sort_by_key(|message| message.sequence);
-                            chat.messages = messages;
-                            chat.parse_markdown();
-                        }
-                        Err(error) => chat.error = Some(error),
+                        Ok(thread) => chat.load(thread, running),
+                        Err(error) => chat.load_failed(error),
                     }
                 }
             }
@@ -771,44 +770,18 @@ impl App {
                     },
                 );
             }
-            Message::Agent {
-                conversation_id,
-                event,
-            } => {
-                // Kept for every conversation, open or not: its run waits for the answer.
-                match &event {
-                    AgentEvent::Approval { id, title, detail }
-                        if self.running.contains_key(&conversation_id) =>
-                    {
-                        self.approvals
-                            .entry(conversation_id.clone())
-                            .or_default()
-                            .push(Approval {
-                                id: id.clone(),
-                                title: title.clone(),
-                                detail: detail.clone(),
-                            });
-                    }
-                    AgentEvent::AttentionResolved { id } => {
-                        self.take_approval(&conversation_id, id);
-                    }
-                    _ => {}
+            Message::Agent(notification) => {
+                let id = notification.conversation_id.clone();
+                let open = self.selected() == Some(id.as_str());
+                let Some(chat) = self.chat_mut(&id) else {
+                    return Task::none();
+                };
+                chat.receive(notification);
+                if open && chat.pending() >= REPARSE_BYTES {
+                    chat.parse_last();
                 }
-                if let Some(chat) = self.open_chat(&conversation_id) {
-                    match event {
-                        AgentEvent::Delta { text } => {
-                            if let Some(reply) = chat.messages.last_mut().filter(|message| {
-                                matches!(message.role, MessageRole::Assistant)
-                                    && message.status == MessageStatus::Streaming
-                            }) {
-                                reply.content.push_str(&text);
-                                if chat.pending() >= REPARSE_BYTES {
-                                    chat.parse_last();
-                                }
-                            }
-                        }
-                        event => chat.add_activity(&event),
-                    }
+                if chat.is_behind() && !self.loading.contains_key(&id) {
+                    return self.load_messages(id);
                 }
             }
             Message::Finished {
@@ -816,23 +789,30 @@ impl App {
                 error,
             } => {
                 let sent = self.running.remove(&conversation_id);
-                self.approvals.remove(&conversation_id);
                 if let (Some(_), Some(sent)) = (&error, sent) {
                     self.give_back(Some(&conversation_id), &sent);
                 }
-                let Some(chat) = self.open_chat(&conversation_id) else {
-                    return Task::none();
-                };
-                chat.error = error.map(|error| format!("Could not send the message: {error}"));
-                // Show what was saved, not what was streamed.
-                return self.load_messages(conversation_id);
+                let error = error.map(|error| format!("Could not send the message: {error}"));
+                if let Some(chat) = self.chat_mut(&conversation_id) {
+                    chat.ended();
+                    chat.error = error;
+                }
+                if self.selected() == Some(conversation_id.as_str()) {
+                    // Show what was saved, not what was streamed.
+                    return self.load_messages(conversation_id);
+                }
+                if let Some(chat) = self.background.remove(&conversation_id) {
+                    self.keep_chat(chat);
+                }
             }
             Message::Cancelled {
                 conversation_id,
                 error: Some(error),
             } => {
-                if let Some(chat) = self.open_chat(&conversation_id) {
-                    chat.error = Some(format!("Could not stop: {error}"));
+                if let Some(chat) = self.chat_mut(&conversation_id) {
+                    // It may have failed meanwhile: that error says more.
+                    chat.error
+                        .get_or_insert_with(|| format!("Could not stop: {error}"));
                 }
             }
             Message::Cancelled { error: None, .. } => {}
@@ -850,7 +830,10 @@ impl App {
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
-                if !self.take_approval(&conversation_id, &request_id) {
+                if !self
+                    .chat_mut(&conversation_id)
+                    .is_some_and(|chat| chat.answer(&request_id))
+                {
                     return Task::none();
                 }
                 self.answered = Some(Instant::now());
@@ -872,7 +855,7 @@ impl App {
                 conversation_id,
                 error: Some(error),
             } => {
-                if let Some(chat) = self.open_chat(&conversation_id) {
+                if let Some(chat) = self.chat_mut(&conversation_id) {
                     chat.error = Some(format!("The answer did not reach the agent: {error}"));
                 }
             }
@@ -884,7 +867,7 @@ impl App {
                 if self.core.is_some() {
                     self.screen = Screen::Chat;
                     self.keep_unsent();
-                    self.chat = None;
+                    self.leave_chat();
                     self.composer = self.unsent.remove(&None).unwrap_or_default();
                     self.notice = None;
                     let draft = self.draft.get_or_insert_default();
@@ -1338,20 +1321,6 @@ impl App {
             .is_none_or(|chat| chat.messages.is_empty() && !self.is_running())
     }
 
-    /// Removes an approval that is answered or no longer waits; whether it was there.
-    fn take_approval(&mut self, conversation_id: &str, request_id: &str) -> bool {
-        let Some(waiting) = self.approvals.get_mut(conversation_id) else {
-            return false;
-        };
-        let before = waiting.len();
-        waiting.retain(|approval| approval.id != request_id);
-        let taken = waiting.len() < before;
-        if waiting.is_empty() {
-            self.approvals.remove(conversation_id);
-        }
-        taken
-    }
-
     /// Keeps what is typed in the message field for when its conversation or the draft is shown
     /// again; the field is left empty.
     fn keep_unsent(&mut self) {
@@ -1396,7 +1365,22 @@ impl App {
         }
     }
 
-    /// Opens `conversation` in the central panel, with its unsent text; its project receives the
+    /// Closes the open conversation, if any; it is kept if there is something to come back to.
+    fn leave_chat(&mut self) {
+        if let Some(chat) = self.chat.take() {
+            self.keep_chat(chat);
+        }
+    }
+
+    /// Keeps `chat`, not open, while it runs or has an error to show.
+    fn keep_chat(&mut self, mut chat: Chat) {
+        let id = chat.conversation.id.clone();
+        if chat.keep(self.running.contains_key(&id)) {
+            self.background.insert(id, chat);
+        }
+    }
+
+    /// Opens `conversation` in the central panel as it was left, with its unsent text; its project receives the
     /// next new conversation. With the panel shown, its terminal is shown too, not focused.
     fn show_conversation(&mut self, conversation: Conversation) -> Task<Message> {
         self.selected_project = conversation.project_id.clone();
@@ -1405,14 +1389,17 @@ impl App {
             .unsent
             .remove(&Some(conversation.id.clone()))
             .unwrap_or_default();
-        self.chat = Some(Chat {
-            conversation,
-            messages: Vec::new(),
-            activity: Vec::new(),
-            tool_lines: HashMap::new(),
-            error: None,
-            markdown: Vec::new(),
-        });
+        self.leave_chat();
+        let mut chat = match self.background.remove(&conversation.id) {
+            Some(chat) => Chat {
+                conversation,
+                ..chat
+            },
+            None => Chat::new(conversation),
+        };
+        // Nothing was parsed while it was not open.
+        chat.parse_last();
+        self.chat = Some(chat);
         let end = self.reading.open();
         if self.terminal_visible {
             Task::batch([end, self.show_terminal(false)])
@@ -1471,11 +1458,12 @@ impl App {
         self.terminals.get(id)
     }
 
-    /// The open chat, if it is `conversation_id`; results for another conversation are dropped.
-    fn open_chat(&mut self, conversation_id: &str) -> Option<&mut Chat> {
-        self.chat
-            .as_mut()
-            .filter(|chat| chat.conversation.id == conversation_id)
+    /// The chat of `conversation_id`, open or kept; results for any other are dropped.
+    fn chat_mut(&mut self, conversation_id: &str) -> Option<&mut Chat> {
+        match &mut self.chat {
+            Some(chat) if chat.conversation.id == conversation_id => Some(chat),
+            _ => self.background.get_mut(conversation_id),
+        }
     }
 
     fn load_messages(&mut self, id: String) -> Task<Message> {
@@ -1486,7 +1474,8 @@ impl App {
         Task::perform(
             async move {
                 let result = core
-                    .list_messages(id.clone())
+                    .agents()
+                    .thread(id.clone())
                     .await
                     .map_err(|error| format!("Could not load the messages: {error}"));
                 (id, result)
@@ -1560,9 +1549,7 @@ impl App {
             });
         }
         chat.parse_markdown();
-        chat.activity.clear();
-        chat.tool_lines.clear();
-        chat.error = None;
+        chat.sent();
         let end = self.reading.go_to_end();
         self.running.insert(id.clone(), content.clone());
         Task::batch([end, Task::stream(run_agent(core, id, content, directory))])
@@ -2445,9 +2432,11 @@ impl App {
 
     /// What the agent of a conversation waits to be allowed to do, oldest first.
     pub fn approvals(&self, conversation_id: &str) -> &[Approval] {
-        self.approvals
-            .get(conversation_id)
-            .map_or(&[], Vec::as_slice)
+        self.chat
+            .iter()
+            .chain(self.background.values())
+            .find(|chat| chat.conversation.id == conversation_id)
+            .map_or(&[], Chat::approvals)
     }
 
     /// What the round button of the message field does now: stop the running reply, or send
@@ -2573,7 +2562,8 @@ impl App {
     /// the agent is ready, `failed` when it cannot be used.
     pub fn agent_dot(&self) -> iced::Color {
         let p = self.palette;
-        if !self.approvals.is_empty() {
+        let mut chats = self.chat.iter().chain(self.background.values());
+        if chats.any(|chat| !chat.approvals().is_empty()) {
             return p.approval;
         }
         match self.agent_state() {
@@ -2894,10 +2884,7 @@ fn run_agent(
             }
             core.agents()
                 .send_with_context(id, content, None, context, move |update| {
-                    let _ = events.unbounded_send(Message::Agent {
-                        conversation_id: update.conversation_id,
-                        event: update.event,
-                    });
+                    let _ = events.unbounded_send(Message::Agent(update));
                 })
                 .await
         };

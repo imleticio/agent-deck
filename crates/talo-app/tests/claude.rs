@@ -228,14 +228,12 @@ async fn ca5_a_double_click_does_not_answer_the_next_request() {
     send(&mut app, Message::Open(id.clone())).await;
     let mut sending = start(&mut app, "pide permiso");
     until_asked(&mut app, id, &mut sending).await;
-    let _ = app.update(Message::Agent {
-        conversation_id: id.clone(),
-        event: AgentEvent::Approval {
-            id: "second".into(),
-            title: "Run this command?".into(),
-            detail: "rm -rf build".into(),
-        },
-    });
+    let second = AgentEvent::Approval {
+        id: "second".into(),
+        title: "Run this command?".into(),
+        detail: "rm -rf build".into(),
+    };
+    let _ = app.update(common::next_event(&app, second));
     let both = app.approvals(id).to_vec();
     assert_eq!(both.len(), 2);
 
@@ -245,12 +243,10 @@ async fn ca5_a_double_click_does_not_answer_the_next_request() {
     assert_eq!(app.approvals(id), &both[1..]);
 
     // Withdrawn by the agent: the card goes away.
-    let _ = app.update(Message::Agent {
-        conversation_id: id.clone(),
-        event: AgentEvent::AttentionResolved {
-            id: "second".into(),
-        },
-    });
+    let withdrawn = AgentEvent::AttentionResolved {
+        id: "second".into(),
+    };
+    let _ = app.update(common::next_event(&app, withdrawn));
     assert!(app.approvals(id).is_empty());
     finish(&mut app, sending).await;
 }
@@ -258,13 +254,14 @@ async fn ca5_a_double_click_does_not_answer_the_next_request() {
 #[tokio::test]
 async fn an_approval_of_a_chat_that_is_not_running_is_ignored() {
     let (_dir, _core, mut app, ids) = chats(&["A"]).await;
-    let _ = app.update(Message::Agent {
-        conversation_id: ids[0].clone(),
-        event: AgentEvent::Approval {
-            id: "late".into(),
-            title: "Run this command?".into(),
-            detail: "ls".into(),
-        },
-    });
+    send(&mut app, Message::Open(ids[0].clone())).await;
+    let sending = start(&mut app, "hola");
+    finish(&mut app, sending).await;
+    let late = AgentEvent::Approval {
+        id: "late".into(),
+        title: "Run this command?".into(),
+        detail: "ls".into(),
+    };
+    let _ = app.update(common::next_event(&app, late));
     assert!(app.approvals(&ids[0]).is_empty());
 }

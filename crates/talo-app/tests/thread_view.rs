@@ -28,6 +28,7 @@ async fn update(app: &mut App, message: Message) {
     run(app, task).await;
 }
 
+/// An empty message is a reply that did not say anything yet.
 async fn thread(messages: &[(MessageRole, &str)]) -> (TempDir, App) {
     thread_in(WINDOW, messages).await
 }
@@ -52,14 +53,18 @@ async fn thread_in(window: Size, messages: &[(MessageRole, &str)]) -> (TempDir, 
             sequence: index as i64 + 1,
             role: *role,
             content: (*content).into(),
-            status: MessageStatus::Completed,
+            status: if content.is_empty() {
+                MessageStatus::Streaming
+            } else {
+                MessageStatus::Completed
+            },
             created_at: String::new(),
             updated_at: String::new(),
         })
-        .collect();
+        .collect::<Vec<_>>();
     let loaded = Message::MessagesLoaded {
         conversation_id: thread.id,
-        result: Ok(messages),
+        result: Ok(messages.into()),
     };
     update(&mut app, loaded).await;
     (dir, app)
@@ -197,19 +202,15 @@ async fn hu27_ca4_the_send_circle_is_32_px_and_needs_text() {
 
 #[tokio::test]
 async fn hu27_ca8_the_texts_of_a_run_and_of_the_terminal_are_in_english() {
-    let (_dir, mut app) = thread(&[]).await;
+    let (_dir, mut app) = thread(&[(MessageRole::Assistant, "")]).await;
     let id = app.selected().unwrap().to_owned();
     let task = |label: &str| AgentTask {
         id: label.into(),
         label: label.into(),
         state: "pending".into(),
     };
-    let tasks = Message::Agent {
-        conversation_id: id.clone(),
-        event: AgentEvent::Tasks {
-            tasks: vec![task("a"), task("b")],
-        },
-    };
+    let tasks = vec![task("a"), task("b")];
+    let tasks = common::next_event(&app, AgentEvent::Tasks { tasks });
     update(&mut app, tasks).await;
     assert!(text_at(&app, "Tasks: a, b").is_some());
     let failed = Message::Cancelled {
