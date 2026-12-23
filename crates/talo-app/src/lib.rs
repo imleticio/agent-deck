@@ -34,6 +34,7 @@ pub mod glass;
 pub mod haze;
 pub mod icons;
 pub mod styles;
+pub mod title_bar;
 
 use icons::{Icon, icon};
 pub mod theme;
@@ -285,7 +286,7 @@ pub enum Message {
     },
     /// A click on a project header (`None`: on `Sin proyecto`).
     SelectProject(Option<String>),
-    /// The `New chat` row, Cmd+N or the folded sidebar's chat icon: open the [`Draft`].
+    /// The `New chat` row, or Cmd+N: open the [`Draft`].
     NewConversation,
     /// A click on the draft's repository control: open the folder picker.
     PickRepository,
@@ -303,8 +304,20 @@ pub enum Message {
     ToggleTerminal,
     /// An event of a terminal session, routed to it by its id.
     Terminal(talo_terminal::Event),
-    /// The sidebar's top button: fold it to its icon column or unfold it.
+    /// Cmd+B or the top bar's button: hide the sidebar, or show it with its last width.
     ToggleSidebar,
+    /// The mouse was pressed on the sidebar's edge.
+    SidebarGrabbed,
+    /// The grabbed edge moved to this x of the window.
+    SidebarDragged(f32),
+    /// The grabbed edge was released: its width is kept, or under 208 px the sidebar is hidden.
+    SidebarReleased,
+    /// The window's size (at opening and when it changes).
+    WindowResized(iced::window::Id, iced::Size),
+    /// The top bar was pressed: the window follows the mouse.
+    DragWindow,
+    /// A double click on the top bar, as on a macOS title bar.
+    ZoomWindow,
     /// The window opened: with glass, the effect view goes behind it.
     WindowOpened(iced::window::Id),
     /// [`glass::install`] returned: on an error the app falls back to the solid sidebar.
@@ -313,10 +326,10 @@ pub enum Message {
     Link(markdown::Uri),
     /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
     FlushMarkdown,
-    /// The sidebar's `Settings`: show the Settings screen in the card.
+    /// The sidebar's `Settings`: show the Settings screen in place of the chat.
     OpenSettings,
-    /// The unfolded sidebar's `Chat`: back to the open chat (or draft) from Settings.
-    ShowChat,
+    /// `Settings` again: back to the open chat (or draft).
+    CloseSettings,
     /// Settings' `Choose image`: open the file picker (images only).
     PickBackground,
     /// The file picker closed: the chosen image, or `None` if cancelled.
@@ -342,7 +355,7 @@ pub enum Message {
     OpacityReleased,
     /// A write of `preferences.json` ended (`false`: it failed).
     PreferenceSaved(bool),
-    /// The haze layer of the central card (inside its border) got this logical size.
+    /// The haze layer of the chat side of the window got this logical size.
     CardResized(iced::Size),
     /// The haze layer of the Settings preview got this logical size.
     PreviewResized(iced::Size),
@@ -363,7 +376,7 @@ pub enum Message {
     HazeRendered(haze::Key, Option<iced::widget::image::Handle>),
 }
 
-/// What the central card shows.
+/// What the chat side of the window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Screen {
     /// The open conversation or the draft.
@@ -464,12 +477,15 @@ pub struct App {
     theme: iced::Theme,
     /// Talo's tokens for the widget styles: the palette of `theme`.
     palette: &'static theme::Palette,
-    sidebar_expanded: bool,
+    /// The sidebar's edge is grabbed; its x once it moved. The width in use while it lasts.
+    sidebar_drag: Option<Option<f32>>,
+    window_id: Option<iced::window::Id>,
+    window_size: iced::Size,
     /// The startup agent check answered (`AgentStatus`).
     agent_checked: bool,
     /// What is behind the content: the macOS glass or the solid sidebar color.
     backdrop: glass::Backdrop,
-    /// What the card shows: the chat or Settings.
+    /// What the chat side shows: the chat or Settings.
     screen: Screen,
     /// The chat background preference, as in `<data_dir>/preferences.json`.
     chat_background: background::Preference,
@@ -566,7 +582,9 @@ impl App {
             error: None,
             theme: theme::Mode::default().theme(),
             palette: theme::Mode::default().palette(),
-            sidebar_expanded: true,
+            sidebar_drag: None,
+            window_id: None,
+            window_size: WINDOW_SIZE,
             agent_checked: false,
             backdrop: glass::Backdrop::default(),
             screen: Screen::Chat,
@@ -936,13 +954,50 @@ impl App {
                     session.set_focused(false);
                 }
             }
-            Message::ToggleSidebar => self.sidebar_expanded = !self.sidebar_expanded,
+            Message::ToggleSidebar => {
+                self.sidebar_drag = None;
+                return self.change_background(|preference| {
+                    preference.sidebar_visible = !preference.sidebar_visible;
+                });
+            }
+            Message::SidebarGrabbed => self.sidebar_drag = Some(None),
+            Message::SidebarDragged(x) => {
+                if let Some(drag) = &mut self.sidebar_drag {
+                    *drag = Some(x);
+                }
+            }
+            Message::SidebarReleased => {
+                if let Some(Some(x)) = self.sidebar_drag.take() {
+                    let width = self.sidebar_fit(x) as u16;
+                    return self.change_background(|preference| {
+                        if x < f32::from(background::SIDEBAR_MIN) {
+                            preference.sidebar_visible = false;
+                        } else {
+                            preference.sidebar_width = width;
+                        }
+                    });
+                }
+            }
+            Message::WindowResized(id, size) => {
+                self.window_size = size;
+                // AppKit puts its buttons back when the window changes size.
+                return iced::window::run(id, title_bar::center_buttons).discard();
+            }
+            Message::DragWindow => {
+                return self.window_id.map_or_else(Task::none, iced::window::drag);
+            }
+            Message::ZoomWindow => {
+                return self
+                    .window_id
+                    .map_or_else(Task::none, iced::window::toggle_maximize);
+            }
             Message::Link(_) | Message::GlassInstalled(Ok(())) => {}
             Message::GlassInstalled(Err(reason)) => {
                 eprintln!("{}", glass::failure(&reason));
                 self.backdrop = glass::Backdrop::Solid;
             }
             Message::WindowOpened(id) => {
+                self.window_id = Some(id);
                 let scale = iced::window::scale_factor(id).map(Message::ScaleFactor);
                 if self.backdrop == glass::Backdrop::Glass {
                     return Task::batch([
@@ -958,7 +1013,7 @@ impl App {
                 }
             }
             Message::OpenSettings => self.screen = Screen::Settings,
-            Message::ShowChat => self.screen = Screen::Chat,
+            Message::CloseSettings => self.screen = Screen::Chat,
             Message::PickBackground => {
                 if self.core.is_some() && !self.background_busy {
                     self.background_busy = true;
@@ -1162,7 +1217,7 @@ impl App {
         iced::exit()
     }
 
-    /// The hazes wanted now: the card's, the preview's and the sidebar glow.
+    /// The hazes wanted now: the chat's, the preview's and the sidebar glow.
     fn wanted_hazes(&self) -> [Option<haze::Key>; 3] {
         [
             self.haze_key(),
@@ -1485,6 +1540,15 @@ impl App {
             iced::window::Event::Rescaled(scale) => Some(Message::ScaleFactor(scale)),
             _ => None,
         }));
+        subscriptions.push(iced::window::events().filter_map(|(id, event)| match event {
+            iced::window::Event::Opened { size, .. } | iced::window::Event::Resized(size) => {
+                Some(Message::WindowResized(id, size))
+            }
+            _ => None,
+        }));
+        if self.sidebar_drag.is_some() {
+            subscriptions.push(iced::event::listen_with(drag_event));
+        }
         Subscription::batch(subscriptions)
     }
 
@@ -1525,7 +1589,7 @@ impl App {
         }
     }
 
-    /// What the sidebar and the card's margins sit on: Talo's glass tint, or the solid `sidebar`.
+    /// What the sidebar sits on: the glass tint, or the solid `sidebar`.
     fn sidebar_surface(&self) -> styles::Surface {
         match self.backdrop {
             glass::Backdrop::Glass => styles::Surface {
@@ -1542,7 +1606,7 @@ impl App {
         }
     }
 
-    /// The fill of the window under the sidebar and around the central card.
+    /// The fill of the window under the sidebar.
     pub fn shell_fill(&self) -> iced::Color {
         self.sidebar_surface().fill()
     }
@@ -1552,136 +1616,135 @@ impl App {
         self.theme.clone()
     }
 
+    /// The sidebar (unless hidden), a 1-px line, and the chat or Settings on the rest of the
+    /// window. The line is grabbed on a strip of [`EDGE_GRIP`] over it.
     pub fn view(&self) -> Element<'_, Message> {
         let p = self.palette;
-        // The haze under the card's content, inside its 1-px border.
-        let haze = container(haze_layer(
+        let surface = self.sidebar_surface();
+        let haze = haze_layer(
             self.shown_haze(self.haze_key()),
-            theme::RADIUS_2XL - 1.0,
+            0.0,
             Message::CardResized,
-        ))
-        .padding(1);
-        let card = container(iced::widget::stack![haze, self.panel_view()])
-            .style(styles::card(p))
+        );
+        let main = container(iced::widget::stack![haze, self.panel_view()])
+            .id("main")
+            .style(styles::pane(p))
             .width(Fill)
             .height(Fill);
-        container(row![
-            self.sidebar_view(),
-            container(card).padding(Padding {
-                top: 8.0,
-                right: 12.0,
-                bottom: 12.0,
-                left: 0.0,
-            })
-        ])
-        .style(styles::shell(p, self.sidebar_surface()))
-        .width(Fill)
-        .height(Fill)
+        let content: Element<'_, Message> = match self.sidebar_width() {
+            Some(width) => {
+                let edge = iced::widget::mouse_area(space().width(EDGE_GRIP).height(Fill))
+                    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                    .on_press(Message::SidebarGrabbed)
+                    // A click too quick for [`drag_event`]'s subscription still ends here.
+                    .on_release(Message::SidebarReleased);
+                iced::widget::stack![
+                    row![
+                        self.sidebar_view(width),
+                        rule::vertical(1).style(styles::divider(surface.on(p.sidebar_border))),
+                        main
+                    ],
+                    row![space().width(width - (EDGE_GRIP - 1.0) / 2.0), edge],
+                ]
+                .into()
+            }
+            None => main.into(),
+        };
+        container(content)
+            .style(styles::shell(p, surface))
+            .width(Fill)
+            .height(Fill)
+            .into()
+    }
+
+    /// `content` in a bar of [`TOP_BAR`] that moves the window. `leftmost`: it is under the
+    /// window's buttons, so it starts after them.
+    fn top_bar<'a>(
+        &self,
+        leftmost: bool,
+        content: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        iced::widget::mouse_area(
+            container(content)
+                .width(Fill)
+                .height(TOP_BAR)
+                .align_y(Center)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 12.0,
+                    bottom: 0.0,
+                    left: if leftmost { WINDOW_BUTTONS } else { 24.0 },
+                }),
+        )
+        .on_press(Message::DragWindow)
+        .on_double_click(Message::ZoomWindow)
         .into()
     }
 
-    /// Talo's `talo-sidebar`, on the window background: the fold button, the sections, then
-    /// (unfolded) `Projects` and `Recent chats`, and at the bottom the agent's status line and
-    /// `Settings`. Folded, it is the column of icons.
-    fn sidebar_view(&self) -> Element<'_, Message> {
+    /// The button that hides or shows the sidebar (Cmd+B).
+    fn sidebar_toggle(&self, kind: Icon) -> Element<'_, Message> {
+        container(nav_button(
+            self.palette,
+            self.sidebar_surface(),
+            kind,
+            None,
+            false,
+            Some(Message::ToggleSidebar),
+        ))
+        .id("sidebar-toggle")
+        .into()
+    }
+
+    /// The top bar's share of the window's buttons and the button that hides the sidebar, then
+    /// `Projects` and `Recent chats`, and at the bottom the agent's status line and `Settings`.
+    fn sidebar_view(&self, width: f32) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
-        let expanded = self.sidebar_expanded;
-        let label = |name| expanded.then_some(name);
-        let fold = if expanded {
-            Icon::PanelClose
-        } else {
-            Icon::PanelOpen
-        };
-        let mut sidebar = column![
-            container(nav_button(
-                p,
-                surface,
-                fold,
-                None,
-                false,
-                Some(Message::ToggleSidebar)
-            ))
-            .height(40)
-            .padding([0, 8])
-            .align_y(Center),
-            column![
-                // `Chat` is active unless Settings is open, and goes back to the chat. Folded,
-                // its icon stands for `New chat` (CA1 of #18).
-                nav_button(
-                    p,
-                    surface,
-                    Icon::Chat,
-                    label("Chat"),
-                    self.screen == Screen::Chat,
-                    Some(if expanded {
-                        Message::ShowChat
-                    } else {
-                        Message::NewConversation
-                    })
-                ),
-                nav_button(
-                    p,
-                    surface,
-                    Icon::Repository,
-                    label("Repository"),
-                    false,
-                    None
-                ),
-                nav_button(p, surface, Icon::Agents, label("Agents"), false, None),
-                nav_button(p, surface, Icon::Projects, label("Projects"), false, None),
-            ]
-            .spacing(4)
-            .padding([0, 8]),
-        ];
-        sidebar = if expanded {
-            sidebar.push(
-                scrollable(self.sidebar_details())
-                    .style(styles::scrollbar(p))
-                    .height(Fill),
-            )
-        } else {
-            sidebar.push(space::vertical())
-        };
-
-        let mut status = row![
+        let in_settings = self.screen == Screen::Settings;
+        let status = row![
             container(space())
                 .width(6)
                 .height(6)
-                .style(styles::dot(self.agent_dot()))
+                .style(styles::dot(self.agent_dot())),
+            text(self.agent_label()).size(12)
         ]
         .spacing(21)
         .align_y(Center);
-        if expanded {
-            status = status.push(text(self.agent_label()).size(12));
-        }
-        let mut bottom = column![];
-        if expanded {
-            bottom = bottom
-                .push(rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))));
-        }
-        bottom = bottom
-            .push(
-                container(status)
-                    .height(32)
-                    .padding([0, 13])
-                    .align_y(Center)
-                    .style(styles::tinted(p.muted_foreground)),
-            )
-            .push(nav_button(
+        let bottom = column![
+            rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))),
+            container(status)
+                .height(32)
+                .padding([0, 13])
+                .align_y(Center)
+                .style(styles::tinted(p.muted_foreground)),
+            nav_button(
                 p,
                 surface,
                 Icon::Settings,
-                label("Settings"),
-                self.screen == Screen::Settings,
-                Some(Message::OpenSettings),
-            ));
-        sidebar = sidebar.push(container(bottom).padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 8.0,
-            left: 8.0,
-        }));
+                Some("Settings"),
+                in_settings,
+                Some(if in_settings {
+                    Message::CloseSettings
+                } else {
+                    Message::OpenSettings
+                }),
+            )
+        ];
+        let sidebar = column![
+            self.top_bar(
+                true,
+                container(self.sidebar_toggle(Icon::PanelClose)).align_right(Fill)
+            ),
+            scrollable(self.sidebar_details(sidebar_title_chars(width)))
+                .style(styles::scrollbar(p))
+                .height(Fill),
+            container(bottom).padding(Padding {
+                top: 0.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 8.0,
+            })
+        ];
         // Talo's `.talo-sidebar[data-has-haze]::before`, under the sidebar's contents.
         let glow = haze_layer(
             self.shown_haze(self.sidebar_glow_key()),
@@ -1689,17 +1752,14 @@ impl App {
             Message::SidebarResized,
         );
         container(iced::widget::stack![glow, sidebar])
-            .width(if expanded {
-                SIDEBAR_EXPANDED
-            } else {
-                SIDEBAR_FOLDED
-            })
+            .id("sidebar")
+            .width(width)
             .height(Fill)
             .into()
     }
 
-    /// The unfolded sidebar's `Projects` and `Recent chats`.
-    fn sidebar_details(&self) -> Element<'_, Message> {
+    /// `Projects` and `Recent chats`, their titles cut to `title_chars`.
+    fn sidebar_details(&self, title_chars: usize) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
         let heading = |label| {
@@ -1736,7 +1796,7 @@ impl App {
                 button(
                     row![
                         icon(Icon::Folder, 14.0, color),
-                        text(truncate(&entry.project.name, SIDEBAR_TITLE_CHARS)).size(12)
+                        text(truncate(&entry.project.name, title_chars)).size(12).wrapping(text::Wrapping::None)
                     ]
                     .spacing(8)
                     .align_y(Center),
@@ -1769,20 +1829,27 @@ impl App {
                 .into_iter()
                 .map(|conversation| {
                     let waiting = !self.approvals(&conversation.id).is_empty();
-                    chat_row(p, surface, conversation, self.selected(), waiting)
+                    chat_row(
+                        p,
+                        surface,
+                        conversation,
+                        self.selected(),
+                        waiting,
+                        title_chars,
+                    )
                 }),
         );
-        column![projects, space().height(32), recent]
+        column![projects, space().height(24), recent]
             .padding(Padding {
-                top: 36.0,
-                right: 20.0,
+                top: 8.0,
+                right: 16.0,
                 bottom: 4.0,
-                left: 20.0,
+                left: 16.0,
             })
             .into()
     }
 
-    /// Inside the central card: the chat (or the banners), then the terminal panel (Cmd+J).
+    /// The top bar, the chat, Settings or the banners, then the terminal panel (Cmd+J).
     fn panel_view(&self) -> Element<'_, Message> {
         let p = self.palette;
         let banners: Vec<&str> = [&self.agent_error, &self.sidebar_error, &self.notice]
@@ -1800,7 +1867,17 @@ impl App {
             )
             .into(),
         };
-        let mut panel = column![container(center).padding([16, 24]).height(Fill)];
+        let mut panel = column![
+            self.panel_bar(),
+            container(center)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 24.0,
+                    bottom: 16.0,
+                    left: 24.0,
+                })
+                .height(Fill)
+        ];
         if let Some(session) = self
             .selected()
             .filter(|_| {
@@ -1827,24 +1904,47 @@ impl App {
         panel.into()
     }
 
-    /// Talo's chat page: the header, the messages in a centered column of [`CHAT_WIDTH`], and
+    /// The top bar over the chat: its title, then its repo and branch; `Settings` over Settings.
+    /// With the sidebar hidden, the button that shows it goes first.
+    fn panel_bar(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let hidden = self.sidebar_width().is_none();
+        let mut bar = row![].spacing(12).align_y(Center);
+        if hidden {
+            bar = bar.push(self.sidebar_toggle(Icon::PanelOpen));
+        }
+        let title = |title| {
+            text(title)
+                .size(14)
+                .font(medium())
+                .wrapping(text::Wrapping::None)
+        };
+        if self.screen == Screen::Settings {
+            bar = bar.push(title("Settings"));
+        } else if let Some(chat) = &self.chat {
+            bar = bar.push(container(title(&chat.conversation.title)).clip(true));
+            if let Some(location) = location(&chat.conversation) {
+                bar = bar.push(
+                    container(
+                        row![
+                            icon(Icon::Branch, 12.0, p.muted_foreground),
+                            text(location).size(12).wrapping(text::Wrapping::None)
+                        ]
+                        .spacing(6)
+                        .align_y(Center),
+                    )
+                    .clip(true)
+                    .style(styles::tinted(p.muted_foreground)),
+                );
+            }
+        }
+        container(self.top_bar(hidden, bar)).id("top-bar").into()
+    }
+
+    /// Talo's chat page: the messages in a centered column of [`CHAT_WIDTH`], and
     /// below them the banners (`banners`, then the chat's own error) over the message field.
     fn chat_view<'a>(&'a self, chat: &'a Chat, banners: Vec<&'a str>) -> Element<'a, Message> {
         let p = self.palette;
-        let mut header = column![text(&chat.conversation.title).size(14).font(medium())].spacing(4);
-        if let Some(location) = location(&chat.conversation) {
-            header = header.push(
-                container(
-                    row![
-                        icon(Icon::Branch, 12.0, p.muted_foreground),
-                        text(location).size(12)
-                    ]
-                    .spacing(6)
-                    .align_y(Center),
-                )
-                .style(styles::tinted(p.muted_foreground)),
-            );
-        }
         let mut messages = column![].spacing(24);
         for (index, message) in chat.messages.iter().enumerate() {
             messages = messages.push(self.message_view(chat, index, message));
@@ -1862,7 +1962,6 @@ impl App {
         bottom = bottom.extend(self.approval_view(&chat.conversation.id));
         bottom = bottom.push(self.composer_view());
         column![
-            centered(header),
             scrollable(centered(messages.padding(Padding {
                 top: 12.0,
                 right: 0.0,
@@ -1952,7 +2051,7 @@ impl App {
             .into()
     }
 
-    /// Talo's `settings-page.tsx` in the card: `Appearance` and its `Haze background` section
+    /// Talo's `settings-page.tsx`: `Appearance` and its `Haze background` section
     /// (choose / remove the image; with one, `Show in chat`, the two intensities and the preview),
     /// then Settings' message. Talo's `Translucent window` and `About Talo` are omitted.
     fn settings_view(&self) -> Element<'_, Message> {
@@ -2385,9 +2484,30 @@ impl App {
         }
     }
 
-    /// Whether the sidebar is unfolded (the default) or folded to its icon column.
-    pub fn sidebar_expanded(&self) -> bool {
-        self.sidebar_expanded
+    /// The sidebar's width now, `None` while it is hidden: the one being dragged or the saved one,
+    /// within what the window allows.
+    pub fn sidebar_width(&self) -> Option<f32> {
+        let preference = &self.chat_background;
+        let width = self
+            .sidebar_drag
+            .flatten()
+            .unwrap_or(f32::from(preference.sidebar_width));
+        preference
+            .sidebar_visible
+            .then(|| self.sidebar_fit(width))
+    }
+
+    /// `width` from 208 px to what leaves [`MAIN_MIN`] for the chat; 208 wins in a small window.
+    fn sidebar_fit(&self, width: f32) -> f32 {
+        let least = f32::from(background::SIDEBAR_MIN);
+        width
+            .min(self.window_size.width - MAIN_MIN)
+            .max(least)
+            .round()
+    }
+
+    pub fn window_size(&self) -> iced::Size {
+        self.window_size
     }
 
     /// The sidebar's status line, `<agent> · <state>`: `checking` until the startup check
@@ -2410,7 +2530,7 @@ impl App {
         self.error.as_deref()
     }
 
-    /// What the central card shows; `Settings` is highlighted in the sidebar while it is open.
+    /// What the chat side of the window shows; `Settings` is highlighted in the sidebar while it is open.
     pub fn screen(&self) -> Screen {
         self.screen
     }
@@ -2452,7 +2572,7 @@ impl App {
         self
     }
 
-    /// The haze the central card wants now: none without an image, a size or a scale factor,
+    /// The haze the chat side wants now: none without an image, a size or a scale factor,
     /// or with scope `empty` in a chat with messages. In a chat with messages it is the session
     /// variant, with the transcript gradient while the chat page is shown.
     pub fn haze_key(&self) -> Option<haze::Key> {
@@ -2562,8 +2682,25 @@ impl App {
 /// Shown above a terminal whose shell exited.
 pub const TERMINAL_CLOSED: &str = "La terminal terminó. Cmd+J dos veces abre otra.";
 
-/// Window shortcuts: Cmd+N opens a new draft and Cmd+J shows or hides the terminal (not
-/// on key repeat); Esc stops the run.
+/// While the sidebar's edge is grabbed: the mouse's moves and its release, wherever it is.
+pub fn drag_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::SidebarDragged(position.x))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::SidebarReleased)
+        }
+        _ => None,
+    }
+}
+
+/// Window shortcuts: Cmd+N opens a new draft, Cmd+J shows or hides the terminal and Cmd+B the
+/// sidebar (not on key repeat); Esc stops the run.
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -2581,7 +2718,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Stop)
 }
 
-/// Plain Cmd+N and Cmd+J (no Shift, Alt or Ctrl), by the key's latin letter so they work on any
+/// Plain Cmd+N, Cmd+J and Cmd+B (no Shift, Alt or Ctrl), by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
@@ -2594,12 +2731,13 @@ fn command_shortcut(
     match key.to_latin(physical_key)? {
         'n' => Some(Message::NewConversation),
         'j' => Some(Message::ToggleTerminal),
+        'b' => Some(Message::ToggleSidebar),
         _ => None,
     }
 }
 
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
-/// binding), Esc stops the run, Cmd+N opens a new draft, Cmd+J the terminal.
+/// binding), Esc stops the run, Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar.
 pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
         if let Some(message) = command_shortcut(&press.key, press.physical_key, press.modifiers) {
@@ -2839,10 +2977,20 @@ pub fn status_label(status: MessageStatus) -> Option<&'static str> {
     }
 }
 
-/// Width of the unfolded sidebar (Talo's `.talo-sidebar-slot[data-expanded]`: 14rem) and of the
-/// folded icon column (48 px).
-const SIDEBAR_EXPANDED: f32 = 224.0;
-const SIDEBAR_FOLDED: f32 = 48.0;
+/// The window's size at the first start.
+pub const WINDOW_SIZE: iced::Size = iced::Size::new(1100.0, 700.0);
+
+/// The least the chat keeps when the sidebar grows.
+const MAIN_MIN: f32 = 640.0;
+
+/// The strip over the sidebar's edge where it is grabbed.
+const EDGE_GRIP: f32 = 9.0;
+
+/// Height of the bar at the top of the window, shared with the macOS window buttons.
+pub const TOP_BAR: f32 = 52.0;
+
+/// Where the top bar's content starts after the window buttons (macOS draws them over it).
+const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") { 80.0 } else { 12.0 };
 
 /// Settings' note on `Translucent window`.
 pub const TRANSLUCENT_HINT: &str = "Applies after restarting agent-deck";
@@ -2850,8 +2998,11 @@ pub const TRANSLUCENT_HINT: &str = "Applies after restarting agent-deck";
 /// The sidebar's mark on a conversation whose agent waits for an answer.
 const NEEDS_APPROVAL: &str = "Needs approval";
 
-/// Characters of a sidebar title (project, conversation, branch) before it is cut with `…`.
-pub const SIDEBAR_TITLE_CHARS: usize = 20;
+/// Characters of a sidebar title (project, conversation, branch) before it is cut with `…`: what
+/// fits in a sidebar of `width`.
+pub fn sidebar_title_chars(width: f32) -> usize {
+    ((width - 70.0) / 6.2) as usize
+}
 
 /// `text` cut to `max_chars` characters (not bytes), the last one `…`; unchanged if it fits.
 /// iced 0.14 text has no ellipsis, so the sidebar cuts by characters.
@@ -2876,8 +3027,7 @@ fn medium() -> font::Font {
     }
 }
 
-/// A sidebar section, the fold button or `Settings`: 32 pt high, icon then label; without a
-/// label (folded sidebar, fold button) a 32 pt square.
+/// `Settings` or the sidebar button: 32 pt high, icon then label; without a label a 32 pt square.
 fn nav_button<'a>(
     p: &'static theme::Palette,
     surface: styles::Surface,
@@ -2919,9 +3069,10 @@ fn chat_row<'a>(
     conversation: &'a Conversation,
     selected: Option<&str>,
     needs_approval: bool,
+    title_chars: usize,
 ) -> Element<'a, Message> {
     let active = selected == Some(conversation.id.as_str());
-    let title = text(truncate(&conversation.title, SIDEBAR_TITLE_CHARS)).size(12);
+    let title = text(truncate(&conversation.title, title_chars)).size(12).wrapping(text::Wrapping::None);
     let title = if active { title.font(medium()) } else { title };
     // Talo's `ChatAgentMark`: OpenCode's mark once the chat has an OpenCode session, 12 pt in a
     // 14 pt box, `muted-foreground` at 65 %.
@@ -2951,7 +3102,7 @@ fn chat_row<'a>(
             container(
                 row![
                     icon(Icon::Branch, 14.0, branch_color),
-                    text(truncate(branch, SIDEBAR_TITLE_CHARS)).size(11)
+                    text(truncate(branch, title_chars)).size(11).wrapping(text::Wrapping::None)
                 ]
                 .spacing(8)
                 .align_y(Center),

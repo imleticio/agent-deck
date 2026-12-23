@@ -35,7 +35,7 @@ async fn update(app: &mut App, message: Message) {
 }
 
 #[tokio::test]
-async fn s1_settings_opens_in_the_card_and_chat_new_chat_or_a_conversation_go_back() {
+async fn s1_settings_opens_and_closes_and_new_chat_or_a_conversation_go_back() {
     let dir = tempdir().unwrap();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();
     let chat = core
@@ -45,10 +45,10 @@ async fn s1_settings_opens_in_the_card_and_chat_new_chat_or_a_conversation_go_ba
     let mut app = boot(dir.path().to_path_buf()).await;
     assert_eq!(app.screen(), Screen::Chat);
 
-    // `Chat` goes back to what was open (here the startup draft).
+    // `Settings` again goes back to what was open (here the startup draft).
     update(&mut app, Message::OpenSettings).await;
     assert_eq!(app.screen(), Screen::Settings);
-    update(&mut app, Message::ShowChat).await;
+    update(&mut app, Message::CloseSettings).await;
     assert_eq!(app.screen(), Screen::Chat);
     assert!(app.draft().is_some());
 
@@ -58,9 +58,9 @@ async fn s1_settings_opens_in_the_card_and_chat_new_chat_or_a_conversation_go_ba
     assert_eq!(app.screen(), Screen::Chat);
     assert_eq!(app.selected(), Some(chat.id.as_str()));
 
-    // `Chat` keeps the open conversation; `New chat` opens a draft.
+    // Closing it keeps the open conversation; `New chat` opens a draft.
     update(&mut app, Message::OpenSettings).await;
-    update(&mut app, Message::ShowChat).await;
+    update(&mut app, Message::CloseSettings).await;
     assert_eq!(app.selected(), Some(chat.id.as_str()));
     update(&mut app, Message::OpenSettings).await;
     update(&mut app, Message::NewConversation).await;
@@ -68,10 +68,6 @@ async fn s1_settings_opens_in_the_card_and_chat_new_chat_or_a_conversation_go_ba
     assert!(app.draft().is_some());
     assert_eq!(app.selected(), None);
 
-    // Folded, the same `Settings` icon opens it.
-    update(&mut app, Message::ToggleSidebar).await;
-    update(&mut app, Message::OpenSettings).await;
-    assert_eq!(app.screen(), Screen::Settings);
 }
 
 #[tokio::test]
@@ -88,6 +84,8 @@ async fn s3_s4_defaults_without_a_file_and_nothing_written_until_a_change() {
             session_opacity: 14,
             haze: false,
             translucent: false,
+            sidebar_width: 256,
+            sidebar_visible: true,
         }
     );
     assert_eq!(app.background_image(), None);
@@ -113,7 +111,7 @@ async fn s2_s3_s4_a_picked_image_and_the_options_persist_and_are_read_at_startup
     assert_eq!(app.background_image(), Some(saved.to_str().unwrap()));
     let json = |scope: &str, empty: u8, session: u8| {
         format!(
-            r#"{{"imagePath":{},"scope":"{scope}","emptyOpacity":{empty},"sessionOpacity":{session},"haze":true,"translucentWindow":false}}"#,
+            r#"{{"imagePath":{},"scope":"{scope}","emptyOpacity":{empty},"sessionOpacity":{session},"haze":true,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}}"#,
             serde_json::to_string(saved.to_str().unwrap()).unwrap()
         )
     };
@@ -138,6 +136,8 @@ async fn s2_s3_s4_a_picked_image_and_the_options_persist_and_are_read_at_startup
             session_opacity: 0,
             haze: true,
             translucent: false,
+            sidebar_width: 256,
+            sidebar_visible: true,
         }
     );
     assert_eq!(restarted.background_image(), Some(saved.to_str().unwrap()));
@@ -201,7 +201,7 @@ async fn s3_the_sliders_stay_in_0_to_70_and_show_talos_intensity() {
     assert_eq!(app.chat_background().session_opacity, 70);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":70,"sessionOpacity":70,"haze":false,"translucentWindow":false}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":70,"sessionOpacity":70,"haze":false,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}"#
     );
 
     assert_eq!(background::intensity(24), 34);
@@ -290,7 +290,7 @@ async fn s2_remove_leaves_no_background_and_a_cancelled_pick_changes_nothing() {
     assert_eq!(app.chat_background().image_path, None);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":50,"sessionOpacity":14,"haze":true,"translucentWindow":false}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":50,"sessionOpacity":14,"haze":true,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}"#
     );
     assert_eq!(background::load(dir.path()).image_path, None);
 }
@@ -336,7 +336,7 @@ async fn s4_a_preference_that_cannot_be_written_keeps_the_change_and_says_so() {
     assert_eq!(app.settings_error(), None);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":20,"haze":false,"translucentWindow":false}"#
+        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":20,"haze":false,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}"#
     );
 }
 
@@ -380,7 +380,7 @@ async fn s4_dragging_a_slider_writes_the_preference_once_on_release() {
     assert_eq!(WRITES.load(Ordering::SeqCst), 1);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":40,"sessionOpacity":5,"haze":false,"translucentWindow":false}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":40,"sessionOpacity":5,"haze":false,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}"#
     );
 }
 
@@ -413,7 +413,7 @@ async fn r3_changes_during_a_write_are_written_once_right_after_it() {
     assert_eq!(COALESCED.load(Ordering::SeqCst), 2);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":33,"sessionOpacity":14,"haze":false,"translucentWindow":false}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":33,"sessionOpacity":14,"haze":false,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}"#
     );
 }
 
@@ -439,7 +439,7 @@ async fn r3_closing_the_window_waits_for_the_running_write() {
     assert!(app.exiting());
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":14,"haze":false,"translucentWindow":false}"#
+        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":14,"haze":false,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}"#
     );
 }
 
@@ -457,7 +457,7 @@ async fn r3_closing_the_window_writes_slider_changes_not_released_yet() {
     assert!(app.exiting());
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":24,"sessionOpacity":9,"haze":false,"translucentWindow":false}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":24,"sessionOpacity":9,"haze":false,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}"#
     );
 }
 

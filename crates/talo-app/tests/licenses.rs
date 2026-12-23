@@ -27,9 +27,8 @@ fn ca8_third_party_notices_has_t3_code_lucide_and_the_disclaimer() {
     let terms = &mit[mit.find("Permission is hereby granted").unwrap()..];
     assert!(notices.contains(&format!("Copyright (c) 2026 T3 Tools Inc.\n\n{terms}")));
     // Lucide's, as shipped with the icons.
-    let lucide = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/LICENSE"),
-    )
-    .unwrap();
+    let lucide =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/LICENSE"))
+            .unwrap();
     assert!(notices.contains(lucide.trim()));
 }

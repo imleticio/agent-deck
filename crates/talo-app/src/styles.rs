@@ -85,8 +85,7 @@ pub fn tinted(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The window: `talo-shell`'s `bg-sidebar` (or the glass tint), under the sidebar and around the
-/// central card.
+/// The window under the sidebar: `sidebar`, or the glass tint.
 pub fn shell(p: &'static Palette, surface: Surface) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.sidebar_foreground),
@@ -95,20 +94,13 @@ pub fn shell(p: &'static Palette, surface: Surface) -> impl Fn(&Theme) -> contai
     }
 }
 
-/// The central panel: `talo-body`, `rounded-2xl border border-border bg-background`.
-pub fn card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+/// The chat's side of the window: flat, opaque also over the glass.
+pub fn pane(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
         background: Some(p.background.into()),
-        border: border::rounded(RADIUS_2XL)
-            .width(1)
-            .color(over(p.background, p.border)),
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
-            offset: iced::Vector::new(0.0, 12.0),
-            blur_radius: 36.0,
-        },
         snap: true,
+        ..container::Style::default()
     }
 }
 
@@ -206,7 +198,7 @@ pub fn toggle(p: &'static Palette) -> impl Fn(&Theme, toggler::Status) -> toggle
     }
 }
 
-/// A sidebar section, the fold button and `Settings`: `rounded-xl`; the active one on
+/// The sidebar button and `Settings`: `rounded-xl`; the active one on
 /// `sidebar-accent`, the rest `muted-foreground` with `sidebar-accent/60` on hover.
 pub fn nav_item(
     p: &'static Palette,
@@ -265,7 +257,7 @@ pub fn list_item(
     }
 }
 
-/// A text button on the card (the draft's repository control): no background, `muted-foreground`,
+/// A text button on the chat (the draft's repository control): no background, `muted-foreground`,
 /// `foreground` on hover (Talo's `text-muted-foreground hover:text-foreground`).
 pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {

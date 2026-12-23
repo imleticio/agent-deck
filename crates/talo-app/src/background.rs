@@ -12,6 +12,10 @@ use serde_json::Value;
 /// Highest opacity of either slider (Talo's `MAX_CHAT_BACKGROUND_OPACITY`).
 pub const MAX_OPACITY: u8 = 70;
 
+/// The sidebar's width in a new installation, and the least it can have.
+pub const SIDEBAR_WIDTH: u16 = 256;
+pub const SIDEBAR_MIN: u16 = 208;
+
 /// The preference file in the data dir.
 pub const FILE: &str = "preferences.json";
 
@@ -57,7 +61,7 @@ impl fmt::Display for Scope {
 }
 
 /// The preferences as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity", "haze",
-/// "translucentWindow"}`.
+/// "translucentWindow", "sidebarWidth", "sidebarVisible"}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
     /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
@@ -72,6 +76,9 @@ pub struct Preference {
     pub haze: bool,
     /// `Translucent window`: the macOS glass from the next start ([`crate::glass::backdrop`]).
     pub translucent: bool,
+    /// The sidebar's last valid width ([`SIDEBAR_WIDTH`] at first), kept while it is hidden.
+    pub sidebar_width: u16,
+    pub sidebar_visible: bool,
 }
 
 impl Default for Preference {
@@ -83,6 +90,8 @@ impl Default for Preference {
             session_opacity: 14,
             haze: false,
             translucent: false,
+            sidebar_width: SIDEBAR_WIDTH,
+            sidebar_visible: true,
         }
     }
 }
@@ -136,6 +145,17 @@ pub fn load(data_dir: &Path) -> Preference {
         session_opacity: opacity("sessionOpacity", defaults.session_opacity),
         haze: flag("haze"),
         translucent: flag("translucentWindow"),
+        sidebar_width: stored
+            .get("sidebarWidth")
+            .and_then(Value::as_f64)
+            // The cast saturates.
+            .map_or(defaults.sidebar_width, |width| {
+                (width.round() as u16).max(SIDEBAR_MIN)
+            }),
+        sidebar_visible: stored
+            .get("sidebarVisible")
+            .and_then(Value::as_bool)
+            .unwrap_or(defaults.sidebar_visible),
     }
 }
 
@@ -144,13 +164,15 @@ pub fn load(data_dir: &Path) -> Preference {
 /// [`Preference`]'s order.
 pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
     let json = format!(
-        r#"{{"imagePath":{},"scope":"{}","emptyOpacity":{},"sessionOpacity":{},"haze":{},"translucentWindow":{}}}"#,
+        r#"{{"imagePath":{},"scope":"{}","emptyOpacity":{},"sessionOpacity":{},"haze":{},"translucentWindow":{},"sidebarWidth":{},"sidebarVisible":{}}}"#,
         Value::from(preference.image_path.clone()),
         preference.scope.key(),
         preference.empty_opacity,
         preference.session_opacity,
         preference.haze,
         preference.translucent,
+        preference.sidebar_width,
+        preference.sidebar_visible,
     );
     let temporary = data_dir.join(format!("{FILE}.tmp"));
     fs::write(&temporary, json)?;

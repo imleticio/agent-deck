@@ -46,5 +46,7 @@ axum = "0.8"
 async-stream = "0.3"
 # Runs the app's Tasks in tests without a window (iced does not re-export it).
 iced_runtime = "0.14.0"
+# Lays out and draws the view headless, to test what is on screen and where (HU #26).
+iced_test = "0.14.0"
 # Decodes the embedded icons in tests; the same resvg as iced_wgpu's "svg".
 resvg = { version = "0.45", default-features = false }
