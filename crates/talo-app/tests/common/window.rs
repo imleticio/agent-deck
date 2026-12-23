@@ -7,6 +7,7 @@ use iced::advanced::renderer::Headless;
 use iced::advanced::widget::operation::{Outcome, Scrollable, black_box};
 use iced::advanced::widget::{Id, Operation};
 use iced::futures::StreamExt;
+use iced::keyboard;
 use iced::mouse::{self, ScrollDelta};
 use iced::{Event, Point, Rectangle, Size, Task, Vector};
 use iced_runtime::futures::BoxStream;
@@ -82,6 +83,26 @@ impl Window {
         .map(Event::Mouse);
         let messages = self.frame(at, &events);
         self.send_all(messages).await;
+    }
+
+    /// Writes `text` where the focus is.
+    pub async fn write(&mut self, text: &str) {
+        for letter in text.chars().map(|letter| letter.to_string()) {
+            let key = keyboard::Key::Character(letter.as_str().into());
+            let event = Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: Some(letter.as_str().into()),
+                repeat: false,
+            });
+            let messages = self.frame(Point::new(-1.0, -1.0), &[event]);
+            self.send_all(messages).await;
+        }
     }
 
     /// Clicks what `selector` finds, which must be visible.

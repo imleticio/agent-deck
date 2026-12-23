@@ -58,7 +58,7 @@ and uses dark. The colors, the state colors
 - **Sidebar** ([#26](https://github.com/imleticio/agent-deck/issues/26)): `Projects` (or `No
   projects yet`) and `Threads`: a `New thread` row, then every conversation, with or without a
   project ([below](#threads-in-the-sidebar)). At the bottom, `Claude · checking|ready|error` (its dot: the
-  `done` color when ready, `failed` on an error, `approval` when any thread needs one) and `Settings`.
+  `done` color when ready, `failed` on an error, `approval` when any thread needs one, `question` when one waits for another answer) and `Settings`.
   A click on a conversation opens it (highlighted); a click on a project selects it for new threads,
   a second click selects no project. It is 256 px wide at first; drag its edge from 208 px to the
   window's width minus 640. A smaller window takes from it down to 208, and gives it back. `Cmd+B`,
@@ -101,7 +101,7 @@ and uses dark. The colors, the state colors
 - **What the agent does** ([#30](https://github.com/imleticio/agent-deck/issues/30)): one row per
   action between the texts, where it happened: `Running cargo test`, `Reading`, `Changing` or
   `Using`, then `Ran`, `Read`, `Changed` or `Used` in the same row; with a red icon and `· failed` if
-  it failed, `Stopped cargo test` if the turn ended before it did. Actions of the same kind without
+  it failed, `Declined · touch a.txt` if you declined it, `Stopped cargo test` if the turn ended before it did. Actions of the same kind without
   text between them are one row: `Read 4 files` (each file once), `Ran 3 commands · 1 failed`. Paths
   are relative to the thread's folder. A click on a row opens it, and another folds it: each command
   or path whole with its output, or `No output`, in at most 288 px, then it scrolls. `Copy` copies
@@ -137,7 +137,20 @@ and uses dark. The colors, the state colors
   run later (`.git`, `.claude`, `.vscode`, `.idea`, `.husky`, `.mcp.json`, `.envrc`, `CLAUDE.md`,
   `CLAUDE.local.md`) do, and the card shows what would be written. A request that arrives
   while another chat is open waits there. Several wait in order (`1 of n`); after an answer, clicks
-  are ignored for 400 ms, so a double click does not answer the next one. There is no time limit.
+  are ignored for 400 ms, so a double click does not answer the next one; also when the next one takes
+  the place of a request that went away. There is no time limit.
+  A request of a subagent says `From subagent: <its description>`, or `From a subagent` if that is not
+  known.
+- **Questions** ([#31](https://github.com/imleticio/agent-deck/issues/31)): when Claude asks, a card in
+  the same place shows its questions, each with its options and `Other`, which opens a field to write
+  in. One option can be marked, or several if the question takes them. `Send answer` works once every
+  question has an answer (a blank `Other` is none); `Skip` tells Claude that you skipped it. The turn
+  goes on, with a row per question: `Answered · Which database should I use? · PostgreSQL` or
+  `Skipped · Which database should I use?`. What is marked is kept while you look at another thread.
+- **Requests that end without you** (#31): if the agent fails with a request open, its card stays
+  without buttons, with `This request expired because the agent stopped.`, until your next message.
+  If you stop the reply, or the agent does not wait any more, it goes away. An answer that arrives too
+  late approves nothing: `The answer did not reach the agent: <reason>`.
 - **OpenCode**: chats that started with it stay with it. A reply fails after 2 minutes without
   events or 10 minutes in all. Only OpenCode 1.x works; with 2.x, sending
   says it is not supported yet.
@@ -236,8 +249,7 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 
 ## Known limits
 
-- No model, effort or permission level picker, no "always allow", no plan mode and no questions with
-  options from Claude (they are turned off), and no work in the background between messages.
+- No model, effort or permission level picker, no "always allow", no plan mode, and no work in the background between messages.
 - The project's own Claude settings apply, as in the CLI: what its `permissions` allow does not ask,
   and its hooks run.
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
@@ -255,8 +267,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
   that a result was seen, it may be back after a restart.
 - A message that never reached its agent (its folder is gone, the agent is not available) leaves no reply
   to store: its `Failed` and its text are lost when the app closes.
-- `Question` comes only from OpenCode for now, also for its permissions: Claude's questions are turned
-  off ([#31](https://github.com/imleticio/agent-deck/issues/31)).
+- What OpenCode asks, permissions included, shows as `Question` in the sidebar but cannot be answered
+  here ([#49](https://github.com/imleticio/agent-deck/issues/49)).
 - Whether `Working` is folded is not kept after a restart.
 - `Stop and Close` ends each `claude` and the commands that descend from it. A command that detached
   itself before (`nohup … &`), or that a finished reply left behind, is not found. If the app
@@ -281,7 +293,7 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 

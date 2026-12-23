@@ -8,8 +8,8 @@ use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 use crate::agents::{
-    AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, EventStream,
-    PromptAttachments, PromptContext,
+    AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, Answer,
+    EventStream, PromptAttachments, PromptContext,
 };
 use crate::database::{Database, ExternalSession};
 use crate::errors::{AppError, AppResult};
@@ -664,6 +664,8 @@ impl AgentService {
                 | AgentEvent::Status { .. }
                 | AgentEvent::Attention { .. }
                 | AgentEvent::Approval { .. }
+                | AgentEvent::Question { .. }
+                | AgentEvent::Answered { .. }
                 | AgentEvent::AttentionResolved { .. }
                     if next.message_id.is_none()
                         || (assistant_id.is_some()
@@ -683,16 +685,18 @@ impl AgentService {
         }
     }
 
-    /// Approves or declines an [`AgentEvent::Approval`] of the conversation's run.
+    /// Answers an [`AgentEvent::Approval`] or an [`AgentEvent::Question`] of the conversation's run.
+    /// Only the first answer to a request that still waits reaches the agent; any other is an error.
     pub async fn respond(
         &self,
         conversation_id: String,
         request_id: String,
-        allow: bool,
+        answer: impl Into<Answer>,
     ) -> AppResult<()> {
+        let answer = answer.into();
         let (session, adapter) = self.linked(conversation_id).await?;
         adapter
-            .respond(&session.external_id, &request_id, allow)
+            .respond(&session.external_id, &request_id, answer)
             .await
     }
 
@@ -720,6 +724,8 @@ impl AgentService {
         let (status, event) = if stopped.is_ok() || self.is_closing() {
             (MessageStatus::Interrupted, AgentEvent::Cancelled)
         } else {
+            // The user stopped it: what it asked did not expire.
+            self.withdraw(&conversation_id, &run.message_id, &emit);
             let message = "The agent could not be stopped".to_owned();
             (MessageStatus::Failed, AgentEvent::Error { message })
         };
@@ -728,6 +734,25 @@ impl AgentService {
         run.ended.store(true, Ordering::SeqCst);
         self.runs.lock().await.remove(&conversation_id);
         stopped.and(saved)
+    }
+
+    /// Tells that nothing which reply `message_id` asked waits any more.
+    fn withdraw(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        emit: &impl Fn(AgentNotification),
+    ) {
+        let (_, turns) = self
+            .turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .of(conversation_id);
+        let requests = turns.last().map_or(&[][..], |turn| &turn.requests);
+        for id in requests.iter().filter_map(AgentEvent::request_id) {
+            let event = AgentEvent::AttentionResolved { id: id.to_owned() };
+            self.publish(conversation_id, message_id, None, event, emit);
+        }
     }
 
     /// Stops every run and ends what the agents started; nothing is sent to them afterwards, only

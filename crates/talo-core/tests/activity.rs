@@ -495,3 +495,83 @@ fn ca8_each_subagent_has_its_row_with_its_state() {
     let outcome = activity::outcome(&failed, Duration::from_secs(45));
     assert_eq!(outcome.unwrap(), "Worked for 45s · 1 failed");
 }
+
+fn answered(question: &str, answer: Option<&str>) -> (Option<&'static str>, AgentEvent) {
+    let event = AgentEvent::Answered {
+        id: "q".into(),
+        question: question.into(),
+        answer: answer.map(str::to_owned),
+    };
+    (None, event)
+}
+
+#[test]
+fn hu31_ca8_what_i_declined_says_it_and_is_not_a_failure() {
+    let declined = turn([
+        action("1", "command", "touch a.txt", "running"),
+        action("1", "command", "touch a.txt", "declined"),
+    ]);
+    assert_eq!(lines(&declined), ["Declined · touch a.txt"]);
+    assert_eq!(rows(&declined)[0].state, State::Declined);
+    let ended = ended(declined, AgentEvent::Completed);
+    let took = Duration::from_secs(12);
+    assert_eq!(activity::outcome(&ended, took).unwrap(), "Worked for 12s");
+
+    // It is not one of the commands that ran, nor does it hide one that failed.
+    let mixed = turn([
+        action("1", "command", "ls", "completed"),
+        action("2", "command", "pwd", "error"),
+        action("3", "command", "touch a.txt", "declined"),
+        action("4", "command", "rm a.txt", "declined"),
+        action("5", "command", "id", "completed"),
+        action("6", "edit", "/proyecto/a.rs", "declined"),
+    ]);
+    assert_eq!(
+        lines(&mixed),
+        [
+            "Ran 2 commands · 1 failed",
+            "Declined · touch a.txt",
+            "Declined · rm a.txt",
+            "Ran id",
+            "Declined · a.rs",
+        ]
+    );
+}
+
+#[test]
+fn hu31_ca8_a_question_leaves_its_answer() {
+    let long = "a long answer ".repeat(10);
+    let turn = turn([
+        answered("Which database should I use?", Some("PostgreSQL")),
+        answered("Which\nchecks?", None),
+        answered("Why?", Some(&long)),
+    ]);
+    let long = long.trim();
+    assert_eq!(
+        lines(&turn),
+        [
+            "Answered · Which database should I use? · PostgreSQL".to_owned(),
+            "Skipped · Which …".to_owned(),
+            format!("Answered · Why? · {long}"),
+        ]
+    );
+    let rows = rows(&turn);
+    // A short answer is always seen whole; a long one does not hide its question.
+    assert_eq!([&*rows[0].note, &*rows[2].note], ["· PostgreSQL", ""]);
+    let details: Vec<_> = rows
+        .iter()
+        .flat_map(|row| activity::details(&turn, row))
+        .map(|detail| (detail.title, detail.output.unwrap().trim()))
+        .collect();
+    assert_eq!(
+        details,
+        [
+            ("Which database should I use?", "PostgreSQL"),
+            ("Which\nchecks?", "Skipped"),
+            ("Why?", long),
+        ]
+    );
+    let ended = ended(turn, AgentEvent::Completed);
+    let took = Duration::from_secs(5);
+    assert_eq!(activity::outcome(&ended, took).unwrap(), "Worked for 5s");
+}

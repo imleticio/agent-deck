@@ -2,14 +2,15 @@
 //! in any order, and overlap: every event has a number, the history says the last one it
 //! includes, and [`Chat::receive`] and [`Chat::load`] apply each one once and in order.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
 
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Conversation, MessageRole, MessageStatus};
 use talo_core::services::agent::AgentNotification;
-use talo_core::services::turns::ThreadSnapshot;
+use talo_core::services::turns::{ThreadSnapshot, TurnSnapshot};
 
-use crate::{Approval, Chat};
+use crate::{ANSWER_PAUSE, Chat, requests};
 
 /// Where a [`Chat`] is in its thread's events.
 #[derive(Debug, Clone, Default)]
@@ -24,10 +25,17 @@ pub(crate) struct Live {
     held: BTreeMap<u64, AgentNotification>,
     /// A reply started that is not among the messages.
     incomplete: bool,
-    /// What the run waits to be allowed to do, oldest first.
-    approvals: Vec<Approval>,
-    /// Answered from here: a history read just before does not bring them back.
+    /// The requests answered from here: a history read just before does not bring them back.
     answered: HashSet<String>,
+    /// Those of them whose answer did not reach the agent: nothing waits for it, but if the agent
+    /// failed they show as expired.
+    lost: HashSet<String>,
+    /// When a request took the place of one that went away without my answer.
+    replaced: Option<Instant>,
+    /// What is marked in each question of the requests, not sent yet, by request.
+    drafts: HashMap<String, Vec<requests::Draft>>,
+    /// The last reply when a message was sent: what expired with it is not shown any more.
+    dismissed: Option<String>,
     /// `Chat::error` is about the last load, so the next one clears it.
     load_failed: bool,
 }
@@ -49,8 +57,52 @@ impl Chat {
         self.live.last_event
     }
 
-    pub(crate) fn approvals(&self) -> &[Approval] {
-        &self.live.approvals
+    /// The requests that the run waits to be answered, oldest first.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &AgentEvent> {
+        let reply = self.live.reply.as_ref();
+        self.requests(move |turn| turn.is_running() && Some(&turn.message_id) == reply)
+            .filter(|event| !self.live.answered.contains(id_of(event)))
+    }
+
+    /// Those that nobody waits for any more, because the agent failed: until the next message.
+    pub(crate) fn expired(&self) -> impl Iterator<Item = &AgentEvent> {
+        let dismissed = self.live.dismissed.as_ref();
+        self.requests(move |turn| !turn.is_running() && Some(&turn.message_id) != dismissed)
+            .filter(|event| {
+                let id = id_of(event);
+                !self.live.answered.contains(id) || self.live.lost.contains(id)
+            })
+    }
+
+    /// The requests of the last turn, if it is `one`.
+    fn requests(&self, one: impl Fn(&TurnSnapshot) -> bool) -> impl Iterator<Item = &AgentEvent> {
+        let turn = self.work.last().filter(|turn| one(turn));
+        turn.into_iter().flat_map(|turn| &turn.requests)
+    }
+
+    /// The oldest request just took the place of another one: a click may be meant for that one.
+    pub(crate) fn just_replaced(&self) -> bool {
+        self.live
+            .replaced
+            .is_some_and(|replaced| replaced.elapsed() < ANSWER_PAUSE)
+    }
+
+    /// The answer to a request did not reach the agent.
+    pub(crate) fn lose(&mut self, request_id: String) {
+        self.live.lost.insert(request_id);
+    }
+
+    /// What is marked in the questions of a request; the last ones may be missing.
+    pub(crate) fn drafts(&self, request_id: &str) -> &[requests::Draft] {
+        self.live.drafts.get(request_id).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn draft_mut(&mut self, request_id: &str, question: usize) -> &mut requests::Draft {
+        let drafts = self.live.drafts.entry(request_id.to_owned()).or_default();
+        if drafts.len() <= question {
+            drafts.resize_with(question + 1, Default::default);
+        }
+        &mut drafts[question]
     }
 
     /// An event was missed, so the history must be loaded again.
@@ -84,7 +136,6 @@ impl Chat {
         self.live.last_event = thread.last_event;
         self.live.loaded = true;
         self.live.incomplete = false;
-        self.live.approvals.clear();
         // A reply without events is one of before the agents started here.
         let streaming = self
             .messages
@@ -93,14 +144,8 @@ impl Chat {
         if let (None, Some(reply)) = (self.work.last(), streaming) {
             self.work.resume(reply.id.clone(), reply.content.clone());
         }
-        self.live.reply = None;
-        if let Some(turn) = self.work.last().filter(|turn| turn.is_running()) {
-            let approvals = turn.approvals.clone();
-            self.live.reply = Some(turn.message_id.clone());
-            for event in &approvals {
-                self.ask(event);
-            }
-        }
+        let running = self.work.last().filter(|turn| turn.is_running());
+        self.live.reply = running.map(|turn| turn.message_id.clone());
         self.parse_markdown();
         self.release();
     }
@@ -130,8 +175,10 @@ impl Chat {
     pub(crate) fn sent(&mut self) {
         self.live.loaded = true;
         self.live.reply = None;
+        self.live.dismissed = self.work.last().map(|turn| turn.message_id.clone());
         self.live.answered.clear();
-        self.live.approvals.clear();
+        self.live.lost.clear();
+        self.live.drafts.clear();
         self.set_error(None);
     }
 
@@ -145,7 +192,6 @@ impl Chat {
                 MessageStatus::Interrupted
             });
         }
-        self.live.approvals.clear();
         self.live.reply = None;
     }
 
@@ -161,33 +207,15 @@ impl Chat {
         running || self.error.is_some() && !self.live.load_failed
     }
 
-    /// Removes an approval that was answered; whether it was waiting.
+    /// Notes that a request was answered, so it is not again; whether it was waiting.
     pub(crate) fn answer(&mut self, request_id: &str) -> bool {
-        let taken = self.take_approval(request_id);
-        if taken {
+        let waits = self
+            .waiting()
+            .any(|event| event.request_id() == Some(request_id));
+        if waits {
             self.live.answered.insert(request_id.to_owned());
         }
-        taken
-    }
-
-    fn take_approval(&mut self, request_id: &str) -> bool {
-        let before = self.live.approvals.len();
-        self.live
-            .approvals
-            .retain(|approval| approval.id != request_id);
-        self.live.approvals.len() < before
-    }
-
-    fn ask(&mut self, event: &AgentEvent) {
-        if let AgentEvent::Approval { id, title, detail } = event
-            && !self.live.answered.contains(id)
-        {
-            self.live.approvals.push(Approval {
-                id: id.clone(),
-                title: title.clone(),
-                detail: detail.clone(),
-            });
-        }
+        waits
     }
 
     /// Applies the events that can be: the next ones, or a reply's start.
@@ -211,9 +239,17 @@ impl Chat {
     }
 
     fn apply(&mut self, notification: AgentNotification) {
+        let first = self.waiting().next().map(|event| id_of(event).to_owned());
+        self.apply_event(notification);
+        let next = self.waiting().next().map(id_of);
+        if first.is_some() && next.is_some() && first.as_deref() != next {
+            self.live.replaced = Some(Instant::now());
+        }
+    }
+
+    fn apply_event(&mut self, notification: AgentNotification) {
         let id = notification.message_id;
         if notification.event == AgentEvent::Started {
-            self.live.approvals.clear();
             self.work.start(&id);
             // The empty reply shown since the message was sent has no id yet.
             if let Some(reply) = self.messages.last_mut().filter(|message| {
@@ -248,17 +284,20 @@ impl Chat {
             reply.content = turn.text();
         }
         match notification.event {
-            AgentEvent::Delta { .. } => {}
+            AgentEvent::Delta { .. }
+            | AgentEvent::Approval { .. }
+            | AgentEvent::Question { .. }
+            | AgentEvent::AttentionResolved { .. } => {}
             AgentEvent::Rewritten { .. } => {
                 self.work.forget_texts(&id);
                 self.parse_last();
             }
-            AgentEvent::AttentionResolved { id } => {
-                self.take_approval(&id);
-            }
-            event @ AgentEvent::Approval { .. } => self.ask(&event),
             // It may be the first row, that splits the text.
             _ => self.parse_last(),
         }
     }
+}
+
+fn id_of(request: &AgentEvent) -> &str {
+    request.request_id().unwrap_or_default()
 }

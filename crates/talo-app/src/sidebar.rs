@@ -36,7 +36,7 @@ pub(crate) struct Attention {
     window_focused: bool,
     /// The results nobody saw yet, by thread.
     unseen: HashMap<String, Unseen>,
-    /// What the run of each thread waits to be answered, oldest first.
+    /// What the run of each thread waits to be answered outside the app, oldest first.
     questions: HashMap<String, Vec<Question>>,
     /// When something last happened in a thread, since the app started.
     active: HashMap<String, SystemTime>,
@@ -141,7 +141,7 @@ impl Attention {
                     questions.retain(|asked| asked.id != *question);
                 }
             }
-            AgentEvent::Approval { .. } => self.touch(id),
+            AgentEvent::Approval { .. } | AgentEvent::Question { .. } => self.touch(id),
             AgentEvent::Completed => {
                 let result = RunResult::Completed;
                 let unseen = Unseen {
@@ -212,11 +212,18 @@ impl App {
         let stored = timestamp(&conversation.updated_at);
         Activity {
             approval: !self.approvals(id).is_empty(),
-            question: self.attention.question(id).is_some(),
+            question: self.asks(id).is_some(),
             unseen: self.attention.unseen.get(id).map(|unseen| unseen.result),
             running: self.elapsed(id),
             last: self.attention.active.get(id).map_or(stored, |live| stored.max(*live)),
         }
+    }
+
+    /// The first line of what the agent of `id` asks: a question of the thread, or something that
+    /// is answered outside the app.
+    fn asks(&self, id: &str) -> Option<&str> {
+        self.question_line(id)
+            .or_else(|| self.attention.question(id))
     }
 
     fn thread_row<'a>(
@@ -231,7 +238,7 @@ impl App {
                 .approvals(id)
                 .first()
                 .map(|approval| request_line(&approval.title, &approval.detail)),
-            State::Question => self.attention.question(id).map(str::to_owned),
+            State::Question => self.asks(id).map(str::to_owned),
             State::Failed => self
                 .attention
                 .unseen

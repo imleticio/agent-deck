@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentTask,
-    AgentUpdate, EventStream, PromptAttachments,
+    AgentUpdate, Answer, EventStream, PromptAttachments,
 };
 use crate::errors::{AppError, AppResult};
 use processes::Tree;
@@ -45,7 +45,7 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_STDERR: usize = 2_000;
 
 /// Tools that need a screen this app does not have yet.
-const DISALLOWED_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
+const DISALLOWED_TOOLS: &str = "EnterPlanMode,ExitPlanMode";
 
 /// Set when this app itself was started from a Claude Code session; the child is not part of it.
 const INHERITED_ENV: [&str; 6] = [
@@ -92,9 +92,10 @@ struct Run {
 enum Input {
     Answer {
         id: String,
-        allow: bool,
-        /// Told once the answer reached Claude; dropped if it was not waiting for it.
-        taken: oneshot::Sender<()>,
+        answer: Answer,
+        /// Told once the answer reached Claude, or why it cannot; dropped if it was not waiting
+        /// for it.
+        taken: oneshot::Sender<AppResult<()>>,
     },
     Interrupt,
 }
@@ -308,18 +309,18 @@ impl AgentAdapter for ClaudeAdapter {
         Ok(())
     }
 
-    async fn respond(&self, session: &str, request: &str, allow: bool) -> AppResult<()> {
+    async fn respond(&self, session: &str, request: &str, answer: Answer) -> AppResult<()> {
         let not_waiting = || AppError::new("not_found", "Claude is not waiting any more");
         let (taken, answered) = oneshot::channel();
         let answer = Input::Answer {
             id: request.to_owned(),
-            allow,
+            answer,
             taken,
         };
         self.run(session)
             .and_then(|run| run.input.send(answer).ok())
             .ok_or_else(not_waiting)?;
-        answered.await.map_err(|_| not_waiting())
+        answered.await.map_err(|_| not_waiting())?
     }
 
     /// Interrupts the turn and waits for its process to end, so the session keeps what was said.
@@ -463,7 +464,7 @@ impl Turn {
         let mut lines = BufReader::new(stdout).lines();
         let tasks = lock(&shared.tasks).get(&self.session).cloned();
         let mut translator = Translator::new(tasks.unwrap_or_default());
-        // Requests waiting for the user, with the input to approve.
+        // Requests waiting for the user, whole: what is approved is what was shown.
         let mut waiting: HashMap<String, Value> = HashMap::new();
         let mut deadline: Option<Instant> = None;
         let mut ending = None;
@@ -482,15 +483,33 @@ impl Turn {
                         Input::Interrupt => {
                             // Before it ends: a command may not end with it.
                             tree.grow(child.id()).await;
+                            // The turn is over for the user: nothing can be approved in it.
+                            waiting.clear();
                             write(&mut stdin, &protocol::interrupt()).await;
                             deadline = Some(Instant::now() + EXIT_TIMEOUT);
                         }
-                        Input::Answer { id, allow, taken } => {
-                            if let Some(input) = waiting.remove(&id) {
-                                write(&mut stdin, &protocol::permission(&id, &input, allow)).await;
-                                let _ = taken.send(());
-                                shared.emit(self, None, AgentEvent::AttentionResolved { id }, None);
+                        Input::Answer { id, answer, taken } => {
+                            let Some(request) = waiting.get(&id) else {
+                                continue;
+                            };
+                            let message = match protocol::answer(&id, request, &answer) {
+                                Ok(message) => message,
+                                // It still waits.
+                                Err(error) => {
+                                    let _ = taken.send(Err(error));
+                                    continue;
+                                }
+                            };
+                            let request = waiting.remove(&id).unwrap_or_default();
+                            // The process is gone: the request ends with the turn.
+                            if !write(&mut stdin, &message).await {
+                                continue;
                             }
+                            let _ = taken.send(Ok(()));
+                            for event in translator.answered(&id, &request, &answer) {
+                                shared.emit(self, None, event, None);
+                            }
+                            shared.emit(self, None, AgentEvent::AttentionResolved { id }, None);
                         }
                     }
                     continue;
@@ -513,12 +532,15 @@ impl Turn {
                         if request["subtype"] != "can_use_tool" {
                             write(&mut stdin, &protocol::unsupported(&id)).await;
                         } else if permissions::is_project_edit(&request, &self.directory) {
-                            let answer = protocol::permission(&id, &request["input"], true);
-                            write(&mut stdin, &answer).await;
+                            write(&mut stdin, &protocol::allow(&id, &request["input"])).await;
+                        } else if deadline.is_some() {
+                            // Being stopped: nobody would answer it.
+                        } else if let Some(event) = translator.request(&id, &request) {
+                            waiting.insert(id, request);
+                            shared.emit(self, None, event, None);
                         } else {
-                            let approval = protocol::approval(&id, &request);
-                            waiting.insert(id, request["input"].clone());
-                            shared.emit(self, None, approval, None);
+                            let answer = protocol::deny(&id, "The question could not be shown.");
+                            write(&mut stdin, &answer).await;
                         }
                     }
                     Output::RequestCancelled { id } => {
@@ -588,11 +610,11 @@ impl Turn {
     }
 }
 
-async fn write(stdin: &mut ChildStdin, message: &Value) {
+/// Whether it could be written.
+async fn write(stdin: &mut ChildStdin, message: &Value) -> bool {
     let mut line = message.to_string();
     line.push('\n');
-    let _ = stdin.write_all(line.as_bytes()).await;
-    let _ = stdin.flush().await;
+    stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
 }
 
 async fn sleep_until(deadline: Option<Instant>) {

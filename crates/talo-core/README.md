@@ -34,9 +34,9 @@ async fn demo() -> talo_core::errors::AppResult<()> {
 }
 ```
 
-An `AgentEvent::Approval` waits, with no time limit, until
-`core.agents().respond(conversation_id, approval_id, allow)` answers it. New
-conversations use Claude Code, or OpenCode with `AGENT_DECK_AGENT=opencode`;
+An `AgentEvent::Approval` or an `AgentEvent::Question` waits, with no time limit, until
+`core.agents().respond(conversation_id, request_id, answer)` answers it
+([below](#requests)). New conversations use Claude Code, or OpenCode with `AGENT_DECK_AGENT=opencode`;
 `AGENT_DECK_OPENCODE_ENDPOINT` points it at another OpenCode server.
 
 Each update has a `number`, 1, 2, 3, … in its thread while the app runs, and can be written to JSON
@@ -45,7 +45,7 @@ and read back; one with text says which block of the reply it is about (`part_id
 started and `last_event`, the last number they include: apply the updates after it with
 `TurnSnapshot::add` and ignore the others, whichever arrives first. What a reply says after it ended
 is not delivered. A turn has its texts and what the agent did in the order they began, and the
-waiting approvals.
+requests that wait.
 
 `services::activity` says what a turn shows, without drawing it: `entries(turn, folder)` gives its
 texts and rows (`Ran 3 commands · 1 failed`), and `details(turn, row)` the actions of one, with their
@@ -71,6 +71,28 @@ descend from it; one that detached from it before (`nohup … &`) is not found.
 
 Git and GitHub operations are the async functions in `talo_core::git` and
 `talo_core::github`.
+
+## Requests
+
+What an agent asks waits in `TurnSnapshot::requests`, oldest first, so whoever loads the thread sees
+it too. `Answer` has `Approve` and `Decline` for an `Approval` (or a `bool`), and `Choices` and `Skip`
+for a `Question`. `Choices` has, for each question in order, the labels chosen and the text written;
+`Question::accepts` says if they answer it. Only the first answer to a request that still waits
+reaches the agent. Any other is an error, `not_found` if nobody waits for it and `validation` if it is
+not an answer to what was asked (then it still waits), and approves nothing.
+
+A request ends with an `AttentionResolved` or with its turn. When the turn fails, the ones left stay
+in it as expired; when it completes or the user stops it, there are none. `subagent` says who asks when it is
+not the agent itself, with what it was started for if that is known.
+
+An answer stays in the turn: a declined tool has the state `declined`, which is not a failure (one of
+a subagent gets its own `Tool`, that it did not have), and each question an `AgentEvent::Answered`. `services::activity` shows them as
+`Declined · touch a.txt`, `Answered · Which database? · PostgreSQL` and `Skipped · Which database?`.
+
+Claude Code 2.1.352 asks with its tool `AskUserQuestion`, as a permission: the answers go in
+`updatedInput.answers`, by the text of each question, several joined with `, `; a skipped one is a
+denial. `agent_id` in a permission is the `task_id` of the subagent's `task_started`, which has its
+description.
 
 ## Unseen results
 

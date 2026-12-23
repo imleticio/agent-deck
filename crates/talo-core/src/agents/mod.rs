@@ -42,7 +42,7 @@ pub enum AgentEvent {
     Rewritten {
         text: String,
     },
-    /// `state` is `pending`, `running`, `completed` or `error`. `action` says what it does; with
+    /// `state` is `pending`, `running`, `completed`, `error`, or `declined` by the user. `action` says what it does; with
     /// `subagent`, `title` is what it was asked for.
     Tool {
         id: String,
@@ -77,6 +77,22 @@ pub enum AgentEvent {
         title: String,
         /// What would run or change, whole.
         detail: String,
+        /// `None`: the agent itself, or nobody knows.
+        subagent: Option<Subagent>,
+    },
+    /// The agent waits for the user to answer these, all together, or to skip them:
+    /// [`AgentAdapter::respond`]. Ends as an `Approval` does.
+    Question {
+        id: String,
+        questions: Vec<Question>,
+        subagent: Option<Subagent>,
+    },
+    /// What the user said to one question of request `id`. `answer` is what they chose and wrote, as
+    /// the agent got it; `None`: they skipped it.
+    Answered {
+        id: String,
+        question: String,
+        answer: Option<String>,
     },
     AttentionResolved {
         id: String,
@@ -97,6 +113,68 @@ pub struct AgentTask {
     pub label: String,
     /// `pending`, `active`, `completed` or `cancelled`.
     pub state: String,
+}
+
+impl AgentEvent {
+    /// The id of what waits for an answer: an `Approval` or a `Question`.
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Approval { id, .. } | Self::Question { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// A subagent that asks for something.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Subagent {
+    /// What it was started for, if it is known.
+    pub description: Option<String>,
+}
+
+/// A question with options. Text that is none of them is an answer too.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<QuestionOption>,
+    /// Whether it takes several answers.
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct QuestionOption {
+    pub label: String,
+    /// Empty if there is none.
+    pub description: String,
+}
+
+/// What the user answers to a request.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// To an [`AgentEvent::Approval`].
+    Approve,
+    Decline,
+    /// To an [`AgentEvent::Question`]: for each of its questions, in order, the options chosen and
+    /// the text written.
+    Choices(Vec<Vec<String>>),
+    Skip,
+}
+
+impl From<bool> for Answer {
+    /// Whether an approval is given.
+    fn from(allow: bool) -> Self {
+        if allow { Self::Approve } else { Self::Decline }
+    }
+}
+
+impl Question {
+    /// Whether `answer` is one: something, and only one thing unless it takes several.
+    pub fn accepts(&self, answer: &[String]) -> bool {
+        !answer.is_empty()
+            && (self.multiple || answer.len() == 1)
+            && answer.iter().all(|text| !text.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -186,11 +264,12 @@ pub trait AgentAdapter: Send + Sync {
         model: Option<&AgentModelChoice>,
         attachments: &PromptAttachments,
     ) -> AppResult<()>;
-    /// Answers an [`AgentEvent::Approval`].
-    async fn respond(&self, _session: &str, _request: &str, _allow: bool) -> AppResult<()> {
+    /// Answers an [`AgentEvent::Approval`] or an [`AgentEvent::Question`]. An error means that the
+    /// agent did not get the answer.
+    async fn respond(&self, _session: &str, _request: &str, _answer: Answer) -> AppResult<()> {
         Err(AppError::new(
             "unsupported",
-            format!("{} does not take approvals here", self.name()),
+            format!("{} does not take answers here", self.name()),
         ))
     }
     /// Stops the session's run, letting the agent save it.

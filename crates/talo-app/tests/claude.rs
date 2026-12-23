@@ -118,7 +118,7 @@ async fn ca1_a_new_chat_talks_to_claude() {
 async fn ca5_the_exact_command_waits_for_my_answer() {
     for (allow, outcome, line) in [
         (true, "permitido", "Ran touch a.txt && echo ok"),
-        (false, "negado", "Ran touch a.txt && echo ok · failed"),
+        (false, "negado", "Declined · touch a.txt && echo ok"),
     ] {
         let (_dir, _core, mut app, ids) = chats(&["A"]).await;
         let id = &ids[0];
@@ -207,6 +207,7 @@ async fn ca9_an_answer_that_nobody_waits_for_shows_an_error() {
         &mut app,
         Message::Responded {
             conversation_id: ids[0].clone(),
+            request_id: "gone".into(),
             error: Some("Claude is not waiting any more".into()),
         },
     )
@@ -229,6 +230,7 @@ async fn ca5_a_double_click_does_not_answer_the_next_request() {
         id: "second".into(),
         title: "Run this command?".into(),
         detail: "rm -rf build".into(),
+        subagent: None,
     };
     let _ = app.update(common::next_event(&app, second));
     let both = app.approvals(id).to_vec();
@@ -258,6 +260,7 @@ async fn an_approval_of_a_chat_that_is_not_running_is_ignored() {
         id: "late".into(),
         title: "Run this command?".into(),
         detail: "ls".into(),
+        subagent: None,
     };
     let _ = app.update(common::next_event(&app, late));
     assert!(app.approvals(&ids[0]).is_empty());

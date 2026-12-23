@@ -4,7 +4,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agents::{AgentEvent, AgentTask};
+use crate::agents::{AgentEvent, AgentTask, Answer, Question, QuestionOption, Subagent};
+use crate::errors::{AppError, AppResult};
+
+/// The tool Claude asks the user with. Its answers go in its input.
+const ASK_TOOL: &str = "AskUserQuestion";
 
 /// The longest tool output kept with its event.
 const MAX_OUTPUT_CHARS: usize = 8_000;
@@ -49,6 +53,10 @@ pub(super) struct Translator {
     nested_edits: HashMap<String, String>,
     /// The subagents that a subagent started, by tool id, and the one with a row that they are in.
     nested_agents: HashMap<String, String>,
+    /// What each subagent was started for, by its own id.
+    subagents: HashMap<String, String>,
+    /// The calls that ask the user, by tool id, until they are answered.
+    questions: HashMap<String, Value>,
 }
 
 impl Translator {
@@ -74,7 +82,7 @@ impl Translator {
             }
         }
         match kind {
-            Some("system") => Self::system(&value),
+            Some("system") => self.system(&value),
             Some("stream_event") => self.stream(&value["event"]),
             Some("assistant") => self.assistant(&value["message"]),
             Some("user") => self.tool_results(&value["message"], &value["tool_use_result"]),
@@ -90,7 +98,7 @@ impl Translator {
         }
     }
 
-    fn system(value: &Value) -> Vec<Output> {
+    fn system(&mut self, value: &Value) -> Vec<Output> {
         match value["subtype"].as_str() {
             Some("init") => vec![Output::Started {
                 model: value["model"].as_str().map(str::to_owned),
@@ -98,6 +106,12 @@ impl Translator {
             Some("api_retry") => vec![event(AgentEvent::Status {
                 text: "Claude is not answering; trying again…".into(),
             })],
+            // Also one that a subagent starts.
+            Some("task_started") => {
+                self.subagents
+                    .insert(string(&value["task_id"]), string(&value["description"]));
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -146,6 +160,10 @@ impl Translator {
                 Some("tool_use") if changes_tasks(block) => {
                     self.task_calls.insert(string(&block["id"]), block.clone());
                 }
+                // Its answer has its own event.
+                Some("tool_use") if block["name"] == ASK_TOOL => {
+                    self.questions.insert(string(&block["id"]), block.clone());
+                }
                 Some("tool_use") => {
                     let tool = tool(block);
                     self.tools.insert(string(&block["id"]), tool.clone());
@@ -173,7 +191,11 @@ impl Translator {
             Some(call) if !failed => return self.change_tasks(&call, given),
             // It did nothing to the list, so it shows as any other tool.
             Some(call) => tool(&call),
-            None => self.tools.remove(id)?,
+            None => match self.questions.remove(id) {
+                // Nobody answered it here: Claude Code refused it, or a hook did.
+                Some(call) => tool(&call),
+                None => self.tools.remove(id)?,
+            },
         };
         if let AgentEvent::Tool {
             state,
@@ -184,7 +206,11 @@ impl Translator {
             ..
         } = &mut tool
         {
-            *state = if failed { "error" } else { "completed" }.into();
+            if !failed {
+                *state = "completed".into();
+            } else if state != "declined" {
+                *state = "error".into();
+            }
             // Claude Code writes instructions for Claude around a subagent's report.
             let report = Some(result_text(&given["content"]))
                 .filter(|report| action == "subagent" && !report.is_empty());
@@ -287,6 +313,68 @@ impl Translator {
         outputs
     }
 
+    /// What waits for the user in a `can_use_tool` request; `None` if it cannot be shown.
+    pub(super) fn request(&self, id: &str, request: &Value) -> Option<AgentEvent> {
+        // Only a subagent's request says who makes it.
+        let agent = request["agent_id"].as_str().filter(|agent| !agent.is_empty());
+        let subagent = agent.map(|agent| Subagent {
+            description: self
+                .subagents
+                .get(agent)
+                .filter(|description| !description.trim().is_empty())
+                .cloned(),
+        });
+        if is_question(request) {
+            return Some(AgentEvent::Question {
+                id: id.to_owned(),
+                questions: questions(&request["input"])?,
+                subagent,
+            });
+        }
+        Some(approval(id, request, subagent))
+    }
+
+    /// What `answer`, which Claude got, leaves in the turn.
+    pub(super) fn answered(
+        &mut self,
+        id: &str,
+        request: &Value,
+        answer: &Answer,
+    ) -> Vec<AgentEvent> {
+        let tool_id = string(&request["tool_use_id"]);
+        let choices = match answer {
+            Answer::Approve => return Vec::new(),
+            Answer::Decline => return vec![self.declined(tool_id, request)],
+            Answer::Choices(choices) => Some(choices),
+            Answer::Skip => None,
+        };
+        self.questions.remove(&tool_id);
+        questions(&request["input"])
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, question)| AgentEvent::Answered {
+                id: id.to_owned(),
+                question: question.text,
+                answer: choices.and_then(|choices| Some(joined(choices.get(index)?))),
+            })
+            .collect()
+    }
+
+    /// The tool of a declined request. One of a subagent had no row until now.
+    fn declined(&mut self, tool_id: String, request: &Value) -> AgentEvent {
+        let mut nested = tool(&json!({
+            "id": tool_id,
+            "name": request["tool_name"],
+            "input": request["input"],
+        }));
+        let tool = self.tools.get_mut(&tool_id).unwrap_or(&mut nested);
+        if let AgentEvent::Tool { state, .. } = tool {
+            *state = "declined".into();
+        }
+        tool.clone()
+    }
+
     fn result(&mut self, value: &Value) -> Vec<Output> {
         if value["startup_failure_reason"] == "resume_target_not_found" {
             return vec![Output::SessionNotFound];
@@ -321,9 +409,36 @@ impl Translator {
     }
 }
 
+/// The questions of an [`ASK_TOOL`]; `None` if there is none or one says nothing.
+fn questions(input: &Value) -> Option<Vec<Question>> {
+    let question = |question: &Value| {
+        Some(Question {
+            text: question["question"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())?
+                .to_owned(),
+            options: blocks(&question["options"])
+                .map(|option| QuestionOption {
+                    label: string(&option["label"]),
+                    description: string(&option["description"]),
+                })
+                .filter(|option| !option.label.trim().is_empty())
+                .collect(),
+            multiple: question["multiSelect"] == true,
+        })
+    };
+    let questions: Option<Vec<_>> = blocks(&input["questions"]).map(question).collect();
+    questions.filter(|questions| !questions.is_empty())
+}
+
+/// Several answers to one question, as Claude Code takes them.
+fn joined(answers: &[String]) -> String {
+    answers.join(", ")
+}
+
 /// The approval to show for a `can_use_tool` request, with all that would be done: what is not
 /// shown would be approved unread.
-pub(super) fn approval(id: &str, request: &Value) -> AgentEvent {
+fn approval(id: &str, request: &Value, subagent: Option<Subagent>) -> AgentEvent {
     let name = request["tool_name"].as_str().unwrap_or("tool");
     let input = &request["input"];
     let (title, detail) = match (name, input["command"].as_str(), edited_path(input)) {
@@ -340,6 +455,7 @@ pub(super) fn approval(id: &str, request: &Value) -> AgentEvent {
         id: id.to_owned(),
         title,
         detail,
+        subagent,
     }
 }
 
@@ -393,15 +509,55 @@ pub(super) fn user(content: &str) -> Value {
            "parent_tool_use_id": null})
 }
 
-/// The answer to a `can_use_tool` request.
-pub(super) fn permission(id: &str, input: &Value, allow: bool) -> Value {
-    let answer = if allow {
-        json!({"behavior": "allow", "updatedInput": input})
-    } else {
-        json!({"behavior": "deny", "message": "The user declined this action."})
-    };
+/// Whether a `can_use_tool` request asks the user something, instead of for permission.
+pub(super) fn is_question(request: &Value) -> bool {
+    request["tool_name"] == ASK_TOOL
+}
+
+/// The answer to a `can_use_tool` request. An error if it is not one to what it asks: then nothing
+/// may be said to Claude.
+pub(super) fn answer(id: &str, request: &Value, answer: &Answer) -> AppResult<Value> {
+    let invalid = || AppError::new("validation", "That is not an answer to what Claude asked");
+    let mut input = request["input"].clone();
+    match (is_question(request), answer) {
+        (false, Answer::Approve) => {}
+        (false, Answer::Decline) => return Ok(deny(id, "The user declined this action.")),
+        (true, Answer::Skip) => return Ok(deny(id, "The user skipped this question.")),
+        (true, Answer::Choices(choices)) => {
+            let questions = questions(&input).ok_or_else(invalid)?;
+            let answers_all = questions.len() == choices.len()
+                && questions
+                    .iter()
+                    .zip(choices)
+                    .all(|(question, choices)| question.accepts(choices));
+            if !answers_all {
+                return Err(invalid());
+            }
+            input["answers"] = questions
+                .into_iter()
+                .zip(choices)
+                .map(|(question, choices)| (question.text, joined(choices).into()))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(allow(id, &input))
+}
+
+/// Lets a tool run with `input`.
+pub(super) fn allow(id: &str, input: &Value) -> Value {
+    decision(id, &json!({"behavior": "allow", "updatedInput": input}))
+}
+
+/// Keeps a tool from running; `message` is what Claude reads.
+pub(super) fn deny(id: &str, message: &str) -> Value {
+    decision(id, &json!({"behavior": "deny", "message": message}))
+}
+
+fn decision(id: &str, decision: &Value) -> Value {
     json!({"type": "control_response",
-           "response": {"subtype": "success", "request_id": id, "response": answer}})
+           "response": {"subtype": "success", "request_id": id, "response": decision}})
 }
 
 /// The answer to a request this app does not know.

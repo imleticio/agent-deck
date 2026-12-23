@@ -61,7 +61,7 @@ result() { # id, is_error
 }
 ask() { # id, tool name, input, extra fields; the answer is left in $answer
     use "$1" "$2" "$3"
-    say "{\"type\":\"control_request\",\"request_id\":\"req_$1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"$2\",\"input\":$3$4}}"
+    say "{\"type\":\"control_request\",\"request_id\":\"req_$1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"$2\",\"input\":$3,\"tool_use_id\":\"$1\"$4}}"
     read -r answer
     say "$answer" >>"$here/answers"
     case "$answer" in
@@ -94,7 +94,62 @@ nested() { # id of the subagent's tool, id, tool name, input, is_error
     say "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"$2\",\"type\":\"tool_result\",\"content\":\"interno\",\"is_error\":$5}]},\"parent_tool_use_id\":\"$1\",\"agent_id\":\"a1\"}"
 }
 
+question() { # id of the tool, its input; then as recorded with an answer, or without
+    use "$1" AskUserQuestion "$2"
+    say "{\"type\":\"control_request\",\"request_id\":\"req_$1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"display_name\":\"AskUserQuestion\",\"input\":$2,\"tool_use_id\":\"$1\",\"requires_user_interaction\":true}}"
+    read -r answer
+    say "$answer" >>"$here/answers"
+    case "$answer" in
+    *'"behavior":"allow"'*)
+        answered "$1" "Your questions have been answered. You can now continue with these answers in mind." false '{}'
+        outcome=respondida ;;
+    *interrupt*) say '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["interrupted"]}'; exit 1 ;;
+    *) answered "$1" "The user skipped this question." true '"Error: The user skipped this question."'; outcome=omitida ;;
+    esac
+}
+wait_for() { while [ ! -e "$here/$1" ]; do sleep 0.02; done; }
+DATABASE='{"question":"Which database should I use?","header":"Database","options":[{"label":"SQLite","description":"One file."},{"label":"PostgreSQL","description":"A server."}],"multiSelect":false}'
+CHECKS='{"question":"Which checks?","header":"Checks","options":[{"label":"Lint","description":"Run lint."},{"label":"Test","description":"Run tests."},{"label":"Build","description":""}],"multiSelect":true}'
+
 case "$prompt" in
+*varias*)
+    question q1 "{\"questions\":[$DATABASE,$CHECKS]}"
+    text "" "$outcome" ;;
+*vacia*)
+    question q1 '{"questions":[]}'
+    text "" "$outcome" ;;
+*rechazada*)
+    use q1 AskUserQuestion '{"questions":"no"}'
+    answered q1 "InputValidationError" true '"Error"'
+    text "Lis" "to" ;;
+*pregunta*)
+    question q1 "{\"questions\":[$DATABASE]}"
+    text "" "$outcome" ;;
+*encarga*)
+    delegate a1 "Review the tests"
+    # The subagent asks; the second request is from one that was never announced, and the third says
+    # nothing about who makes it.
+    for agent in a1 unknown ""; do
+        say "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_n$agent\",\"content\":[{\"type\":\"tool_use\",\"id\":\"n$agent\",\"name\":\"Bash\",\"input\":{\"command\":\"cargo test\"}}]},\"parent_tool_use_id\":\"a1\",\"agent_id\":\"$agent\"}"
+        say "{\"type\":\"control_request\",\"request_id\":\"req_$agent\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"cargo test\"},\"tool_use_id\":\"n$agent\",\"agent_id\":\"$agent\"}}"
+        read -r answer
+        say "$answer" >>"$here/answers"
+    done
+    answered a1 "done" false '{"status":"completed","content":[{"type":"text","text":"done"}]}'
+    text "Lis" "to" ;;
+*retira*)
+    use toolu_1 Bash '{"command":"touch a.txt"}'
+    say '{"type":"control_request","request_id":"req_toolu_1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a.txt"},"tool_use_id":"toolu_1"}}'
+    wait_for withdraw
+    say '{"type":"control_cancel_request","request_id":"req_toolu_1"}'
+    result toolu_1 true
+    text "Lis" "to"
+    wait_for go ;;
+*cae*)
+    use toolu_1 Bash '{"command":"touch a.txt"}'
+    say '{"type":"control_request","request_id":"req_toolu_1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a.txt"},"tool_use_id":"toolu_1"}}'
+    wait_for die
+    exit 3 ;;
 *permiso*)
     text "Voy a " "probar."
     ask toolu_1 Bash '{"command":"touch a.txt && echo ok","description":"Crear"}' ''
