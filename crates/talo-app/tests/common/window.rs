@@ -130,6 +130,16 @@ impl Window {
         }
     }
 
+    /// How many times `text` is there, seen or not.
+    pub fn count(&mut self, text: &str) -> usize {
+        let mut find = text.to_owned().find_all();
+        self.operate(&mut black_box(&mut find));
+        match find.finish() {
+            Outcome::Some(found) => found.len(),
+            _ => 0,
+        }
+    }
+
     /// The offset of the messages, the height they are seen in, and their whole height.
     pub fn scrolled(&mut self) -> (f32, f32, f32) {
         let mut read = ReadScroll(None);

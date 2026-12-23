@@ -13,6 +13,7 @@ use iced::futures::StreamExt;
 use iced::futures::stream::BoxStream;
 use iced_test::selector::id;
 use talo_app::Message;
+use talo_app::delete_dialog::Event;
 use talo_app::reading::JUMP;
 use talo_app::requests::EXPIRED;
 use talo_core::Core;
@@ -383,8 +384,17 @@ async fn ca1_a_command_in_progress_when_i_stop_says_stopped() {
     assert!(app.activity().is_empty());
     open(&mut app, &ids[0]).await;
     let mut window = Window::open(app, SIZE).await;
-    window.press("Stopped after 0s").await;
+    let line = &*line(&mut window, "Stopped after", "");
+    window.press(line).await;
     assert!(window.visible("Stopped touch a.txt && echo ok").is_some());
+}
+
+/// The line of a turn: how it ended, the few seconds that it really took, and `rest`.
+fn line(window: &mut Window, how: &str, rest: &str) -> String {
+    (0..60)
+        .map(|seconds| format!("{how} {seconds}s{rest}"))
+        .find(|line| window.visible(line.as_str()).is_some())
+        .expect("the turn has its line")
 }
 
 /// A thread whose fake `claude` was sent `text`, in a window.
@@ -431,12 +441,8 @@ impl Run {
         self.window.send(Message::Tick(now)).await;
     }
 
-    /// The line of the turn: how it ended, the few seconds that it really took, and `rest`.
     fn line(&mut self, how: &str, rest: &str) -> String {
-        (0..20)
-            .map(|seconds| format!("{how} {seconds}s{rest}"))
-            .find(|line| self.shows(line))
-            .expect("the turn has its line")
+        line(&mut self.window, how, rest)
     }
 
     fn sqlite(&self) -> rusqlite::Connection {
@@ -819,13 +825,107 @@ async fn hu32_ca8_what_could_not_be_saved_is_said_until_the_app_closes() {
     run.end().await;
     // Folded, and open.
     assert!(run.shows(NOTICE));
+    assert_eq!(run.window.count(NOTICE), 1);
     let line = &*run.line("Worked for", " · 1 failed");
     run.window.press(line).await;
     assert!(run.shows("Read a.rs"));
-    assert!(run.shows(NOTICE));
+    assert_eq!(run.window.count(NOTICE), 1);
     assert_eq!(run.window.app.chat().unwrap().error, None);
 
     let mut window = run.reopened().await;
     assert!(window.visible(NOTICE).is_none());
     assert!(window.visible(id("reply")).is_some());
+}
+
+#[tokio::test]
+async fn hu32_ca2_what_i_declined_answered_and_skipped_is_there_after_a_restart() {
+    const QUESTION: &str = "Which database should I use?";
+    for (prompt, clicks, row) in [
+        ("permiso", &["Decline"][..], "Declined · touch a.txt && echo ok".to_owned()),
+        ("pregunta", &["SQLite", "Send answer"], format!("Answered · {QUESTION} · SQLite")),
+        ("pregunta", &["Skip"], format!("Skipped · {QUESTION}")),
+    ] {
+        let mut run = run(prompt).await;
+        run.until(if prompt == "permiso" { "event: Approval" } else { "event: Question" }).await;
+        for click in clicks {
+            run.window.press(*click).await;
+        }
+        run.end().await;
+        let mut window = run.reopened().await;
+        assert_eq!(window.app.activity(), [&*row]);
+        let line = &*line(&mut window, "Worked for", "");
+        window.press(line).await;
+        assert!(window.app.questions(&run.id).is_empty());
+        assert!(window.app.approvals(&run.id).is_empty());
+    }
+}
+
+/// The replies from before the app saved the turns.
+#[tokio::test]
+async fn hu32_ca3_a_reply_without_a_saved_turn_is_only_its_text() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    run.sqlite().execute_batch("PRAGMA foreign_keys = ON; DELETE FROM turns").unwrap();
+    let mut window = run.reopened().await;
+    let chat = window.app.chat().unwrap();
+    assert_eq!(chat.error, None);
+    assert_eq!(chat.messages[1].content, "Voy a mirar.\n\nTodo listo.");
+    assert!(window.app.activity().is_empty());
+    assert!(window.visible(id("reply")).is_some());
+    for seconds in 0..60 {
+        for rest in ["", " · 1 failed"] {
+            assert_eq!(window.count(&format!("Worked for {seconds}s{rest}")), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn hu32_ca4_a_long_output_says_how_much_is_hidden() {
+    let mut run = run("larga").await;
+    run.end().await;
+    let (start, end) = ("a".repeat(2_000), "z".repeat(6_000));
+    let output = format!("{start}\nOutput shortened: 45120 characters hidden\n{end}");
+    let line = &*run.line("Worked for", "");
+    let mut reopened = run.reopened().await;
+    for window in [&mut run.window, &mut reopened] {
+        window.press(line).await;
+        window.press("Ran cat log").await;
+        assert_eq!(window.count(&output), 1);
+    }
+}
+
+#[tokio::test]
+async fn hu32_ca5_past_1_mb_an_action_says_that_its_output_is_not_saved() {
+    let mut run = run("enorme").await;
+    run.end().await;
+    let line = &*run.line("Worked for", " · 1 failed");
+    let mut reopened = run.reopened().await;
+    for window in [&mut run.window, &mut reopened] {
+        assert_eq!(window.app.activity(), ["Ran 32 commands", "Ran cat more · failed"]);
+        window.press(line).await;
+        let copies = window.count("Copy");
+        window.press("Ran cat more").await;
+        // There is no output to copy.
+        assert_eq!(window.count("Copy"), copies);
+        assert_eq!(window.count("cat more"), 1);
+        assert_eq!(window.count("Output not saved: this turn is too large"), 1);
+        assert_eq!(window.count("why"), 0);
+    }
+}
+
+#[tokio::test]
+async fn hu32_ca7_a_thread_deleted_in_the_app_leaves_no_row() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    let rows = |run: &Run| -> i64 {
+        let query = "SELECT (SELECT COUNT(*) FROM turns) + (SELECT COUNT(*) FROM turn_items)";
+        run.sqlite().query_row(query, [], |row| row.get(0)).unwrap()
+    };
+    // Its turn, two texts and three actions.
+    assert_eq!(rows(&run), 6);
+    run.window.send(Message::Delete(Event::Ask)).await;
+    run.window.send(Message::Delete(Event::Confirm)).await;
+    run.window.wait(Duration::from_millis(500)).await;
+    assert_eq!(run.window.app.chat().map(|chat| &chat.conversation.id), None);
+    assert_eq!(rows(&run), 0);
 }
