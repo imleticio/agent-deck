@@ -24,6 +24,7 @@ fn conversation(id: &str, project_id: Option<&str>, updated_at: &str) -> Convers
         repository_path: None,
         branch: None,
         agent_id: None,
+        unseen: None,
     }
 }
 

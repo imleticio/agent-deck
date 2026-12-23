@@ -176,6 +176,13 @@ impl Core {
             .await
     }
 
+    /// Its last result was seen: [`Conversation::unseen`] is `None` until the next one. It does not
+    /// count as activity.
+    pub async fn mark_seen(&self, conversation_id: String) -> AppResult<()> {
+        self.run(move |db| persistence::mark_seen(&db, conversation_id))
+            .await
+    }
+
     pub async fn delete_conversation(&self, conversation_id: String) -> AppResult<()> {
         self.run(move |db| persistence::delete_conversation(&db, conversation_id))
             .await

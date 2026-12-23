@@ -23,6 +23,16 @@ pub struct Conversation {
     pub repository_path: Option<String>,
     pub branch: Option<String>,
     pub agent_id: Option<String>,
+    /// How its last reply ended, until it is seen ([`Core::mark_seen`](crate::Core::mark_seen)).
+    pub unseen: Option<RunResult>,
+}
+
+/// How a reply that nobody interrupted ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunResult {
+    Completed,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]

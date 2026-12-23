@@ -241,6 +241,7 @@ fn s2_a_repo_under_home_is_shown_with_a_tilde() {
         repository_path: Some(format!("{home}/dev/api")),
         branch: Some("main".into()),
         agent_id: None,
+        unseen: None,
     };
     assert_eq!(location(&conversation), Some("~/dev/api · main".into()));
 }
