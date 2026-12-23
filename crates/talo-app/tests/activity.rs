@@ -414,7 +414,7 @@ impl Run {
     }
 
     async fn end(&mut self) {
-        while let Some(message) = self.sending.next().await {
+        while let Some(message) = self.window.next(&mut self.sending).await {
             self.window.send(message).await;
         }
         self.window.wait(Duration::from_millis(500)).await;
