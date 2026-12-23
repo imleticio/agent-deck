@@ -7,8 +7,9 @@ use std::time::Duration;
 use chrono::DateTime;
 use rusqlite::{Row, Transaction, TransactionBehavior, params};
 
-use super::{Database, sql_error, stored, timestamp};
+use super::{Database, change_message, sql_error, stored, timestamp};
 use crate::errors::AppResult;
+use crate::models::{Message, MessageStatus};
 
 /// An item or a request of a turn.
 #[derive(Debug, Clone)]
@@ -45,66 +46,50 @@ pub(crate) struct StoredTurn {
 }
 
 impl Database {
-    /// Saves all the `changes` or none. An error if the thread is not there any more.
+    /// Saves all the `changes` or none; none if the turn ended. An error if the thread is not there
+    /// any more.
     pub(crate) fn save_turn(&self, changes: &TurnChanges) -> AppResult<()> {
         let mut connection = self.connect()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error)?;
-        let id = &changes.message_id;
-        let ended_at = changes.took.map(|took| stored(changes.started_at + took));
-        transaction
-            .execute(
-                "INSERT INTO turns (message_id, conversation_id, started_at, updated_at, ended_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (message_id) DO UPDATE \
-                 SET updated_at = excluded.updated_at, ended_at = excluded.ended_at",
-                params![
-                    id,
-                    changes.conversation_id,
-                    stored(changes.started_at),
-                    timestamp(),
-                    ended_at
-                ],
-            )
-            .map_err(sql_error)?;
-        for item in &changes.items {
-            transaction
-                .execute(
-                    "INSERT OR REPLACE INTO turn_items \
-                     (message_id, position, kind, state, version, content) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        id,
-                        item.position,
-                        item.kind,
-                        item.state,
-                        item.version,
-                        item.content
-                    ],
-                )
-                .map_err(sql_error)?;
-        }
-        if let Some(requests) = &changes.requests {
-            transaction
-                .execute("DELETE FROM turn_requests WHERE message_id = ?1", [id])
-                .map_err(sql_error)?;
-            for request in requests {
-                transaction
-                    .execute(
-                        "INSERT INTO turn_requests (message_id, position, kind, version, content) \
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![
-                            id,
-                            request.position,
-                            request.kind,
-                            request.version,
-                            request.content
-                        ],
-                    )
-                    .map_err(sql_error)?;
-            }
-        }
+        write_turn(&transaction, changes)?;
         transaction.commit().map_err(sql_error)
+    }
+
+    /// Ends a turn: its reply gets its last status, and `content` if there is another one, with the
+    /// last `changes`. Together, so the database is waited for once. If only the changes cannot be
+    /// saved the reply is, and the second result says why.
+    pub(crate) fn end_turn(
+        &self,
+        content: Option<&str>,
+        status: MessageStatus,
+        validate_transition: impl Fn(MessageStatus, MessageStatus) -> AppResult<()>,
+        changes: &TurnChanges,
+    ) -> AppResult<(Message, AppResult<()>)> {
+        let mut connection = self.connect()?;
+        let mut end = |with_changes: bool| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql_error)?;
+            let id = &changes.message_id;
+            let message = change_message(&transaction, id, content, status, &validate_transition)?;
+            let saved = if with_changes {
+                write_turn(&transaction, changes)
+            } else {
+                Ok(())
+            };
+            // Without them, what was written until here goes too.
+            let saved = saved.and_then(|()| transaction.commit().map_err(sql_error));
+            Ok((message, saved))
+        };
+        let (message, saved) = end(true)?;
+        if saved.is_ok() {
+            return Ok((message, saved));
+        }
+        let (message, alone) = end(false)?;
+        alone?;
+        Ok((message, saved))
     }
 
     /// The turns saved of a conversation, oldest first, without those of the messages in `known`.
@@ -159,6 +144,68 @@ impl Database {
             })
             .collect()
     }
+}
+
+fn write_turn(transaction: &Transaction<'_>, changes: &TurnChanges) -> AppResult<()> {
+    let id = &changes.message_id;
+    let ended_at = changes.took.map(|took| stored(changes.started_at + took));
+    let written = transaction
+        .execute(
+            "INSERT INTO turns (message_id, conversation_id, started_at, updated_at, ended_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (message_id) DO UPDATE \
+             SET updated_at = excluded.updated_at, ended_at = excluded.ended_at \
+             WHERE turns.ended_at IS NULL",
+            params![
+                id,
+                changes.conversation_id,
+                stored(changes.started_at),
+                timestamp(),
+                ended_at
+            ],
+        )
+        .map_err(sql_error)?;
+    // It ended while these changes waited: its end had them.
+    if written == 0 {
+        return Ok(());
+    }
+    for item in &changes.items {
+        transaction
+            .execute(
+                "INSERT OR REPLACE INTO turn_items \
+                 (message_id, position, kind, state, version, content) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    item.position,
+                    item.kind,
+                    item.state,
+                    item.version,
+                    item.content
+                ],
+            )
+            .map_err(sql_error)?;
+    }
+    if let Some(requests) = &changes.requests {
+        transaction
+            .execute("DELETE FROM turn_requests WHERE message_id = ?1", [id])
+            .map_err(sql_error)?;
+        for request in requests {
+            transaction
+                .execute(
+                    "INSERT INTO turn_requests (message_id, position, kind, version, content) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        id,
+                        request.position,
+                        request.kind,
+                        request.version,
+                        request.content
+                    ],
+                )
+                .map_err(sql_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// Ends the turns that were running when the app died, at the last time that something was saved of
@@ -239,5 +286,41 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows, 0);
+    }
+
+    /// A save that was waiting when the turn ended comes after it.
+    #[test]
+    fn hu32_a_late_save_changes_nothing_of_a_turn_that_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::initialize(dir.path()).unwrap();
+        let thread = db.create_conversation(None, "Thread").unwrap();
+        let role = crate::models::MessageRole::Assistant;
+        let reply = db.create_message(&thread.id, role, "", MessageStatus::Streaming).unwrap();
+        let changes = |state: &str, took| TurnChanges {
+            conversation_id: thread.id.clone(),
+            message_id: reply.id.clone(),
+            started_at: std::time::SystemTime::now(),
+            took,
+            items: vec![TurnRow {
+                position: 0,
+                kind: "tool".into(),
+                state: Some(state.into()),
+                version: 1,
+                content: "{}".into(),
+            }],
+            requests: None,
+        };
+        let took = Some(Duration::from_secs(3));
+        let end = changes("completed", took);
+        let (message, saved) =
+            db.end_turn(Some("Done"), MessageStatus::Completed, |_, _| Ok(()), &end).unwrap();
+        saved.unwrap();
+        assert_eq!((&*message.content, message.status), ("Done", MessageStatus::Completed));
+
+        db.save_turn(&changes("running", None)).unwrap();
+
+        let turn = db.turns(&thread.id, &HashSet::new()).unwrap().remove(0);
+        assert_eq!(turn.took, took);
+        assert_eq!(turn.items[0].state.as_deref(), Some("completed"));
     }
 }

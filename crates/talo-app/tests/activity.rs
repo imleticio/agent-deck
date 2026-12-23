@@ -767,6 +767,19 @@ async fn hu32_ca6_after_a_crash_nothing_runs_and_what_waited_has_no_buttons() {
     let mut run = run("permiso").await;
     run.until("event: Approval").await;
     assert!(run.shows("Approve"));
+    // It is saved just after it is shown, while its run goes on.
+    let sqlite = run.sqlite();
+    let saved = || {
+        let query = "SELECT COUNT(*) FROM turn_requests";
+        sqlite.query_row(query, [], |row| row.get::<_, i64>(0)).unwrap() == 1
+    };
+    let asked = async {
+        while !saved() {
+            assert!(iced::futures::poll!(run.sending.next()).is_pending());
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), asked).await.expect("it is saved");
     let mut window = run.reopened().await;
     assert_eq!(
         window.app.activity(),

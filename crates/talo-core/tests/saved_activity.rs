@@ -1,7 +1,6 @@
 //! HU #32: what the agent did in each turn is still there after the app ends, with an agent that
 //! says exactly what each test tells it to.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,8 +25,6 @@ type Updates = mpsc::UnboundedSender<AppResult<AgentUpdate>>;
 /// Says what the test sends through `updates`.
 #[derive(Default)]
 struct Scripted {
-    /// How many messages it got.
-    sent: AtomicUsize,
     updates: Mutex<Vec<Updates>>,
 }
 
@@ -70,7 +67,6 @@ impl AgentAdapter for Scripted {
         _: Option<&AgentModelChoice>,
         _: &PromptAttachments,
     ) -> AppResult<()> {
-        self.sent.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
     async fn cancel(&self, _: &str) -> AppResult<()> {
@@ -177,6 +173,25 @@ impl Setup {
         self.sqlite().query_row(query, [], |row| row.get(0)).unwrap()
     }
 
+    /// Waits until `query` counts `count`: what the agent does is saved after it is told.
+    async fn until(&self, query: &str, count: i64) {
+        let saved = async {
+            while self.count(query) != count {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), saved)
+            .await
+            .unwrap_or_else(|_| panic!("{query} never counts {count}"));
+    }
+
+    /// Nobody else can write until this is dropped.
+    fn lock(&self) -> Connection {
+        let connection = self.sqlite();
+        connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+        connection
+    }
+
     /// From now on `what`, for instance `INSERT ON turn_items`, fails.
     fn refuse(&self, what: &str) {
         let trigger = format!(
@@ -247,6 +262,9 @@ impl Run {
         assert!(self.task.await.unwrap_err().is_cancelled());
     }
 }
+
+const ITEMS: &str = "SELECT COUNT(*) FROM turn_items";
+const REQUESTS: &str = "SELECT COUNT(*) FROM turn_requests";
 
 /// An action: `kind` is `command`, `read`, `edit`…
 fn action(id: &str, kind: &str, subject: &str, state: &str, output: Option<&str>) -> AgentEvent {
@@ -721,6 +739,9 @@ async fn ca6_after_a_crash_what_was_going_on_is_interrupted_and_what_waited_expi
     run.does(question("q")).await;
     run.says("b", "\n\nIt goes").await;
     run.says("b", " on ñ.").await;
+    // `sleep` is of the earlier turn.
+    app.until(ITEMS, 1 + 6).await;
+    app.until(REQUESTS, 2).await;
     run.dies().await;
 
     let app = app.restart();
@@ -770,6 +791,7 @@ async fn ca6_a_crash_ends_the_turn_when_something_of_it_was_last_saved() {
         let mut run = app.start(&id).await;
         run.does(command("ls", "running", None)).await;
         run.does(command("make", "running", None)).await;
+        app.until(ITEMS, 2).await;
         run.dies().await;
         app.sqlite()
             .execute_batch(&format!(
@@ -792,6 +814,7 @@ async fn ca6_the_rows_and_the_messages_are_recovered_together_or_not_at_all() {
     let id = app.thread("A").await;
     let mut run = app.start(&id).await;
     run.does(command("ls", "running", None)).await;
+    app.until(ITEMS, 1).await;
     run.dies().await;
     app.refuse("UPDATE ON messages WHEN NEW.status = 'interrupted'");
     let running = "SELECT COUNT(*) FROM turn_items WHERE state = 'running'";
@@ -815,6 +838,8 @@ async fn ca6_a_reply_that_was_saved_whole_worked() {
     run.does(command("ls", "completed", None)).await;
     run.does(approval("p", "make")).await;
     run.says("a", "Done").await;
+    app.until(ITEMS, 2).await;
+    app.until(REQUESTS, 1).await;
     app.refuse("UPDATE ON turns");
     run.completes().await;
     app.sqlite().execute_batch("DROP TRIGGER refuse").unwrap();
@@ -886,16 +911,17 @@ fn failures(events: &[AgentEvent]) -> usize {
 
 #[tokio::test]
 async fn ca8_the_agent_goes_on_and_the_thread_says_once_that_it_was_not_saved() {
+    const LAST: &str = "UPDATE ON turns WHEN NEW.ended_at IS NOT NULL";
     for refused in [
         "INSERT ON turns",
         "INSERT ON turn_items",
         "INSERT ON turn_requests",
-        "UPDATE ON turns WHEN NEW.ended_at IS NOT NULL",
+        LAST,
     ] {
         let app = setup();
         let id = app.thread("A").await;
         app.refuse(refused);
-        let run = app.start(&id).await;
+        let mut run = app.start(&id).await;
         let events = [
             command("ls", "running", None),
             command("ls", "completed", Some("a.rs")),
@@ -903,11 +929,22 @@ async fn ca8_the_agent_goes_on_and_the_thread_says_once_that_it_was_not_saved() 
             AgentEvent::AttentionResolved { id: "p".into() },
             command("make", "completed", None),
         ];
-        for event in &events {
+        let mut told = Vec::new();
+        for event in &events[..3] {
+            run.tell(None, event.clone());
+        }
+        // The rest comes after the failure, unless it is the end what cannot be saved.
+        if refused == LAST {
+            app.until(ITEMS, 1).await;
+        }
+        while refused != LAST && failures(&told) == 0 {
+            told.push(run.next().await);
+        }
+        for event in &events[3..] {
             run.tell(None, event.clone());
         }
         run.tell(Some("a"), AgentEvent::Delta { text: "Done".into() });
-        let told = run.completes().await;
+        told.extend(run.completes().await);
         assert_eq!(failures(&told), 1, "{refused}: {told:?}");
         assert_eq!(told.last(), Some(&AgentEvent::Completed), "{refused}");
         for event in &events {
@@ -924,6 +961,9 @@ async fn ca8_the_agent_goes_on_and_the_thread_says_once_that_it_was_not_saved() 
         // Each turn says it.
         let mut run = app.start(&id).await;
         run.tell(None, command("ls", "completed", None));
+        if refused == LAST {
+            app.until("SELECT COUNT(*) FROM turns", 2).await;
+        }
         run.tell(Some("a"), AgentEvent::Delta { text: "Again".into() });
         run.tell(None, AgentEvent::Completed);
         let mut told = Vec::new();
@@ -961,9 +1001,8 @@ async fn ca8_what_could_not_be_saved_is_saved_with_the_next_change() {
     let id = app.thread("A").await;
     let mut run = app.start(&id).await;
     app.refuse("INSERT ON turn_items");
-    run.tell(None, command("ls", "completed", Some("a.rs")));
+    run.does(command("ls", "completed", Some("a.rs"))).await;
     assert_eq!(failures(&[run.next().await]), 1);
-    run.next().await;
     app.sqlite().execute_batch("DROP TRIGGER refuse").unwrap();
     run.does(command("make", "completed", None)).await;
     run.says("a", "Done").await;
@@ -1048,6 +1087,8 @@ async fn the_saved_format_is_this_one() {
     run.does(command("ls", "completed", Some("a.rs"))).await;
     run.does(answered("Which?", None)).await;
     run.does(approval("p", "make")).await;
+    app.until(ITEMS, 3).await;
+    app.until(REQUESTS, 1).await;
     run.dies().await;
     let connection = app.sqlite();
     let query = "SELECT kind, state, version, content FROM turn_items \
@@ -1103,27 +1144,123 @@ async fn a_piece_of_text_is_not_a_write_of_the_activity() {
              CREATE TRIGGER two AFTER UPDATE ON turns BEGIN INSERT INTO writes VALUES (1); END;",
         )
         .unwrap();
+    const WRITES: &str = "SELECT COUNT(*) FROM writes";
     let mut run = app.start(&id).await;
+    app.until(WRITES, 1).await;
+    run.says("a", "more ").await;
+    // The start of the turn and of the text.
+    app.until(WRITES, 2).await;
     for _ in 0..50 {
         run.says("a", "more ").await;
     }
-    // The start of the turn and of the text.
-    assert_eq!(app.count("SELECT COUNT(*) FROM writes"), 2);
     run.does(command("ls", "running", None)).await;
+    app.until(WRITES, 3).await;
+    // Told twice, saved once.
     run.does(command("ls", "running", None)).await;
-    assert_eq!(app.count("SELECT COUNT(*) FROM writes"), 3, "told twice, saved once");
     run.completes().await;
-    assert_eq!(app.count("SELECT COUNT(*) FROM writes"), 4);
+    assert_eq!(app.count(WRITES), 4);
 }
 
-/// Its turn is saved before the agent has the message: what I stop meanwhile never gets there.
+/// How long a write waits for the database, and what is allowed on top of it.
+const WAIT: Duration = Duration::from_secs(5);
+const MARGIN: Duration = Duration::from_secs(3);
+
+/// How many times it was told that the database is locked.
+fn locked(events: &[AgentEvent]) -> usize {
+    let is = |event: &&AgentEvent| {
+        matches!(event, AgentEvent::NotSaved { reason } if reason.contains("locked"))
+    };
+    events.iter().filter(is).count()
+}
+
+/// A turn whose agent works, with an action saved.
+async fn working(app: &Setup, id: &str) -> Run {
+    let mut run = app.start(id).await;
+    run.does(command("0", "completed", None)).await;
+    app.until(ITEMS, 1).await;
+    run
+}
+
 #[tokio::test]
-async fn a_message_stopped_as_its_turn_starts_does_not_reach_the_agent() {
+async fn what_the_agent_does_is_told_while_the_database_is_locked() {
     let app = setup();
     let id = app.thread("A").await;
-    let run = app.start(&id).await;
-    app.service.cancel(id.clone(), |_| {}).await.unwrap();
-    assert_eq!(run.end().await.0.unwrap_err().kind, "cancelled");
-    assert_eq!(app.agent.sent.load(Ordering::SeqCst), 0);
-    assert_eq!(app.turn(&id).await.status, MessageStatus::Interrupted);
+    let mut run = working(&app, &id).await;
+    let lock = app.lock();
+    let start = std::time::Instant::now();
+    for n in 1..50 {
+        let event = command(&n.to_string(), "completed", Some("ok"));
+        assert_eq!(run.does(event.clone()).await, event);
+    }
+    assert!(start.elapsed() < WAIT / 2, "{:?}", start.elapsed());
+    // It was short: nothing is lost, without another event.
+    drop(lock);
+    app.until(ITEMS, 50).await;
+    run.says("a", "Done").await;
+    assert_eq!(run.completes().await, [AgentEvent::Completed]);
+    let live = app.turn(&id).await;
+    assert_eq!(live.not_saved, None);
+    assert_eq!(app.restart().turn(&id).await, live);
+}
+
+#[tokio::test]
+async fn a_long_lock_is_told_once_and_a_later_change_saves_everything() {
+    let app = setup();
+    let id = app.thread("A").await;
+    let mut run = working(&app, &id).await;
+    let lock = app.lock();
+    run.does(command("1", "running", None)).await;
+    assert_eq!(locked(&[run.next().await]), 1);
+    run.does(command("1", "completed", Some("ok"))).await;
+    run.does(command("2", "completed", None)).await;
+    drop(lock);
+    run.does(command("3", "completed", None)).await;
+    app.until(ITEMS, 4).await;
+    run.says("a", "Done").await;
+    assert_eq!(run.completes().await, [AgentEvent::Completed]);
+    let live = app.turn(&id).await;
+    assert_eq!(app.restart().turn(&id).await.items, live.items);
+}
+
+/// The end waits once for the reply and its turn, as it did for the reply alone.
+#[tokio::test]
+async fn stopping_waits_once_for_a_locked_database() {
+    for closing in [false, true] {
+        let app = setup();
+        let id = app.thread("A").await;
+        let mut run = working(&app, &id).await;
+        let _lock = app.lock();
+        run.does(command("ls", "running", None)).await;
+        let start = std::time::Instant::now();
+        if closing {
+            app.service.shutdown(Duration::from_secs(10)).await;
+        } else {
+            app.service.cancel(id.clone(), |_| {}).await.unwrap_err();
+        }
+        assert!(start.elapsed() < WAIT + MARGIN, "{closing} {:?}", start.elapsed());
+        run.end().await.0.unwrap_err();
+        // The live turn: its reply could not be marked either.
+        let turn = app.turn(&id).await;
+        assert!(turn.took.is_some());
+        assert_eq!(rows(&turn), ["Ran 2 commands · 1 stopped"]);
+        assert!(turn.not_saved.is_some());
+    }
+}
+
+/// Twice: the reply, and then that it could not be saved.
+#[tokio::test]
+async fn an_end_waits_for_a_locked_database_only_as_its_reply_does() {
+    let app = setup();
+    let id = app.thread("A").await;
+    let mut run = working(&app, &id).await;
+    run.says("a", "Done").await;
+    let _lock = app.lock();
+    run.does(command("ls", "completed", None)).await;
+    let start = std::time::Instant::now();
+    run.tell(None, AgentEvent::Completed);
+    let (result, told) = run.end().await;
+    assert!(start.elapsed() < WAIT * 2 + MARGIN, "{:?}", start.elapsed());
+    result.unwrap_err();
+    assert_eq!(locked(&told), 1, "{told:?}");
+    assert!(matches!(told.last(), Some(AgentEvent::Error { .. })));
 }

@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use crate::database::Database;
+use crate::database::{Database, TurnChanges};
 use crate::errors::{AppError, AppResult};
 use crate::models::{Conversation, Message, MessageRole, MessageStatus, Placement, Project};
 
@@ -212,6 +212,17 @@ pub fn update_message(
         status,
         streaming_transition,
     )
+}
+
+/// Ends the reply of a turn with what is left of the turn to save ([`Database::end_turn`]).
+pub(crate) fn end_turn(
+    db: &Database,
+    content: Option<String>,
+    status: MessageStatus,
+    changes: &TurnChanges,
+) -> AppResult<(Message, AppResult<()>)> {
+    let content = content.map(|text| message_content(text, status)).transpose()?;
+    db.end_turn(content.as_deref(), status, streaming_transition, changes)
 }
 
 pub fn recover_interrupted_message(

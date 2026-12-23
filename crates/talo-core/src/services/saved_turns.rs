@@ -34,16 +34,23 @@ struct SavedText {
     chars: usize,
 }
 
+#[derive(Default)]
+struct Changed {
+    items: BTreeSet<usize>,
+    requests: bool,
+}
+
 /// A running turn, and what of it is not saved yet.
 pub(super) struct Record {
     conversation_id: String,
     started_at: SystemTime,
     turn: TurnSnapshot,
-    /// The items that changed since they were saved.
-    changed: BTreeSet<usize>,
-    requests_changed: bool,
-    /// The turn has its row.
-    saved: bool,
+    /// What changed since it was last given to save.
+    changed: Changed,
+    /// What is being saved, until it is known whether it was.
+    in_flight: Option<Changed>,
+    /// Something changed that is not left for the next time.
+    due: bool,
     /// It was told that it could not be saved.
     told: bool,
 }
@@ -55,9 +62,10 @@ impl Record {
             conversation_id,
             started_at: UNIX_EPOCH + as_stored(since_epoch),
             turn: TurnSnapshot::new(message_id),
-            changed: BTreeSet::new(),
-            requests_changed: false,
-            saved: false,
+            changed: Changed::default(),
+            in_flight: None,
+            // The turn itself.
+            due: true,
             told: false,
         }
     }
@@ -101,58 +109,79 @@ impl Record {
         }
     }
 
-    /// Adds an event; whether it is one to save now. More of a text is not: it goes with the next
-    /// item, and until then it is in the message.
-    pub fn add(&mut self, part_id: Option<&str>, event: &AgentEvent) -> bool {
+    /// Adds an event. More of a text is not one to save by itself: it goes with the next item, and
+    /// until then it is in the message.
+    pub fn add(&mut self, part_id: Option<&str>, event: &AgentEvent) {
         let items = self.turn.items.len();
         match self.turn.add(part_id, event) {
-            Change::Nothing => false,
+            Change::Nothing => {}
             Change::Item(index) => {
-                self.changed.insert(index);
-                index == items || matches!(self.turn.items[index], TurnItem::Event(_))
+                self.changed.items.insert(index);
+                self.due |= index == items || matches!(self.turn.items[index], TurnItem::Event(_));
             }
             Change::Requests | Change::End => {
-                self.requests_changed = true;
-                true
+                self.changed.requests = true;
+                self.due = true;
             }
         }
     }
 
-    /// What is not saved yet; `took` once the turn ended. `None`: nothing.
-    pub fn changes(&self, took: Option<Duration>) -> Option<TurnChanges> {
-        if self.saved && self.changed.is_empty() && !self.requests_changed && took.is_none() {
+    /// What to save now, if there is something and nothing else is being saved.
+    /// [`Record::landed`] says how it went.
+    pub fn next_save(&mut self) -> Option<TurnChanges> {
+        if !self.due || self.in_flight.is_some() {
             return None;
         }
-        let row = |(position, item)| write(position, item);
-        let requests = || {
-            let requests = self.turn.requests.iter().enumerate();
-            requests
-                .map(|(at, request)| write_event(at, request))
-                .collect()
+        self.due = false;
+        let changed = std::mem::take(&mut self.changed);
+        let requests = changed.requests.then_some(&*self.turn.requests);
+        let changes = self.changes(&changed.items, requests, None);
+        self.in_flight = Some(changed);
+        Some(changes)
+    }
+
+    /// Whether the last [`Record::next_save`] was `saved`. If not, it goes with the next change.
+    pub fn landed(&mut self, saved: bool) {
+        if let Some(changed) = self.in_flight.take().filter(|_| !saved) {
+            self.changed.items.extend(changed.items);
+            self.changed.requests |= changed.requests;
+        }
+    }
+
+    /// The last save of the turn, that took `took` and ends with `event`: all that is not known to
+    /// be saved.
+    pub fn ending(&self, event: &AgentEvent, took: Duration) -> TurnChanges {
+        let mut items = self.changed.items.clone();
+        items.extend(self.in_flight.iter().flat_map(|changed| &changed.items));
+        // Only in a turn that failed there is something that expired.
+        let expired = match event {
+            AgentEvent::Error { .. } => &*self.turn.requests,
+            _ => &[],
         };
-        Some(TurnChanges {
+        self.changes(&items, Some(expired), Some(took))
+    }
+
+    fn changes(
+        &self,
+        items: &BTreeSet<usize>,
+        requests: Option<&[AgentEvent]>,
+        took: Option<Duration>,
+    ) -> TurnChanges {
+        let row = |&position: &usize| write(position, &self.turn.items[position]);
+        TurnChanges {
             conversation_id: self.conversation_id.clone(),
             message_id: self.turn.message_id.clone(),
             started_at: self.started_at,
             took,
-            items: self
-                .changed
-                .iter()
-                .map(|&position| (position, &self.turn.items[position]))
-                .map(row)
-                .collect(),
-            requests: self.requests_changed.then(requests),
-        })
+            items: items.iter().map(row).collect(),
+            requests: requests.map(|requests| {
+                let requests = requests.iter().enumerate();
+                requests.map(|(at, request)| write_event(at, request)).collect()
+            }),
+        }
     }
 
-    /// The last [`Record::changes`] were saved.
-    pub fn saved(&mut self) {
-        self.saved = true;
-        self.changed.clear();
-        self.requests_changed = false;
-    }
-
-    /// They were not: they stay for the next time. Whether it is the first failure of the turn.
+    /// Something could not be saved: whether it is the first time in the turn.
     pub fn failed(&mut self) -> bool {
         !std::mem::replace(&mut self.told, true)
     }

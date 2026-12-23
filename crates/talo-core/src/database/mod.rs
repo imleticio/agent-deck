@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{
-    Connection, Error as SqlError, ErrorCode, OptionalExtension, Row, TransactionBehavior, params,
+    Connection, Error as SqlError, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use uuid::Uuid;
 
@@ -499,31 +499,44 @@ impl Database {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error)?;
-        let previous = transaction
-            .query_row("SELECT * FROM messages WHERE id = ?1", [id], message_row)
-            .optional()
-            .map_err(sql_error)?
-            .ok_or_else(|| not_found("Message"))?;
-        validate_transition(previous.status, status)?;
-        let now = timestamp();
-        transaction
-            .execute(
-                "UPDATE messages SET content = ?2, status = ?3, updated_at = ?4 WHERE id = ?1",
-                params![id, content, status.as_str(), now],
-            )
-            .map_err(sql_error)?;
-        let message = transaction
-            .query_row("SELECT * FROM messages WHERE id = ?1", [id], message_row)
-            .map_err(sql_error)?;
-        transaction
-            .execute(
-                "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
-                params![message.conversation_id, now],
-            )
-            .map_err(sql_error)?;
+        let message = change_message(&transaction, id, Some(content), status, validate_transition)?;
         transaction.commit().map_err(sql_error)?;
         Ok(message)
     }
+}
+
+/// Gives a message its next status, and `content` if there is another one.
+fn change_message(
+    transaction: &Transaction<'_>,
+    id: &str,
+    content: Option<&str>,
+    status: MessageStatus,
+    validate_transition: impl FnOnce(MessageStatus, MessageStatus) -> AppResult<()>,
+) -> AppResult<Message> {
+    let previous = transaction
+        .query_row("SELECT * FROM messages WHERE id = ?1", [id], message_row)
+        .optional()
+        .map_err(sql_error)?
+        .ok_or_else(|| not_found("Message"))?;
+    validate_transition(previous.status, status)?;
+    let now = timestamp();
+    let content = content.unwrap_or(&previous.content);
+    transaction
+        .execute(
+            "UPDATE messages SET content = ?2, status = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, content, status.as_str(), now],
+        )
+        .map_err(sql_error)?;
+    let message = transaction
+        .query_row("SELECT * FROM messages WHERE id = ?1", [id], message_row)
+        .map_err(sql_error)?;
+    transaction
+        .execute(
+            "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
+            params![message.conversation_id, now],
+        )
+        .map_err(sql_error)?;
+    Ok(message)
 }
 
 fn timestamp() -> String {

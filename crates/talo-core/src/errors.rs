@@ -3,7 +3,7 @@ use std::fmt;
 
 pub type AppResult<T> = Result<T, AppError>;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AppError {
     pub kind: &'static str,
     pub message: String,
