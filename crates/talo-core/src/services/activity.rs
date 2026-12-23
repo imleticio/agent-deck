@@ -30,6 +30,9 @@ pub enum Kind {
 /// What an action that the user approved says when it is open.
 pub const APPROVED: &str = "Approved";
 
+/// The output of an action, when its turn has too many to keep it.
+pub const OUTPUT_NOT_SAVED: &str = "Output not saved: this turn is too large";
+
 /// The state of a request that nobody waits for any more.
 const EXPIRED: &str = "Expired";
 

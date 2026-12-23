@@ -259,7 +259,7 @@ fn map_tool(part: &Value) -> Option<AgentEvent> {
             .get("error")
             .or_else(|| state.get("output"))
             .and_then(Value::as_str)
-            .map(|text| text.chars().take(16_384).collect()),
+            .map(str::to_owned),
         exit_code: metadata
             .get("exit")
             .or_else(|| metadata.get("exitCode"))

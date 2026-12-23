@@ -134,9 +134,10 @@ impl AgentService {
         run: &ActiveRun,
         record: &mut Record,
         part_id: Option<String>,
-        event: AgentEvent,
+        mut event: AgentEvent,
         emit: &impl Fn(AgentNotification),
     ) {
+        record.limit(&mut event);
         if record.add(part_id.as_deref(), &event) {
             self.save(conversation_id, run, record, None, emit).await;
         }

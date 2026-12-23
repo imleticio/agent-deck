@@ -10,9 +10,6 @@ use crate::errors::{AppError, AppResult};
 /// The tool Claude asks the user with. Its answers go in its input.
 const ASK_TOOL: &str = "AskUserQuestion";
 
-/// The longest tool output kept with its event.
-const MAX_OUTPUT_CHARS: usize = 8_000;
-
 /// Shown when a turn ends without any text, since a completed message cannot be empty.
 const NO_TEXT: &str = "_Finished without a text reply._";
 
@@ -215,7 +212,7 @@ impl Translator {
             let report = Some(result_text(&given["content"]))
                 .filter(|report| action == "subagent" && !report.is_empty());
             let text = report.unwrap_or_else(|| result_text(&block["content"]));
-            *output = Some(truncate(&text, MAX_OUTPUT_CHARS));
+            *output = Some(text);
             if !failed && action == "edit" {
                 files.extend(path.clone());
             }
@@ -673,12 +670,5 @@ fn result_text(content: &Value) -> String {
             .filter_map(|block| block["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n"),
-    }
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
     }
 }

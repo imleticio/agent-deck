@@ -12,10 +12,20 @@ use serde_json::Value;
 use crate::agents::AgentEvent;
 use crate::database::{StoredTurn, TurnChanges, TurnRow};
 use crate::models::{Message, MessageStatus};
+use crate::services::activity::OUTPUT_NOT_SAVED;
 use crate::services::turns::{Change, TurnItem, TurnSnapshot};
 
 /// The format of the JSON. A change that this code could not read needs another number.
 const VERSION: i64 = 1;
+
+/// The characters of the longest output that is kept whole, and of the start and the end of a
+/// longer one.
+const WHOLE_OUTPUT: usize = 8_000;
+const OUTPUT_START: usize = 2_000;
+const OUTPUT_END: usize = 6_000;
+
+/// Once the outputs of a turn take more bytes than this, those of its next actions are not kept.
+const TURN_OUTPUT: usize = 1_000_000;
 
 /// A text of the reply: its next `chars` characters.
 #[derive(Serialize, Deserialize)]
@@ -54,6 +64,41 @@ impl Record {
 
     pub fn requests(&self) -> &[AgentEvent] {
         &self.turn.requests
+    }
+
+    /// Leaves in `event` what is kept of its output, so the turn is the same now and after a
+    /// restart.
+    pub fn limit(&self, event: &mut AgentEvent) {
+        let AgentEvent::Tool {
+            id,
+            output: Some(output),
+            ..
+        } = event
+        else {
+            return;
+        };
+        if let Some(short) = shortened(output) {
+            *output = short;
+        }
+        let mut kept = 0;
+        for item in &self.turn.items {
+            if let TurnItem::Event(AgentEvent::Tool {
+                id: other,
+                output: Some(other_output),
+                ..
+            }) = item
+            {
+                if other != id {
+                    kept += other_output.len();
+                } else if other_output == output {
+                    // Said again: it was kept, or not, then.
+                    return;
+                }
+            }
+        }
+        if kept > TURN_OUTPUT && !output.trim().is_empty() {
+            *output = OUTPUT_NOT_SAVED.into();
+        }
     }
 
     /// Adds an event; whether it is one to save now. More of a text is not: it goes with the next
@@ -121,6 +166,26 @@ impl Record {
 /// `time` as precise as it is stored, so it reads the same after a restart.
 fn as_stored(time: Duration) -> Duration {
     Duration::new(time.as_secs(), time.subsec_micros() * 1_000)
+}
+
+/// The start and the end of an `output` that is too long; `None` if it is not.
+fn shortened(output: &str) -> Option<String> {
+    // As many bytes as characters, at least.
+    if output.len() <= WHOLE_OUTPUT {
+        return None;
+    }
+    let count = output.chars().count();
+    if count <= WHOLE_OUTPUT {
+        return None;
+    }
+    let start = byte_of(output, OUTPUT_START);
+    let end = byte_of(output, count - OUTPUT_END);
+    let hidden = count - OUTPUT_START - OUTPUT_END;
+    Some(format!(
+        "{}\nOutput shortened: {hidden} characters hidden\n{}",
+        &output[..start],
+        &output[end..]
+    ))
 }
 
 /// Where character `index` of `text` starts; its end if it has fewer.

@@ -337,6 +337,13 @@ fn details(turn: &TurnSnapshot) -> Vec<String> {
     all
 }
 
+fn output(turn: &TurnSnapshot, item: usize) -> Option<&str> {
+    match &turn.items[item] {
+        TurnItem::Event(AgentEvent::Tool { output, .. }) => output.as_deref(),
+        other => panic!("{other:?} is not an action"),
+    }
+}
+
 fn outcome(turn: &TurnSnapshot) -> Option<String> {
     activity::outcome(turn, turn.took.expect("it ended"))
 }
@@ -607,6 +614,91 @@ async fn ca3_every_older_version_opens() {
             assert!(thread.turns.is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn ca4_a_long_output_keeps_its_start_and_its_end() {
+    let app = setup();
+    let id = app.thread("A").await;
+    let mut run = app.start(&id).await;
+    let long = format!("{}{}{}", "a".repeat(2_000), "-".repeat(45_120), "z".repeat(6_000));
+    assert_eq!(long.len(), 53_120);
+    // Two and four bytes each: what counts is the characters.
+    let exact = "ñ".repeat(8_000);
+    let one_more = format!("{}é{}", "🦀".repeat(2_000), "ñ".repeat(6_000));
+    let outputs = [&long, &exact, &one_more, &"x".repeat(8_000)];
+    for (n, output) in outputs.iter().enumerate() {
+        run.does(command(&n.to_string(), "completed", Some(output))).await;
+    }
+    run.says("a", "Done").await;
+    run.completes().await;
+
+    let expected = [
+        format!(
+            "{}\nOutput shortened: 45120 characters hidden\n{}",
+            "a".repeat(2_000),
+            "z".repeat(6_000)
+        ),
+        exact.clone(),
+        format!(
+            "{}\nOutput shortened: 1 characters hidden\n{}",
+            "🦀".repeat(2_000),
+            "ñ".repeat(6_000)
+        ),
+        "x".repeat(8_000),
+    ];
+    // While the app is open too.
+    let live = app.turn(&id).await;
+    let app = app.restart();
+    for turn in [live, app.turn(&id).await] {
+        for (item, expected) in expected.iter().enumerate() {
+            assert!(output(&turn, item) == Some(expected), "output {item}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn ca5_past_1_mb_the_next_actions_keep_everything_but_their_output() {
+    const NOT_SAVED: &str = "Output not saved: this turn is too large";
+    let app = setup();
+    let id = app.thread("A").await;
+    let mut run = app.start(&id).await;
+    // Bytes, not characters: 31 of 32,000 and one of 8,000 are 1 MB, not more.
+    for n in 0..31 {
+        run.does(command(&n.to_string(), "completed", Some(&"🦀".repeat(8_000)))).await;
+    }
+    run.does(command("31", "completed", Some(&"x".repeat(8_000)))).await;
+    run.does(command("crosses", "completed", Some("the last one"))).await;
+    run.does(command("after", "running", None)).await;
+    run.does(command("after", "error", Some("why"))).await;
+    run.does(command("silent", "completed", Some(" \n"))).await;
+    run.does(command("none", "completed", None)).await;
+    // One that was kept is told again.
+    run.does(command("crosses", "completed", Some("the last one"))).await;
+    run.says("a", "Done").await;
+    run.completes().await;
+
+    let live = app.turn(&id).await;
+    let app = app.restart();
+    let saved = app.turn(&id).await;
+    assert_eq!(saved, live);
+    assert_eq!(output(&saved, 31).unwrap().len(), 8_000);
+    assert_eq!(output(&saved, 32), Some("the last one"));
+    assert_eq!(output(&saved, 33), Some(NOT_SAVED));
+    assert_eq!(output(&saved, 34), Some(" \n"));
+    assert_eq!(output(&saved, 35), None);
+    assert_eq!(rows(&saved), ["Ran 36 commands · 1 failed"]);
+    let details = details(&saved);
+    assert_eq!(details[33], format!("after | {NOT_SAVED}"));
+    assert_eq!(details[34], "silent | No output");
+
+    // The next turn starts from nothing.
+    let mut run = app.start(&id).await;
+    run.does(command("ls", "completed", Some("a.rs"))).await;
+    run.says("a", "Done").await;
+    run.completes().await;
+    let app = app.restart();
+    assert_eq!(output(&app.read(&id).await.turns[1], 0), Some("a.rs"));
 }
 
 #[tokio::test]
