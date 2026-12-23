@@ -158,14 +158,17 @@ fn move_all(staging: &Path, own: &Path, moved: &mut Vec<PathBuf>) -> AppResult<(
 
 fn move_images(from: &Path, to: &Path, moved: &mut Vec<PathBuf>) -> io::Result<()> {
     let images = files(from)?;
-    if !images.is_empty() && !to.is_dir() {
+    if images.is_empty() {
+        return Ok(());
+    }
+    if !to.is_dir() {
         fs::create_dir(to)?;
         moved.push(to.to_owned());
     }
     for (name, image) in images {
         rename(&image, to.join(name), moved)?;
     }
-    Ok(())
+    File::open(to)?.sync_all()
 }
 
 fn move_database(staging: &Path, own: &Path, moved: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -176,14 +179,15 @@ fn move_database(staging: &Path, own: &Path, moved: &mut Vec<PathBuf>) -> io::Re
             _ => {}
         }
     }
-    let database = staging.join(database::FILE);
-    // The content is on the disk before its name says that the copy is complete.
-    File::open(&database)?.sync_all()?;
-    rename(&database, own.join(database::FILE), moved)?;
+    // The preferences' and the images' names, before the one that says that the copy is complete.
+    File::open(own)?.sync_all()?;
+    rename(&staging.join(database::FILE), own.join(database::FILE), moved)?;
     File::open(own)?.sync_all()
 }
 
+/// Moves a copied file once its content is on the disk: after a power cut nothing in place is cut.
 fn rename(from: &Path, to: PathBuf, moved: &mut Vec<PathBuf>) -> io::Result<()> {
+    File::open(from)?.sync_all()?;
     fs::rename(from, &to)?;
     moved.push(to);
     Ok(())
