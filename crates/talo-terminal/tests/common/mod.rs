@@ -176,6 +176,17 @@ impl Terminal {
         self.key(press_char('c', Code::KeyC, Modifiers::LOGO))
     }
 
+    /// Cmd+V with `text` in the clipboard (`None`: empty, or an image).
+    pub fn paste(&mut self, text: Option<&str>) {
+        let requests = self.key(press_char('v', Code::KeyV, Modifiers::LOGO));
+        if requests.is_empty() {
+            return;
+        }
+        assert_eq!(requests, [Request::Read]);
+        let requests = self.update(EventKind::Paste(text.map(str::to_string)));
+        assert_eq!(requests, []);
+    }
+
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             let event = press_char(c, Code::F20, Modifiers::empty());

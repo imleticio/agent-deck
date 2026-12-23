@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::keys;
+use crate::paste::PastedText;
 use crate::pointer::{MouseInput, Surface};
 use crate::pty::{Pty, PtyEvent};
 use crate::term::{Grid, Term, WheelTarget};
@@ -161,6 +162,23 @@ impl Session {
     /// The shell started and has not exited.
     pub fn is_live(&self) -> bool {
         self.pty.is_some() && !self.ended
+    }
+
+    /// Whether pasting `text` could run a command by itself: it has a line break and the program
+    /// has no bracketed paste.
+    pub fn paste_is_risky(&self, text: &PastedText) -> bool {
+        text.has_line_break() && !self.term.bracketed_paste()
+    }
+
+    /// Sends `text` in one piece, between brackets if the program has bracketed paste. Like
+    /// typing, it removes the selection and goes to the bottom.
+    pub fn paste(&mut self, text: &PastedText) {
+        let bytes = text.encode(self.term.bracketed_paste());
+        if self.is_live() && !bytes.is_empty() {
+            self.term.clear_selection();
+            self.scroll(ScrollViewport::Bottom);
+            self.input(&bytes);
+        }
     }
 
     /// Selects, or sends the event to a program that asked for the mouse.

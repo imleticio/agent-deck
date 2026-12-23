@@ -9,11 +9,12 @@ use ghostty_vt::key::{Action, Event as GhosttyKey, Key as G, Mods};
 use iced::keyboard::key::{Code, Physical};
 use iced::keyboard::{Event, Key, Modifiers};
 
-/// Plain Cmd+C. Cmd and not iced's `COMMAND`, which is Ctrl outside macOS: Ctrl+C
+/// Plain Cmd+C and Cmd+V. Cmd and not iced's `COMMAND`, which is Ctrl outside macOS: Ctrl+C
 /// belongs to the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     Copy,
+    Paste,
 }
 
 /// The shortcut `event` presses (also on key repeat).
@@ -26,6 +27,7 @@ pub fn shortcut(event: &Event) -> Option<Shortcut> {
     }
     match key.to_latin(*physical_key)? {
         'c' => Some(Shortcut::Copy),
+        'v' => Some(Shortcut::Paste),
         _ => None,
     }
 }

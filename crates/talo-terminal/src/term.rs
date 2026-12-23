@@ -202,6 +202,10 @@ impl Term {
         self.terminal.mode(Mode::ANY_MOUSE).unwrap_or(false)
     }
 
+    pub fn bracketed_paste(&self) -> bool {
+        self.terminal.mode(Mode::BRACKETED_PASTE).unwrap_or(false)
+    }
+
     pub fn clear_selection(&mut self) {
         let _ = self.terminal.set_selection(None);
     }

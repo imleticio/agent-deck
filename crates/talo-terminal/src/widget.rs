@@ -13,13 +13,14 @@ use std::time::{Duration, Instant};
 
 use ghostty_vt::terminal::ScrollViewport;
 use iced::futures::channel::mpsc;
-use iced::keyboard::{Modifiers, key};
+use iced::keyboard::{Key, Modifiers, key};
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::shader::{self, Action};
 use iced::{Element, Fill, Point, Rectangle, Size, Task, clipboard, keyboard, window};
 
 use crate::config::Config;
 use crate::keys::{self, Shortcut};
+use crate::paste::PastedText;
 use crate::pointer::{MouseAction, MouseInput, Surface};
 use crate::pty::{OUTPUT_BUDGET, OutputQueue, user_shell};
 use crate::render::{CellSize, Fonts, TermPrimitive};
@@ -87,6 +88,11 @@ pub enum EventKind {
     Mouse(MouseInput),
     /// A selection is being dragged past the top or bottom edge, `at` points from the corner.
     Autoscroll { at: Point },
+    /// The clipboard's text after Cmd+V; `None` when it has none.
+    Paste(Option<String>),
+    /// The answers to [`TerminalSession::pending_paste`].
+    ConfirmPaste,
+    CancelPaste,
     /// The widget's bounds in logical points and the display's scale.
     Resized { size: Size, scale: f32 },
     /// A click outside the widget: the session loses the focus.
@@ -115,6 +121,8 @@ pub struct TerminalSession {
     closed: bool,
     /// Only a focused session gets keys.
     focused: bool,
+    /// Text waiting for the user's answer.
+    pending_paste: Option<PastedText>,
     /// Keys whose press was not for the program, so neither is their release.
     withheld: Vec<key::Physical>,
 }
@@ -157,6 +165,7 @@ impl TerminalSession {
             wheel: Wheel::default(),
             closed: false,
             focused: true,
+            pending_paste: None,
             withheld: Vec::new(),
         };
         let task = Task::run(rx, move |()| Event {
@@ -191,6 +200,14 @@ impl TerminalSession {
         self.focused = focused;
     }
 
+    /// The text of a Cmd+V waiting for an answer: it has several lines (or one with its line
+    /// break) and could run as commands, because the program has no bracketed paste. Ask the user
+    /// and send [`EventKind::ConfirmPaste`] or [`EventKind::CancelPaste`]; until then nothing is
+    /// sent and the session takes no keys but Esc, which cancels.
+    pub fn pending_paste(&self) -> Option<&PastedText> {
+        self.pending_paste.as_ref()
+    }
+
     /// Sends bytes to the shell, as if typed.
     pub fn input(&mut self, bytes: &[u8]) {
         self.session.input(bytes);
@@ -212,6 +229,7 @@ impl TerminalSession {
                 if batch.closed {
                     self.closed = true;
                     self.session.end();
+                    self.pending_paste = None;
                 }
                 // More than one budget is waiting: take the rest in the
                 // next update, after iced handles window events and draws.
@@ -232,6 +250,14 @@ impl TerminalSession {
                 self.session.autoscroll(at, &self.surface());
                 self.refresh();
             }
+            EventKind::Paste(text) => self.paste(&text.unwrap_or_default()),
+            EventKind::ConfirmPaste => {
+                if let Some(text) = self.pending_paste.take() {
+                    self.session.paste(&text);
+                    self.refresh();
+                }
+            }
+            EventKind::CancelPaste => self.pending_paste = None,
             EventKind::Resized { size, scale } => {
                 if scale != self.scale {
                     self.scale = scale;
@@ -245,22 +271,31 @@ impl TerminalSession {
         Task::none()
     }
 
-    /// Copies on Cmd+C and sends any other key to the program.
+    /// Copies on Cmd+C, asks for the clipboard on Cmd+V and sends any other key to the program.
     fn key(&mut self, event: &keyboard::Event) -> Task<Event> {
         match event {
-            keyboard::Event::KeyPressed { physical_key, .. } => {
+            keyboard::Event::KeyPressed { key, physical_key, repeat, .. } => {
                 self.withheld.retain(|held| held != physical_key);
                 let shortcut = keys::shortcut(event);
-                if shortcut.is_none() {
+                if self.pending_paste.is_none() && shortcut.is_none() {
                     self.session.send_key(event);
                     self.refresh();
                     return Task::none();
                 }
                 self.withheld.push(*physical_key);
+                if self.pending_paste.is_some() {
+                    if *key == Key::Named(key::Named::Escape) {
+                        self.pending_paste = None;
+                    }
+                    return Task::none();
+                }
+                let id = self.id;
                 match shortcut {
                     Some(Shortcut::Copy) => {
                         self.session.selected_text().map_or_else(Task::none, clipboard::write)
                     }
+                    Some(Shortcut::Paste) if !repeat && self.session.is_live() => clipboard::read()
+                        .map(move |text| Event { id, kind: EventKind::Paste(text) }),
                     _ => Task::none(),
                 }
             }
@@ -268,13 +303,27 @@ impl TerminalSession {
                 let withheld = self.withheld.iter().position(|held| held == physical_key);
                 if let Some(i) = withheld {
                     self.withheld.remove(i);
-                } else {
+                } else if self.pending_paste.is_none() {
                     self.session.send_key(event);
                     self.refresh();
                 }
                 Task::none()
             }
             keyboard::Event::ModifiersChanged(_) => Task::none(),
+        }
+    }
+
+    /// Sends the clipboard's text, or keeps it until the user answers.
+    fn paste(&mut self, clipboard: &str) {
+        let text = PastedText::new(clipboard);
+        if text.is_empty() || !self.session.is_live() || self.pending_paste.is_some() {
+            return;
+        }
+        if self.session.paste_is_risky(&text) {
+            self.pending_paste = Some(text);
+        } else {
+            self.session.paste(&text);
+            self.refresh();
         }
     }
 
