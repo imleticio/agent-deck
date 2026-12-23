@@ -46,13 +46,17 @@ async fn asked(prompt: &str) -> Thread {
 impl Thread {
     async fn until_asked(&mut self) {
         let asks = |text: &str| text.contains("event: Question") || text.contains("event: Approval");
-        for message in pull_until(&mut self.run, asks).await {
+        let mut messages = Vec::new();
+        while !messages.last().is_some_and(|last| asks(&format!("{last:?}"))) {
+            messages.push(self.window.next(&mut self.run).await.expect("the run has not ended"));
+        }
+        for message in messages {
             self.window.send(message).await;
         }
     }
 
     async fn end(&mut self) {
-        while let Some(message) = self.run.next().await {
+        while let Some(message) = self.window.next(&mut self.run).await {
             self.window.send(message).await;
         }
     }
@@ -499,5 +503,5 @@ async fn a_question_does_not_move_what_is_being_read() {
     window.press("Other").await;
     assert_eq!(window.scrolled().0, offset);
     window.send(Message::Stop).await;
-    finish(&mut window.app, run).await;
+    window.finish(run).await;
 }

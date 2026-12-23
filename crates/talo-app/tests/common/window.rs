@@ -203,6 +203,24 @@ impl Window {
         self.settle(Task::none()).await;
     }
 
+    /// The next message of `run`, an agent's turn started apart. On a busy machine what the turn
+    /// waits for (an answer, a stop) may still be one of the tasks left running.
+    pub async fn next(&mut self, run: &mut BoxStream<Message>) -> Option<Message> {
+        loop {
+            match tokio::time::timeout(SILENCE, run.next()).await {
+                Ok(message) => return message,
+                Err(_) => self.wait(SILENCE).await,
+            }
+        }
+    }
+
+    /// Gives the app what is left of `run`.
+    pub async fn finish(&mut self, mut run: BoxStream<Message>) {
+        while let Some(message) = self.next(&mut run).await {
+            self.send(message).await;
+        }
+    }
+
     /// Presses a key: the widgets get it first, then the app's subscriptions.
     pub async fn key(&mut self, event: keyboard::Event) {
         let nowhere = Point::new(-1.0, -1.0);

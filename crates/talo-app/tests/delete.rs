@@ -217,7 +217,7 @@ async fn ca8_an_agent_that_starts_with_the_question_open_blocks_it() {
     assert_eq!(window.app.delete_question(), None);
     assert!(window.app.is_running());
     window.key(esc()).await;
-    finish(&mut window.app, sending).await;
+    window.finish(sending).await;
     ask(&mut window).await;
     assert_eq!(window.app.delete_error(), None);
     confirm(&mut window).await;
