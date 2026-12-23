@@ -61,7 +61,7 @@ fn lines(turn: &TurnSnapshot) -> Vec<String> {
         .map(|entry| match entry {
             Entry::Text { text, .. } => format!("“{}”", text.trim()),
             Entry::Note(note) => note,
-            Entry::Row(row) => row.label,
+            Entry::Row(row) => row.line(),
         })
         .collect()
 }
@@ -211,6 +211,19 @@ fn ca2_a_file_counts_once_and_a_text_starts_another_row() {
 fn ca2_the_same_file_twice_is_one_file() {
     let turn = turn(["1", "2"].map(|id| action(id, "edit", "/proyecto/a.rs", "completed")));
     assert_eq!(lines(&turn), ["Changed 1 file"]);
+}
+
+/// Claude sometimes writes only line breaks between two tools.
+#[test]
+fn ca2_a_blank_text_does_not_split_a_group() {
+    let turn = turn([
+        action("1", "read", "a.rs", "completed"),
+        text("a", "\n\n"),
+        action("2", "read", "b.rs", "completed"),
+        text("b", "\n\n  \n"),
+        text("b", "Read."),
+    ]);
+    assert_eq!(lines(&turn), ["Read 2 files", "“Read.”"]);
 }
 
 #[test]

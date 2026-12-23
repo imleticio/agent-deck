@@ -12,6 +12,7 @@ use talo_core::services::turns::{TurnItem, TurnSnapshot};
 
 use crate::icons::{Icon, icon};
 use crate::reading::{CopyKey, copy_button};
+use crate::tail::tail;
 use crate::{App, Chat, Message, Parsed, styles};
 
 /// The most an open row takes; then it scrolls.
@@ -180,7 +181,7 @@ impl App {
             .filter_map(|entry| match entry {
                 Entry::Text { .. } => None,
                 Entry::Note(note) => Some(note),
-                Entry::Row(row) => Some(row.label),
+                Entry::Row(row) => Some(row.line()),
             })
             .collect()
     }
@@ -231,7 +232,7 @@ impl App {
             let glyph = if open { Icon::ChevronDown } else { Icon::ChevronRight };
             let glyph = icon(glyph, 14.0, p.muted_foreground);
             let label = text(outcome).color(p.muted_foreground);
-            reply = reply.push(self.line(glyph, label, key));
+            reply = reply.push(self.line(glyph, label, String::new(), key));
         }
         let entries = entries.into_iter().map(|entry| match entry {
             Entry::Text { item, text: source } => {
@@ -272,14 +273,21 @@ impl App {
         container(content).id("changed").into()
     }
 
-    /// A line that opens and folds `key`.
+    /// A line that opens and folds `key`. `note` is always whole; `label` is cut if it is long.
     fn line<'a>(
         &self,
         glyph: Element<'a, Message>,
         label: iced::widget::Text<'a>,
+        note: String,
         key: Key,
     ) -> Element<'a, Message> {
         let label = label.size(13).wrapping(text::Wrapping::None);
+        let label = if note.is_empty() {
+            label.into()
+        } else {
+            let note = text(note).size(13).wrapping(text::Wrapping::None);
+            tail(label, note, 4.0)
+        };
         button(row![glyph, label].spacing(8).align_y(Center))
             .padding([2, 0])
             .width(Fill)
@@ -317,7 +325,7 @@ impl App {
             .open
             .contains(&key)
             .then(|| activity::details(turn, &row));
-        let line = self.line(icon(glyph, 14.0, color), text(row.label), key);
+        let line = self.line(icon(glyph, 14.0, color), text(row.label), row.note, key);
         let Some(details) = details else {
             return line;
         };

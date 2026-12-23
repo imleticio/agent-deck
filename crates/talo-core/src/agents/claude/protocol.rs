@@ -47,6 +47,8 @@ pub(super) struct Translator {
     task_calls: HashMap<String, Value>,
     /// The files that subagents are changing, by tool id.
     nested_edits: HashMap<String, String>,
+    /// The subagents that a subagent started, by tool id, and the one with a row that they are in.
+    nested_agents: HashMap<String, String>,
 }
 
 impl Translator {
@@ -251,11 +253,17 @@ impl Translator {
         &mut self.tasks[index]
     }
 
-    /// What `subagent` does is not told, only the files that it changed.
+    /// What `subagent` does is not told, only the files that it, or one of its own, changed.
     fn nested(&mut self, subagent: &str, message: &Value) -> Vec<Output> {
+        let shown = self.nested_agents.get(subagent).cloned();
+        let subagent = shown.as_deref().unwrap_or(subagent);
         let mut outputs = Vec::new();
         for block in blocks(&message["content"]) {
             match block["type"].as_str() {
+                Some("tool_use") if action(block) == "subagent" => {
+                    self.nested_agents
+                        .insert(string(&block["id"]), subagent.to_owned());
+                }
                 Some("tool_use") if action(block) == "edit" => {
                     if let Some(path) = edited_path(&block["input"]) {
                         self.nested_edits

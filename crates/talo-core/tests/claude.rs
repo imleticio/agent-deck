@@ -776,16 +776,20 @@ async fn hu30_ca8_a_subagent_is_one_action_and_nothing_it_says_is_in_the_reply()
             ("a1", "Review the tests", "running", None, 0),
             // What it changed counts; what it could not change does not.
             ("a1", "Review the tests", "running", None, 1),
+            // What a subagent of its own changed, too.
+            ("a1", "Review the tests", "running", None, 2),
             // Its report, without what Claude Code adds around it.
-            ("a1", "Review the tests", "completed", Some("done"), 1),
+            ("a1", "Review the tests", "completed", Some("done"), 2),
             ("a2", "Review B", "running", None, 0),
             ("a2", "Review B", "error", error, 0),
         ]
     );
-    let nested = folder.join("nested.rs").display().to_string();
-    assert!(events.iter().any(
-        |event| matches!(event, AgentEvent::Tool { files, .. } if files == std::slice::from_ref(&nested))
-    ));
+    let changed = ["nested.rs", "deep.rs"].map(|file| folder.join(file).display().to_string());
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Tool { files, .. } if *files == changed))
+    );
 }
 
 /// Claude Code answers an interrupted command as if it had failed.

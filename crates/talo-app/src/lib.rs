@@ -47,6 +47,7 @@ pub mod startup;
 mod quit;
 pub mod sidebar;
 pub mod styles;
+mod tail;
 pub mod title_bar;
 
 use icons::{Icon, icon};

@@ -53,8 +53,11 @@ pub struct Row {
     pub item: usize,
     pub kind: Kind,
     pub state: State,
-    /// `Ran 3 commands · 1 failed`.
+    /// What it is: `Ran 3 commands`.
     pub label: String,
+    /// How it went, when it has to be said: `· 1 failed`. Apart, so that a UI can cut a long label
+    /// and still say it.
+    pub note: String,
     /// The items it sums up.
     pub actions: Vec<usize>,
 }
@@ -76,11 +79,10 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
     for (item, content) in turn.items.iter().enumerate() {
         let event = match content {
             TurnItem::Text { text, .. } => {
-                if text.is_empty() {
-                    continue;
-                }
                 match entries.last_mut() {
                     Some(Entry::Text { text: before, .. }) => before.push_str(text),
+                    // Nothing to see: it does not split a group.
+                    _ if text.trim().is_empty() => {}
                     _ => entries.push(Entry::Text {
                         item,
                         text: text.clone(),
@@ -212,7 +214,17 @@ impl Row {
             kind,
             state: State::Done,
             label: String::new(),
+            note: String::new(),
             actions: vec![item],
+        }
+    }
+
+    /// `Ran 3 commands · 1 failed`.
+    pub fn line(&self) -> String {
+        if self.note.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{} {}", self.label, self.note)
         }
     }
 }
@@ -285,7 +297,7 @@ fn state(turn: &TurnSnapshot, item: usize) -> State {
     }
 }
 
-/// Gives `row` its state and its label.
+/// Gives `row` its state, its label and its note.
 fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     let states: Vec<State> = row.actions.iter().map(|&item| state(turn, item)).collect();
     let count = |state| states.iter().filter(|&&other| other == state).count();
@@ -311,7 +323,8 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
                 State::Failed => "Failed",
                 State::Stopped => "Stopped",
             };
-            row.label = format!("{} · {how}", name(turn, row.item));
+            row.label = name(turn, row.item);
+            row.note = format!("· {how}");
             return;
         }
         _ => {}
@@ -329,16 +342,18 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     };
     let several = states.len() > 1;
     row.label = format!("{verb} {}", subject(turn, row, folder));
+    let mut notes = Vec::new();
     for (count, what) in [(failed, "failed"), (stopped, "stopped")] {
         if count == 0 || stopped == states.len() {
             continue;
         }
-        row.label.push_str(&if several {
-            format!(" · {count} {what}")
+        notes.push(if several {
+            format!("· {count} {what}")
         } else {
-            format!(" · {what}")
+            format!("· {what}")
         });
     }
+    row.note = notes.join(" ");
 }
 
 /// What the actions of `row` are about: its command, file or tool, or how many there are.

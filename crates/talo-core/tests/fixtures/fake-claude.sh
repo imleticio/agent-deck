@@ -166,6 +166,9 @@ case "$prompt" in
     nested a1 b1 Bash '{"command":"echo hi"}' false
     nested a1 b2 Edit "{\"file_path\":\"$(pwd -P)/nested.rs\",\"old_string\":\"a\",\"new_string\":\"b\"}" false
     nested a1 b3 Edit "{\"file_path\":\"$(pwd -P)/not.rs\",\"old_string\":\"a\",\"new_string\":\"b\"}" true
+    # A subagent of the subagent.
+    nested a1 b4 Agent '{"description":"Inner","prompt":"Do it."}' false
+    nested b4 b5 Write "{\"file_path\":\"$(pwd -P)/deep.rs\",\"content\":\"a\"}" false
     answered a1 "[Subagent hand-back] The report follows:\\n  done" false '{"status":"completed","content":[{"type":"text","text":"done"}],"totalToolUseCount":1}'
     use a2 Agent '{"description":"Review B","prompt":"Do it.","subagent_type":"nonexistent-type"}'
     answered a2 "Agent type 'nonexistent-type' not found." true '"Error: not found"'

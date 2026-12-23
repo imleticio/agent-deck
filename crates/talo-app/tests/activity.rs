@@ -572,15 +572,47 @@ async fn ca8_a_subagent_is_a_row_with_its_state() {
     let mut thread = running(0).await;
     let name = "Review the tests";
     thread.act_as("1", "subagent", name, "running", None).await;
-    let place = thread.y("Review the tests · Running");
+    let place = thread.y(name);
+    assert_eq!(thread.y("· Running"), place);
     thread
         .act_as("1", "subagent", name, "completed", Some("All good."))
         .await;
-    assert_eq!(thread.y("Review the tests · Done"), place);
+    assert_eq!(thread.y(name), place);
+    assert_eq!(thread.y("· Done"), place);
     thread.act_as("2", "subagent", "Other", "error", None).await;
-    assert!(thread.shows("Other · Failed"));
-    thread.window.press("Review the tests · Done").await;
+    assert_eq!(thread.y("· Failed"), thread.y("Other"));
+    thread.window.press(name).await;
     assert!(thread.shows("All good."));
+}
+
+/// How it went goes next to a short label, and stays whole when a long one is cut.
+#[tokio::test]
+async fn ca1_ca8_a_long_row_still_says_how_it_went() {
+    let mut thread = running(0).await;
+    let long = "cargo test --workspace --no-fail-fast ".repeat(8);
+    let long = long.trim_end();
+    thread.act_as("1", "command", "make", "error", None).await;
+    let label = thread.window.visible("Ran make").unwrap();
+    let note = thread.window.visible("· failed").unwrap();
+    assert!((4.0..=12.0).contains(&(note.x - label.x - label.width)));
+    let whole = note.width;
+
+    let mut thread = running(0).await;
+    for width in [1200.0, 760.0] {
+        thread.window.resize(Size::new(width, 700.0)).await;
+        for (kind, state, label, note) in [
+            ("command", "error", format!("Ran {long}"), "· failed"),
+            ("subagent", "running", long.to_owned(), "· Running"),
+            ("subagent", "error", long.to_owned(), "· Failed"),
+        ] {
+            thread.act_as(kind, kind, long, state, None).await;
+            let label = thread.window.visible(label.as_str()).unwrap();
+            let seen = thread.window.visible(note).unwrap();
+            assert!(seen.x >= label.x + label.width, "{note} is under the label");
+            assert!(seen.width >= whole - 1.0, "{note} is cut: {seen:?}");
+            assert!(label.width > 100.0);
+        }
+    }
 }
 
 /// #28: the end told by the events and by a history that has it all look the same.
