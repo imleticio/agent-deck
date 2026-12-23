@@ -17,11 +17,11 @@ TALO_DATA_DIR=/tmp/talo-demo cargo run -p talo-app # separate data, to try it wi
 Without `TALO_DATA_DIR` the app uses the same data as the Tauri Talo
 (`~/Library/Application Support/app.talo.desktop` on macOS). New chats use Claude Code;
 `TALO_AGENT=opencode` makes them use OpenCode, and `TALO_OPENCODE_ENDPOINT` points it at another
-server, as in talo-core. `TALO_THEME=light` or `TALO_THEME=dark` picks Talo's
-palette (dark by default, as Talo, whatever macOS's appearance); another value prints
-`Tema desconocido: <valor>. Usá light o dark` on stderr and uses dark. The colors and radii are
-Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to compare with are in
-[`docs/ui-reference/`](docs/ui-reference/README.md).
+server, as in talo-core. `TALO_THEME=light` or `TALO_THEME=dark` picks the
+palette (dark by default, whatever macOS's appearance); another value prints
+`Tema desconocido: <valor>. Usá light o dark` on stderr and uses dark. The colors, the state colors
+(`approval`, `question`, `working`, `done`, `failed`) and the radii are in `src/theme.rs`
+([#26](https://github.com/imleticio/agent-deck/issues/26)): flat black, with a violet accent.
 
 ## What it does
 
@@ -29,18 +29,17 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   column of icons), the sections `Chat` (active), `Repository`, `Agents` and `Projects` (no
   action yet), then `Projects` (or `No projects yet`) and `Recent chats`: a `New chat` row, then
   every conversation, with or without a project, last updated first, its title cut with `…`,
-  `Needs approval` in amber while its agent waits for an answer, and its branch below. At the
-  bottom, `Claude · checking|ready|error` (its dot turns amber when any chat needs an approval) and
+  a `Needs approval` tag while its agent waits for an answer, and its branch below. At the
+  bottom, `Claude · checking|ready|error` (its dot: the `done` color when ready, `failed` on an error, `approval` when any chat needs one) and
   `Settings`. A click on a
   conversation opens it (highlighted); a click on a project selects it for new chats, a second
   click selects no project. `Chat` goes back to the chat from Settings; folded, the chat icon opens
   a new chat.
 - **Central panel**: a card with Talo's radius and border, holding the chat and the terminal.
-- **Glass** (macOS, dark palette): like Talo, the window is transparent over an
-  `NSVisualEffectView`, and the sidebar and the margins around the card are tinted
-  `rgb(13 15 20 / 0.85)`, so the blurred desktop shows through them. With "Reducir transparencia"
-  on (read at launch), in the light palette or on other systems, they are the solid `sidebar`
-  color.
+- **Glass** (macOS, dark palette): off by default. With `Translucent window` on in Settings, the
+  window opens transparent over an `NSVisualEffectView` and the sidebar is black at 85 %, so the
+  blurred desktop shows through it. With "Reducir transparencia" on (read at launch), in the light
+  palette or on other systems, the option has no effect and the window is opaque.
 - **Chat** (Talo's `chat-message`): title, repo and branch (`~/dev/api · main`), and the messages
   in order in a centered column (672 pt at most): mine as bubbles on the right, the replies as
   markdown on the left (inline code, code blocks with their language, highlighted);
@@ -84,23 +83,25 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   load.
 - **Settings** ([#20](https://github.com/imleticio/agent-deck/issues/20)): `Settings` (unfolded or
   folded) shows Talo's `Appearance` page in the card, highlighted in the sidebar while open; `Chat`,
-  `New chat` or a conversation go back. Its `Haze background` section is Talo's: `Choose image`
+  `New chat` or a conversation go back. `Haze background` (off by default,
+  also when an image was saved before the option existed) shows the saved image at once when turned
+  on. `Choose image`
   opens the file picker (png, jpg, jpeg, webp, gif); the image is decoded (to reject one that
   cannot be read: `Could not load the background image: <error>`, the preference unchanged) and
-  copied with talo-core's `save_chat_background` to `<data_dir>/backgrounds/`. With an image:
-  `Remove image`, `Show in chat` (`Before and during conversations` = `all`, the default, or `Only
+  copied with talo-core's `save_chat_background` to `<data_dir>/backgrounds/`, and the haze is
+  turned on. `Remove image` forgets it. With an image and the haze on: `Show in chat` (`Before and during conversations` = `all`, the default, or `Only
   before messages` = `empty`), `Empty chat intensity` and `Conversation intensity` (opacities 0–70,
   24 and 14 by default, shown as a percentage of 70) and a preview (`Show conversation` / `Show
-  empty chat`) drawn with the same haze as the card. Talo's `Translucent window` and `About
-  Talo` sections are not shown. Every change is written to `<data_dir>/preferences.json` (a
+  empty chat`) drawn with the same haze as the card. `Translucent window` (off by default)
+  says `Applies after restarting agent-deck`. Every change is written to `<data_dir>/preferences.json` (a
   slider when it is released), off the UI thread,
-  e.g. `{"imagePath":"/tmp/talo-demo/backgrounds/haze-….png","scope":"all","emptyOpacity":24,"sessionOpacity":14}`
+  e.g. `{"imagePath":"/tmp/talo-demo/backgrounds/haze-….png","scope":"all","emptyOpacity":24,"sessionOpacity":14,"haze":true,"translucentWindow":false}`
   (a temporary file, then a rename), and read at startup: a missing or invalid file gives the
   defaults, a field of the wrong type its default, an opacity out of range is clamped. If the saved
   image no longer exists there is no background and Settings shows `The saved background image
   could not be found.`; if the file cannot be written, the change stays until the app closes and
-  Settings shows `Background changed, but the preference could not be saved.`.
-- **Haze** (#20): with a background image, the central card shows Talo's
+  Settings shows `The change could not be saved: it is lost when the app closes.`.
+- **Haze** (#20): with `Haze background` on and an image, the central card shows Talo's
   `.gradient-blur-background`: the image `cover`ed and raised by `clamp(48px, 14vh, 180px)`, its
   soft (7 px) and strong (18 px) blurred copies under their masks, the scanlines and overlay, then
   `saturate(1.6) brightness(1.3)` at the empty-chat opacity, faded downwards. In a chat with
@@ -110,7 +111,7 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   over `background` into one opaque image and kept (the last 4); idle, nothing is redrawn. In
   debug builds a full-window haze takes a few seconds to appear. While a new one renders (a
   resize, a slider drag) the previous one of the same variant stays, stretched.
-- **Haze around** (#20): with an image (whatever the scope and the chat), the sidebar shows Talo's
+- **Haze around** (#20): with the haze on and an image (whatever the scope and the chat), the sidebar shows Talo's
   glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
   `min(0.42, empty × 1.25)`; over the glass it stays translucent), the message field is translucent
   (`background` 18 % in dark, a `foreground` 16 % border, the placeholder in `foreground` 94 %) and

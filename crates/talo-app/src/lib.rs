@@ -33,7 +33,7 @@ pub mod background;
 pub mod glass;
 pub mod haze;
 pub mod icons;
-mod styles;
+pub mod styles;
 
 use icons::{Icon, icon};
 pub mod theme;
@@ -326,6 +326,10 @@ pub enum Message {
     BackgroundSaved(Result<String, String>),
     /// Settings' `Remove image`: no background.
     RemoveBackground,
+    /// Settings' `Haze background` switch.
+    HazeBackground(bool),
+    /// Settings' `Translucent window` switch: saved for the next start.
+    TranslucentWindow(bool),
     /// Settings' `Show in chat` select.
     BackgroundScope(background::Scope),
     /// Settings' `Empty chat intensity` slider (an opacity, 0 to [`background::MAX_OPACITY`]).
@@ -983,7 +987,10 @@ impl App {
                 self.background_busy = false;
                 self.background_missing = false;
                 self.haze_failed = None;
-                return self.change_background(|preference| preference.image_path = Some(path));
+                return self.change_background(|preference| {
+                    preference.image_path = Some(path);
+                    preference.haze = true;
+                });
             }
             Message::BackgroundSaved(Err(error)) => {
                 self.background_busy = false;
@@ -992,6 +999,14 @@ impl App {
             Message::RemoveBackground => {
                 self.background_missing = false;
                 return self.change_background(|preference| preference.image_path = None);
+            }
+            Message::HazeBackground(on) => {
+                // An image that could not be decoded is tried again.
+                self.haze_failed = None;
+                return self.change_background(|preference| preference.haze = on);
+            }
+            Message::TranslucentWindow(on) => {
+                return self.change_background(|preference| preference.translucent = on);
             }
             Message::BackgroundScope(scope) => {
                 return self.change_background(|preference| preference.scope = scope);
@@ -1041,7 +1056,7 @@ impl App {
                     self.haze_decoding = None;
                 }
                 // The decode of an image replaced meanwhile: neither kept nor reported.
-                if self.background_image() != Some(path.as_str()) {
+                if self.haze_path() != Some(path.as_str()) {
                     return Task::none();
                 }
                 match result {
@@ -1159,7 +1174,7 @@ impl App {
     /// Starts what the haze needs now: decoding the background image, then (debounced) each
     /// wanted haze that is neither cached nor pending.
     fn request_haze(&mut self) -> Vec<Task<Message>> {
-        let Some(path) = self.background_image().map(str::to_owned) else {
+        let Some(path) = self.haze_path().map(str::to_owned) else {
             return Vec::new();
         };
         if self.haze_source.as_ref().map(|(source, _)| source) != Some(&path) {
@@ -1629,18 +1644,11 @@ impl App {
             sidebar.push(space::vertical())
         };
 
-        let dot = if !self.approvals.is_empty() {
-            styles::AMBER_400
-        } else if self.agent_state() == "ready" {
-            styles::EMERALD_400
-        } else {
-            p.muted_foreground
-        };
         let mut status = row![
             container(space())
                 .width(6)
                 .height(6)
-                .style(styles::dot(dot))
+                .style(styles::dot(self.agent_dot()))
         ]
         .spacing(21)
         .align_y(Center);
@@ -1973,15 +1981,39 @@ impl App {
                     .on_press_maybe((!self.background_busy).then_some(Message::RemoveBackground)),
             );
         }
+        let switch = |title, note, on, on_toggle: fn(bool) -> Message| {
+            row![
+                column![
+                    text(title).size(14).font(medium()),
+                    small(note).line_height(LineHeight::Absolute(Pixels(20.0))),
+                ]
+                .spacing(4)
+                .width(Fill),
+                iced::widget::toggler(on)
+                    .size(18)
+                    .on_toggle(on_toggle)
+                    .style(styles::toggle(p)),
+            ]
+            .spacing(16)
+            .align_y(Center)
+        };
+        let window = switch(
+            "Translucent window",
+            TRANSLUCENT_HINT,
+            preference.translucent,
+            Message::TranslucentWindow,
+        );
         let mut section = column![
-            text("Haze background").size(14).font(medium()),
-            space().height(4),
-            small("Dissolve an image behind Chat, Agents and Projects while keeping content sharp.")
-                .line_height(LineHeight::Absolute(Pixels(20.0))),
+            switch(
+                "Haze background",
+                "Dissolve an image behind the chat while keeping content sharp.",
+                preference.haze,
+                Message::HazeBackground,
+            ),
             space().height(16),
             actions,
         ];
-        if image.is_some() {
+        if self.has_haze() {
             let intensity = |label, opacity| {
                 row![
                     small(label),
@@ -2065,11 +2097,16 @@ impl App {
         let page = column![
             text("Appearance").size(24).font(medium()),
             space().height(8),
-            text("Make Talo feel at home on your desktop.")
+            text("Make agent-deck feel at home on your desktop.")
                 .size(14)
                 .color(p.muted_foreground),
             space().height(32),
             container(section)
+                .padding(20)
+                .width(Fill)
+                .style(styles::settings_card(p)),
+            space().height(16),
+            container(window)
                 .padding(20)
                 .width(Fill)
                 .style(styles::settings_card(p)),
@@ -2334,6 +2371,20 @@ impl App {
         self.agent_error.as_deref()
     }
 
+    /// The color of the agent's status dot: `approval` when any chat waits for me, `done` when
+    /// the agent is ready, `failed` when it cannot be used.
+    pub fn agent_dot(&self) -> iced::Color {
+        let p = self.palette;
+        if !self.approvals.is_empty() {
+            return p.approval;
+        }
+        match self.agent_state() {
+            "ready" => p.done,
+            "error" => p.failed,
+            _ => p.muted_foreground,
+        }
+    }
+
     /// Whether the sidebar is unfolded (the default) or folded to its icon column.
     pub fn sidebar_expanded(&self) -> bool {
         self.sidebar_expanded
@@ -2369,13 +2420,19 @@ impl App {
         &self.chat_background
     }
 
-    /// The background image to draw: the preference's, unless it was not found. The hook for
-    /// the haze (T2).
+    /// The saved background image, unless it was not found. It is drawn only while
+    /// `Haze background` is on.
     pub fn background_image(&self) -> Option<&str> {
         self.chat_background
             .image_path
             .as_deref()
             .filter(|_| !self.background_missing)
+    }
+
+    /// The image the haze is made of: none while `Haze background` is off.
+    fn haze_path(&self) -> Option<&str> {
+        self.background_image()
+            .filter(|_| self.chat_background.haze)
     }
 
     /// Settings' message, if any ([`background::MISSING`], [`background::load_error`],
@@ -2399,7 +2456,7 @@ impl App {
     /// or with scope `empty` in a chat with messages. In a chat with messages it is the session
     /// variant, with the transcript gradient while the chat page is shown.
     pub fn haze_key(&self) -> Option<haze::Key> {
-        let image = self.background_image()?;
+        let image = self.haze_path()?;
         let session_empty = self.session_empty();
         let transcript = self.screen == Screen::Chat && !session_empty;
         let layer = haze::layer(&self.chat_background, true, session_empty, transcript)?;
@@ -2430,7 +2487,7 @@ impl App {
         if self.screen != Screen::Settings {
             return None;
         }
-        let image = self.background_image()?;
+        let image = self.haze_path()?;
         let layer = haze::layer(&self.chat_background, true, !self.preview_conversation, false)?;
         haze::Key::new(
             image,
@@ -2453,16 +2510,16 @@ impl App {
         self.shown_haze(self.preview_haze_key())
     }
 
-    /// Talo's `data-has-haze`: there is a background image (whatever the scope and the chat).
+    /// The haze is on and there is a background image (whatever the scope and the chat).
     /// It turns on the sidebar glow, the translucent composer and the welcome colors.
     pub fn has_haze(&self) -> bool {
-        self.background_image().is_some()
+        self.haze_path().is_some()
     }
 
     /// The sidebar glow wanted now: with an image, at the sidebar's size, always at the
     /// empty-chat opacity; over the glass it keeps its alpha.
     pub fn sidebar_glow_key(&self) -> Option<haze::Key> {
-        let image = self.background_image()?;
+        let image = self.haze_path()?;
         let surface = self.sidebar_surface();
         let mut key = haze::Key::new(
             image,
@@ -2787,6 +2844,9 @@ pub fn status_label(status: MessageStatus) -> Option<&'static str> {
 const SIDEBAR_EXPANDED: f32 = 224.0;
 const SIDEBAR_FOLDED: f32 = 48.0;
 
+/// Settings' note on `Translucent window`.
+pub const TRANSLUCENT_HINT: &str = "Applies after restarting agent-deck";
+
 /// The sidebar's mark on a conversation whose agent waits for an answer.
 const NEEDS_APPROVAL: &str = "Needs approval";
 
@@ -2875,7 +2935,12 @@ fn chat_row<'a>(
     let mut content = column![row![mark, title].spacing(8).align_y(Center)].spacing(2);
     if needs_approval {
         content = content.push(
-            container(text(NEEDS_APPROVAL).size(11).color(styles::AMBER_400)).padding(Padding {
+            container(
+                container(text(NEEDS_APPROVAL).size(11))
+                    .padding([1, 6])
+                    .style(styles::tag(p, surface, p.approval)),
+            )
+            .padding(Padding {
                 left: 22.0,
                 ..Padding::ZERO
             }),

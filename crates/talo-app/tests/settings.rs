@@ -86,6 +86,8 @@ async fn s3_s4_defaults_without_a_file_and_nothing_written_until_a_change() {
             scope: Scope::All,
             empty_opacity: 24,
             session_opacity: 14,
+            haze: false,
+            translucent: false,
         }
     );
     assert_eq!(app.background_image(), None);
@@ -111,7 +113,7 @@ async fn s2_s3_s4_a_picked_image_and_the_options_persist_and_are_read_at_startup
     assert_eq!(app.background_image(), Some(saved.to_str().unwrap()));
     let json = |scope: &str, empty: u8, session: u8| {
         format!(
-            r#"{{"imagePath":{},"scope":"{scope}","emptyOpacity":{empty},"sessionOpacity":{session}}}"#,
+            r#"{{"imagePath":{},"scope":"{scope}","emptyOpacity":{empty},"sessionOpacity":{session},"haze":true,"translucentWindow":false}}"#,
             serde_json::to_string(saved.to_str().unwrap()).unwrap()
         )
     };
@@ -134,6 +136,8 @@ async fn s2_s3_s4_a_picked_image_and_the_options_persist_and_are_read_at_startup
             scope: Scope::Empty,
             empty_opacity: 40,
             session_opacity: 0,
+            haze: true,
+            translucent: false,
         }
     );
     assert_eq!(restarted.background_image(), Some(saved.to_str().unwrap()));
@@ -197,7 +201,7 @@ async fn s3_the_sliders_stay_in_0_to_70_and_show_talos_intensity() {
     assert_eq!(app.chat_background().session_opacity, 70);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":70,"sessionOpacity":70}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":70,"sessionOpacity":70,"haze":false,"translucentWindow":false}"#
     );
 
     assert_eq!(background::intensity(24), 34);
@@ -286,7 +290,7 @@ async fn s2_remove_leaves_no_background_and_a_cancelled_pick_changes_nothing() {
     assert_eq!(app.chat_background().image_path, None);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":50,"sessionOpacity":14}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":50,"sessionOpacity":14,"haze":true,"translucentWindow":false}"#
     );
     assert_eq!(background::load(dir.path()).image_path, None);
 }
@@ -332,7 +336,7 @@ async fn s4_a_preference_that_cannot_be_written_keeps_the_change_and_says_so() {
     assert_eq!(app.settings_error(), None);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":20}"#
+        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":20,"haze":false,"translucentWindow":false}"#
     );
 }
 
@@ -376,7 +380,7 @@ async fn s4_dragging_a_slider_writes_the_preference_once_on_release() {
     assert_eq!(WRITES.load(Ordering::SeqCst), 1);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":40,"sessionOpacity":5}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":40,"sessionOpacity":5,"haze":false,"translucentWindow":false}"#
     );
 }
 
@@ -409,7 +413,7 @@ async fn r3_changes_during_a_write_are_written_once_right_after_it() {
     assert_eq!(COALESCED.load(Ordering::SeqCst), 2);
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":33,"sessionOpacity":14}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":33,"sessionOpacity":14,"haze":false,"translucentWindow":false}"#
     );
 }
 
@@ -435,7 +439,7 @@ async fn r3_closing_the_window_waits_for_the_running_write() {
     assert!(app.exiting());
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":14}"#
+        r#"{"imagePath":null,"scope":"empty","emptyOpacity":24,"sessionOpacity":14,"haze":false,"translucentWindow":false}"#
     );
 }
 
@@ -453,6 +457,100 @@ async fn r3_closing_the_window_writes_slider_changes_not_released_yet() {
     assert!(app.exiting());
     assert_eq!(
         preferences(dir.path()),
-        r#"{"imagePath":null,"scope":"all","emptyOpacity":24,"sessionOpacity":9}"#
+        r#"{"imagePath":null,"scope":"all","emptyOpacity":24,"sessionOpacity":9,"haze":false,"translucentWindow":false}"#
     );
+}
+
+/// Preferences saved before the options of #26: an image and no `haze`.
+fn old_preferences(dir: &Path) -> PathBuf {
+    let image = png(dir, "old.png");
+    fs::write(
+        dir.join("preferences.json"),
+        format!(
+            r#"{{"imagePath":{},"scope":"all","emptyOpacity":40,"sessionOpacity":10}}"#,
+            serde_json::to_string(image.to_str().unwrap()).unwrap()
+        ),
+    )
+    .unwrap();
+    image
+}
+
+#[tokio::test]
+async fn h26_ca7_old_preferences_with_an_image_show_no_haze_until_it_is_turned_on() {
+    let dir = tempdir().unwrap();
+    let image = old_preferences(dir.path());
+    let mut app = boot(dir.path().to_path_buf()).await;
+    update(&mut app, Message::ScaleFactor(1.0)).await;
+    update(&mut app, Message::CardResized(iced::Size::new(40.0, 30.0))).await;
+    update(&mut app, Message::SidebarResized(iced::Size::new(20.0, 30.0))).await;
+
+    assert!(!app.chat_background().haze);
+    assert!(!app.chat_background().translucent);
+    assert!(!app.has_haze());
+    assert_eq!(app.haze_key(), None);
+    assert_eq!(app.sidebar_glow_key(), None);
+    assert_eq!(app.haze_renders(), 0);
+    assert_eq!(app.settings_error(), None);
+    // The image is still there for Settings.
+    assert_eq!(app.background_image(), image.to_str());
+
+    update(&mut app, Message::HazeBackground(true)).await;
+    assert!(app.has_haze());
+    let key = app.haze_key().expect("the saved image, at once");
+    assert_eq!(Some(key.image.as_str()), image.to_str());
+    assert_eq!(key.layer.opacity, 40, "with its opacities");
+    assert!(app.haze_image().is_some());
+    assert!(boot(dir.path().to_path_buf()).await.has_haze(), "kept");
+
+    update(&mut app, Message::HazeBackground(false)).await;
+    assert!(!app.has_haze());
+    assert_eq!(app.haze_key(), None);
+    assert_eq!(app.background_image(), image.to_str(), "the image is kept");
+    assert!(!boot(dir.path().to_path_buf()).await.has_haze());
+}
+
+#[tokio::test]
+async fn h26_ca7_choosing_an_image_turns_the_haze_on() {
+    let dir = tempdir().unwrap();
+    let source = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    assert!(!app.has_haze());
+    update(&mut app, Message::HazeBackground(true)).await;
+    assert!(!app.has_haze(), "nothing to show without an image");
+    update(&mut app, Message::HazeBackground(false)).await;
+
+    let image = png(source.path(), "a.png");
+    update(&mut app, Message::BackgroundPicked(Some(image))).await;
+    assert!(app.chat_background().haze);
+    assert!(app.has_haze());
+}
+
+#[tokio::test]
+async fn h26_ca7_translucent_window_is_only_saved_for_the_next_start() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    let fill = app.shell_fill();
+
+    update(&mut app, Message::TranslucentWindow(true)).await;
+    assert!(app.chat_background().translucent);
+    assert_eq!(app.shell_fill(), fill, "the open window does not change");
+    assert!(background::load(dir.path()).translucent);
+    assert_eq!(
+        talo_app::TRANSLUCENT_HINT,
+        "Applies after restarting agent-deck"
+    );
+
+    update(&mut app, Message::TranslucentWindow(false)).await;
+    assert!(!background::load(dir.path()).translucent);
+}
+
+#[test]
+fn h26_ca7_options_of_the_wrong_type_are_off() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("preferences.json"),
+        r#"{"haze":"yes","translucentWindow":1}"#,
+    )
+    .unwrap();
+    assert_eq!(background::load(dir.path()), Preference::default());
 }

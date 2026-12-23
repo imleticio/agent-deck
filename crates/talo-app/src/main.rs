@@ -1,4 +1,4 @@
-use talo_app::{App, glass, theme};
+use talo_app::{App, background, glass, theme};
 
 fn main() -> iced::Result {
     let data_dir = talo_app::data_dir(std::env::var_os("TALO_DATA_DIR"));
@@ -6,7 +6,12 @@ fn main() -> iced::Result {
     if let Some(warning) = warning {
         eprintln!("{warning}");
     }
+    // The window is created opaque or transparent, so this preference is read before the app.
+    let translucent = data_dir
+        .as_deref()
+        .is_some_and(|dir| background::load(dir).translucent);
     let backdrop = glass::backdrop(
+        translucent,
         cfg!(target_os = "macos"),
         mode,
         glass::reduce_transparency(),
