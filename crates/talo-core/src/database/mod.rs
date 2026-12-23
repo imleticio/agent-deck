@@ -1,15 +1,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{
     Connection, Error as SqlError, ErrorCode, OptionalExtension, Row, TransactionBehavior, params,
 };
 use uuid::Uuid;
 
 use crate::errors::{AppError, AppResult};
-use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project, RunResult};
+use crate::models::{
+    Conversation, Message, MessageRole, MessageStatus, Placement, Project, RunResult,
+};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,22 +20,23 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
     include_str!("migrations/004_conversation_model.sql"),
     include_str!("migrations/005_conversation_branch.sql"),
     include_str!("migrations/006_seen_results.sql"),
+    include_str!("migrations/007_organized_threads.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
-/// reply (`result`) if it is later than what was seen.
+/// reply (`result`) if it is later than what was seen. A settled thread has none: it counts as seen.
 const CONVERSATIONS: &str = "SELECT conversations.*, \
     (SELECT provider FROM external_sessions WHERE conversation_id = conversations.id \
         ORDER BY created_at DESC, id DESC LIMIT 1) AS agent_id, \
     (SELECT status FROM messages WHERE conversation_id = conversations.id \
-        AND role = 'assistant' AND sequence > seen_sequence \
+        AND role = 'assistant' AND sequence > seen_sequence AND settled_at IS NULL \
         ORDER BY sequence DESC LIMIT 1) AS result \
     FROM conversations";
 
@@ -256,6 +259,8 @@ impl Database {
             branch: branch.map(str::to_owned),
             agent_id: None,
             unseen: None,
+            pinned_at: None,
+            settled_at: None,
         };
         self.connect()?
             .execute(
@@ -300,12 +305,13 @@ impl Database {
             .ok_or_else(|| not_found("Thread"))
     }
 
+    /// It is not activity: `updated_at` stays.
     pub fn rename_conversation(&self, id: &str, title: &str) -> AppResult<Conversation> {
         let changed = self
             .connect()?
             .execute(
-                "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, title, timestamp()],
+                "UPDATE conversations SET title = ?2 WHERE id = ?1",
+                params![id, title],
             )
             .map_err(sql_error)?;
         if changed == 0 {
@@ -342,6 +348,27 @@ impl Database {
                         WHERE conversation_id = ?1 AND status != 'streaming'), 0)) \
                  WHERE id = ?1",
                 [id],
+            )
+            .map_err(sql_error)?;
+        if changed == 0 {
+            return Err(not_found("Thread"));
+        }
+        Ok(())
+    }
+
+    /// Pins, settles or puts back the conversation. A settled one is not pinned.
+    pub fn place_conversation(&self, id: &str, placement: &Placement) -> AppResult<()> {
+        let settled = placement.settled_at.map(stored);
+        let pinned = placement.pinned_at.map(stored).filter(|_| settled.is_none());
+        let changed = self
+            .connect()?
+            .execute(
+                "UPDATE conversations SET pinned_at = ?2, settled_at = ?3, \
+                    seen_sequence = MAX(seen_sequence, COALESCE( \
+                        (SELECT MAX(sequence) FROM messages WHERE conversation_id = ?1 \
+                            AND status != 'streaming' AND created_at <= ?4), 0)) \
+                 WHERE id = ?1",
+                params![id, pinned, settled, placement.seen_until.map(stored)],
             )
             .map_err(sql_error)?;
         if changed == 0 {
@@ -411,6 +438,16 @@ impl Database {
                 params![conversation_id, now],
             )
             .map_err(sql_error)?;
+        if matches!(role, MessageRole::User) {
+            // Writing in a settled thread puts it back. What it had before was seen.
+            transaction
+                .execute(
+                    "UPDATE conversations SET settled_at = NULL, seen_sequence = ?2 \
+                     WHERE id = ?1 AND settled_at IS NOT NULL",
+                    params![conversation_id, sequence],
+                )
+                .map_err(sql_error)?;
+        }
         transaction.commit().map_err(sql_error)?;
         Ok(Message {
             sequence,
@@ -479,7 +516,12 @@ impl Database {
 }
 
 fn timestamp() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
+    stored(SystemTime::now())
+}
+
+/// A time as it is stored: two of them have the order of their texts.
+fn stored(time: SystemTime) -> String {
+    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
 fn not_found(entity: &str) -> AppError {
@@ -525,6 +567,9 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
             Some("failed") => Some(RunResult::Failed),
             _ => None,
         },
+        // After `seen_sequence` (9), which only `result` needs.
+        pinned_at: row.get(10)?,
+        settled_at: row.get(11)?,
     })
 }
 

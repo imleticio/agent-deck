@@ -27,7 +27,10 @@ fn as_talo(talo: &Path) {
     Connection::open(talo.join("talo.db"))
         .unwrap()
         .execute_batch(
-            "ALTER TABLE conversations DROP COLUMN seen_sequence; PRAGMA user_version = 5;",
+            "ALTER TABLE conversations DROP COLUMN seen_sequence;
+             ALTER TABLE conversations DROP COLUMN pinned_at;
+             ALTER TABLE conversations DROP COLUMN settled_at;
+             PRAGMA user_version = 5;",
         )
         .unwrap();
 }
@@ -502,8 +505,8 @@ async fn ca5_a_locked_talo_database_fails_instead_of_waiting_forever() {
 #[tokio::test]
 async fn ca5_a_talo_newer_than_this_app_is_not_copied() {
     let folders = folders().await;
-    // 6 is agent-deck's own next version: in Talo it would be another change.
-    for version in [6, 999] {
+    // From 6 on they are agent-deck's own versions: in Talo they would be other changes.
+    for version in [6, 7, 999] {
         Connection::open(folders.talo.join("talo.db"))
             .unwrap()
             .pragma_update(None, "user_version", version)

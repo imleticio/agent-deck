@@ -35,14 +35,18 @@ use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 pub mod activity;
 pub mod background;
 pub mod failed_copy;
+mod field_keys;
 pub mod close_dialog;
+pub mod delete_dialog;
 pub mod glass;
 pub mod haze;
 pub mod icons;
 pub mod instance;
 mod live;
+pub mod organize;
 pub mod paste_dialog;
 pub mod reading;
+pub mod rename;
 pub mod requests;
 pub mod startup;
 mod quit;
@@ -92,6 +96,13 @@ impl Sidebar {
             .collect();
         chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         chats
+    }
+
+    fn conversations_mut(&mut self) -> impl Iterator<Item = &mut Conversation> {
+        self.projects
+            .iter_mut()
+            .flat_map(|entry| &mut entry.conversations)
+            .chain(&mut self.unassigned)
     }
 
     fn conversation(&self, id: &str) -> Option<&Conversation> {
@@ -282,8 +293,8 @@ pub enum Message {
     Send,
     /// The stop button: stops the reply of the open conversation.
     Stop,
-    /// Esc, unless a focused terminal takes it: cancels a close or a paste that asks, else stops
-    /// the reply if the message field is empty.
+    /// Esc, unless a focused terminal takes it: cancels a close, a deletion or a paste that asks,
+    /// or the new title of the thread, else stops the reply if the message field is empty.
     Escape,
     /// An event from the `send_with_context` callback, of any conversation.
     Agent(AgentNotification),
@@ -409,6 +420,12 @@ pub enum Message {
     WindowFocused(bool),
     /// The `Working` heading: fold or unfold it.
     ToggleWorking,
+    /// Settling and pinning threads (HU #36).
+    Organize(organize::Event),
+    /// Renaming the open thread (HU #36).
+    Rename(rename::Event),
+    /// Deleting it (HU #36).
+    Delete(delete_dialog::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -593,6 +610,10 @@ pub struct App {
     reading: reading::Reading,
     /// What the threads' rows say, and the results not seen yet (HU #6).
     attention: sidebar::Attention,
+    /// The threads pinned and settled here (HU #36).
+    organized: organize::Organized,
+    renaming: rename::Renaming,
+    deletion: delete_dialog::Deletion,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -697,6 +718,9 @@ impl App {
             haze_renders: 0,
             reading: reading::Reading::default(),
             attention: sidebar::Attention::default(),
+            organized: organize::Organized::default(),
+            renaming: rename::Renaming::default(),
+            deletion: delete_dialog::Deletion::default(),
         }
     }
 
@@ -744,7 +768,12 @@ impl App {
             self.now = SystemTime::now();
         }
         let place = self.thread_place();
+        let put_back = self.put_back_if_asked(&message);
         let mut task = self.handle(message);
+        if let Some(put_back) = put_back {
+            task = Task::batch([task, put_back]);
+        }
+        self.leave_title();
         if let Some(seen) = self.see() {
             task = Task::batch([task, seen]);
         }
@@ -765,10 +794,13 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            message if self.deletion.ignores(&message) => {}
             // Shortcuts of what is behind the question.
             Message::NewConversation | Message::ToggleTerminal | Message::ToggleSidebar
-                if self.close.is_some() => {}
-            Message::SidebarLoaded(Ok(sidebar)) => {
+                if self.has_dialog() => {}
+            Message::SidebarLoaded(Ok(mut sidebar)) => {
+                self.renaming.apply(&mut sidebar);
+                self.deletion.apply(&mut sidebar);
                 self.attention.load(&sidebar);
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
@@ -814,9 +846,15 @@ impl App {
             Message::Edit(action) => self.composer.perform(action),
             Message::Send => return self.send(),
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
+            Message::Escape if self.deletion.has_dialog() => {
+                return self.delete(delete_dialog::Event::Cancel);
+            }
             Message::Escape => {
                 if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
                     return self.handle(cancel);
+                }
+                if self.title_field().is_some() && !self.terminal_focused() {
+                    return self.rename(rename::Event::Cancel);
                 }
                 // Esc in a focused terminal belongs to its shell (vim, less, …), and with text in
                 // the field it must not stop a long reply by accident.
@@ -926,20 +964,9 @@ impl App {
             }
             Message::Responded { error: None, .. } => {}
             Message::SelectProject(project_id) => self.selected_project = project_id,
-            // Back to the draft, with its text and its repo. An untouched one starts again, to
-            // suggest the repo used last now.
             Message::NewConversation => {
                 if self.core.is_some() {
-                    self.screen = Screen::Chat;
-                    self.keep_unsent();
-                    self.leave_chat();
-                    self.composer = self.unsent.remove(&None).unwrap_or_default();
-                    self.notice = None;
-                    let draft = self.draft.get_or_insert_default();
-                    if !draft.chosen && self.composer.text().trim().is_empty() {
-                        *draft = Draft::default();
-                        return self.suggest_repository();
-                    }
+                    return self.open_draft();
                 }
             }
             Message::PickRepository => {
@@ -1219,6 +1246,9 @@ impl App {
             Message::Tick(now) => self.now = now,
             Message::WindowFocused(focused) => self.attention.focus(focused),
             Message::ToggleWorking => self.attention.toggle_working(),
+            Message::Organize(event) => return self.organize(event),
+            Message::Rename(event) => return self.rename(event),
+            Message::Delete(event) => return self.delete(event),
             Message::SeenStored => {
                 self.attention.stored();
                 if self.closing {
@@ -1349,7 +1379,7 @@ impl App {
             || self.close.is_some()
             || self.unsaved
             || self.saving
-            || self.attention.is_storing()
+            || self.is_storing()
     }
 
     /// The agents at work, with the one whose thread is being created.
@@ -1399,17 +1429,24 @@ impl App {
             self.given_back = false;
         }
         self.close = Some(close_dialog::Step::Asking);
-        // Esc and the rest of the keys are for the question.
-        for session in self.terminals.values_mut() {
-            session.set_focused(false);
-        }
-        let unfocus = iced::advanced::widget::operate(
-            iced::advanced::widget::operation::focusable::unfocus(),
-        );
+        let unfocus = self.release_keyboard();
         let show = self
             .window_id
             .map_or_else(Task::none, instance::bring_to_front);
         Task::batch([unfocus, show])
+    }
+
+    /// Whether a question about closing or deleting covers the window.
+    fn has_dialog(&self) -> bool {
+        self.close.is_some() || self.deletion.has_dialog()
+    }
+
+    /// Esc and the rest of the keys are for the question that opens.
+    fn release_keyboard(&mut self) -> Task<Message> {
+        for session in self.terminals.values_mut() {
+            session.set_focused(false);
+        }
+        iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
     }
 
     /// Exits once the pending writes end.
@@ -1418,10 +1455,18 @@ impl App {
         if self.unsaved && !self.saving {
             return self.save_preference();
         }
-        if self.saving || self.attention.is_storing() {
+        if self.saving || self.is_storing() {
             return Task::none();
         }
         self.exit()
+    }
+
+    /// Whether something about the threads is being written.
+    fn is_storing(&self) -> bool {
+        self.attention.is_storing()
+            || self.organized.is_storing()
+            || self.renaming.is_storing()
+            || self.deletion.is_deleting()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1509,6 +1554,22 @@ impl App {
         self.chat
             .as_ref()
             .is_none_or(|chat| chat.messages.is_empty() && !self.is_running())
+    }
+
+    /// Back to the draft, with its text and its repo. An untouched one starts again, to suggest the
+    /// repo used last now.
+    fn open_draft(&mut self) -> Task<Message> {
+        self.screen = Screen::Chat;
+        self.keep_unsent();
+        self.leave_chat();
+        self.composer = self.unsent.remove(&None).unwrap_or_default();
+        self.notice = None;
+        let draft = self.draft.get_or_insert_default();
+        if !draft.chosen && self.composer.text().trim().is_empty() {
+            *draft = Draft::default();
+            return self.suggest_repository();
+        }
+        Task::none()
     }
 
     /// Keeps what is typed in the message field for when its conversation or the draft is shown
@@ -1749,7 +1810,9 @@ impl App {
         };
         self.running.insert(id.clone(), run);
         self.attention.started(&id);
-        Task::batch([end, Task::stream(run_agent(core, id, content, directory))])
+        let put_back = self.put_back(&id);
+        let run = Task::stream(run_agent(core, id, content, directory));
+        Task::batch([end, run].into_iter().chain(put_back))
     }
 
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
@@ -1784,6 +1847,9 @@ impl App {
         }));
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
+        }
+        if self.title_field().is_some() {
+            subscriptions.push(iced::event::listen_with(rename::title_key));
         }
         Subscription::batch(subscriptions)
     }
@@ -1861,7 +1927,7 @@ impl App {
             0.0,
             Message::CardResized,
         );
-        let main = container(iced::widget::stack![haze, self.panel_view()])
+        let main = container(iced::widget::stack![haze, self.panel_view(), self.undo_view()])
             .id("main")
             .style(styles::pane(p))
             .width(Fill)
@@ -1891,7 +1957,8 @@ impl App {
             .height(Fill);
         let dialog = self
             .close
-            .map(|step| close_dialog::view(p, step, self.working()));
+            .map(|step| close_dialog::view(p, step, self.working()))
+            .or_else(|| self.delete_view());
         paste_dialog::over(content.into(), dialog)
     }
 
@@ -2134,7 +2201,8 @@ impl App {
         paste_dialog::over(panel.into(), dialog)
     }
 
-    /// The top bar over the chat: its title, then its repo and branch; `Settings` over Settings.
+    /// The top bar over the chat: its title, then its repo and branch, and at the end what can be
+    /// done with the thread; `Settings` over Settings.
     /// With the sidebar hidden, the button that shows it goes first.
     fn panel_bar(&self) -> Element<'_, Message> {
         let p = self.palette;
@@ -2151,6 +2219,8 @@ impl App {
         };
         if self.screen == Screen::Settings {
             bar = bar.push(title("Settings"));
+        } else if let Some(field) = self.title_view() {
+            bar = bar.push(field);
         } else if let Some(chat) = &self.chat {
             bar = bar.push(container(title(&chat.conversation.title)).clip(true));
             if let Some(location) = location(&chat.conversation) {
@@ -2167,6 +2237,12 @@ impl App {
                     .style(styles::tinted(p.muted_foreground)),
                 );
             }
+        }
+        let mut bar = row![container(bar).width(Fill).clip(true)]
+            .spacing(12)
+            .align_y(Center);
+        if self.screen == Screen::Chat && self.chat.is_some() {
+            bar = bar.push(self.thread_actions());
         }
         container(self.top_bar(hidden, bar)).id("top-bar").into()
     }
@@ -2940,8 +3016,8 @@ pub fn drag_event(
     }
 }
 
-/// Window shortcuts: Cmd+N opens a new draft, Cmd+J shows or hides the terminal and Cmd+B the
-/// sidebar (not on key repeat); Esc is [`Message::Escape`].
+/// Window shortcuts: Cmd+N opens a new draft, Cmd+J shows or hides the terminal, Cmd+B the
+/// sidebar, Cmd+Shift+S settles the open thread and Cmd+Shift+P pins it (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -2956,29 +3032,42 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     if !repeat && let Some(message) = command_shortcut(&key, physical_key, modifiers) {
         return Some(message);
     }
-    matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Escape)
+    // Held, it repeats: the first one closed something, and the next would stop the agent.
+    let escape = matches!(key, keyboard::Key::Named(key::Named::Escape));
+    (escape && !repeat).then_some(Message::Escape)
 }
 
-/// Plain Cmd+N, Cmd+J and Cmd+B (no Shift, Alt or Ctrl), by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J and Cmd+B, and with Shift Cmd+S and Cmd+P (no Alt or Ctrl), by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
     physical_key: key::Physical,
     modifiers: keyboard::Modifiers,
 ) -> Option<Message> {
-    if modifiers != keyboard::Modifiers::COMMAND {
-        return None;
-    }
-    match key.to_latin(physical_key)? {
-        'n' => Some(Message::NewConversation),
-        'j' => Some(Message::ToggleTerminal),
-        'b' => Some(Message::ToggleSidebar),
-        _ => None,
+    use keyboard::Modifiers;
+    // With Shift the letter may come in upper case.
+    let key = key.to_latin(physical_key)?.to_ascii_lowercase();
+    if modifiers == Modifiers::COMMAND {
+        match key {
+            'n' => Some(Message::NewConversation),
+            'j' => Some(Message::ToggleTerminal),
+            'b' => Some(Message::ToggleSidebar),
+            _ => None,
+        }
+    } else if modifiers == Modifiers::COMMAND | Modifiers::SHIFT {
+        match key {
+            's' => Some(Message::Organize(organize::Event::SettleOpen)),
+            'p' => Some(Message::Organize(organize::Event::PinOpen)),
+            _ => None,
+        }
+    } else {
+        None
     }
 }
 
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
-/// binding), Esc is [`Message::Escape`], Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar.
+/// binding), Esc is [`Message::Escape`], Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar
+/// (every [`command_shortcut`]).
 pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
         if let Some(message) = command_shortcut(&press.key, press.physical_key, press.modifiers) {

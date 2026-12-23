@@ -99,14 +99,25 @@ description.
 `Conversation::unseen` says how the last reply of a thread ended (`Completed` or `Failed`) until
 `core.mark_seen(conversation_id)`; an interrupted reply is not a result. It is stored
 (`conversations.seen_sequence`, schema version 6), so it survives a restart. The threads of a version
-5 database, agent-deck's or copied from Talo, count as seen. A version of agent-deck before 6 cannot
+5 database, agent-deck's or copied from Talo, count as seen. An older version of agent-deck cannot
 open the database any more (`unsupported_schema`), and leaves it as it was.
 
 ## List of threads
 
 `services::thread_state` has the rules of the list, pure and with the time as an argument: from the
 `Activity` of a thread, its `State` (`Approval`, `Question`, `Failed`, `Working`, `Done` or idle, by
-priority) with its label, its section and its order (`arrange`).
+priority) with its label, its section (`Pinned`, `Active`, `Working` or `Settled`) and its order
+(`arrange`).
+
+`core.place_conversation(id, placement)` stores when a thread was pinned or settled
+(`Conversation::pinned_at` and `settled_at`, schema version 7), or puts it back. A settled thread is
+not pinned and has no `unseen` result; put back without `seen_until`, it has the one it had. A
+message sent in it puts it back, with everything before as seen. None of this is activity
+(`updated_at`), nor is `core.rename_conversation`.
+
+`core.delete_conversation(id)` deletes a thread and its messages for good, not the agent's own
+session. It fails with `busy` while the agent works or waits for an answer. A message on its way
+either began before, and the thread stays, or fails without reaching the agent.
 
 ## Data folder
 

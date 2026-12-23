@@ -12,7 +12,7 @@ use crate::agents::opencode::{self, OpenCodeAdapter};
 use crate::database::Database;
 use crate::errors::{AppError, AppResult};
 use crate::git;
-use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project};
+use crate::models::{Conversation, Message, MessageRole, MessageStatus, Placement, Project};
 use crate::services::agent::AgentService;
 use crate::services::{chat_background, persistence};
 
@@ -167,6 +167,8 @@ impl Core {
             .await
     }
 
+    /// Changes the title of a thread, trimmed; also while its agent works. It does not count as
+    /// activity.
     pub async fn rename_conversation(
         &self,
         conversation_id: String,
@@ -183,9 +185,25 @@ impl Core {
             .await
     }
 
-    pub async fn delete_conversation(&self, conversation_id: String) -> AppResult<()> {
-        self.run(move |db| persistence::delete_conversation(&db, conversation_id))
+    /// Pins or settles a thread, or puts it back. It does not count as activity. Sending a message
+    /// puts a settled one back by itself.
+    pub async fn place_conversation(
+        &self,
+        conversation_id: String,
+        placement: Placement,
+    ) -> AppResult<()> {
+        self.run(move |db| persistence::place_conversation(&db, conversation_id, placement))
             .await
+    }
+
+    /// Deletes a thread and its messages, for good; the agent's own session stays. Fails with `busy`
+    /// while its agent works or waits for an answer.
+    pub async fn delete_conversation(&self, conversation_id: String) -> AppResult<()> {
+        let agents = self.agents.clone();
+        // On its own task, so it is never left halfway with a run able to begin.
+        tokio::spawn(async move { agents.delete_conversation(conversation_id).await })
+            .await
+            .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
     }
 
     pub async fn create_message(

@@ -6,6 +6,7 @@ use std::time::Duration;
 use iced::advanced::renderer::Headless;
 use iced::advanced::widget::operation::{Outcome, Scrollable, black_box};
 use iced::advanced::widget::{Id, Operation};
+use iced::event::Status;
 use iced::futures::StreamExt;
 use iced::keyboard;
 use iced::mouse::{self, ScrollDelta};
@@ -202,8 +203,29 @@ impl Window {
         self.settle(Task::none()).await;
     }
 
+    /// Presses a key: the widgets get it first, then the app's subscriptions.
+    pub async fn key(&mut self, event: keyboard::Event) {
+        let nowhere = Point::new(-1.0, -1.0);
+        let (mut messages, status) = self.frame_of(nowhere, &[Event::Keyboard(event.clone())]);
+        if self.app.title_field().is_some() {
+            let id = iced::window::Id::unique();
+            let event = Event::Keyboard(event.clone());
+            messages.extend(talo_app::rename::title_key(event, status[0], id));
+        }
+        if status[0] == Status::Ignored {
+            messages.extend(talo_app::shortcut(event));
+        }
+        self.send_all(messages).await;
+    }
+
     fn frame(&mut self, cursor: Point, events: &[Event]) -> Vec<Message> {
+        self.frame_of(cursor, events).0
+    }
+
+    /// The messages of the widgets, and whether one of them took each event.
+    fn frame_of(&mut self, cursor: Point, events: &[Event]) -> (Vec<Message>, Vec<Status>) {
         let mut messages = Vec::new();
+        let mut statuses = Vec::new();
         let cache = self.cache.take().expect("one frame at a time");
         let mut screen =
             UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
@@ -211,16 +233,17 @@ impl Window {
             std::time::Instant::now(),
         ));
         for event in events.iter().chain([&redraw]) {
-            let _ = screen.update(
+            let (_, status) = screen.update(
                 std::slice::from_ref(event),
                 mouse::Cursor::Available(cursor),
                 &mut self.renderer,
                 &mut iced::advanced::clipboard::Null,
                 &mut messages,
             );
+            statuses.extend(status);
         }
         self.cache = Some(screen.into_cache());
-        messages
+        (messages, statuses)
     }
 
     fn operate(&mut self, operation: &mut dyn Operation) {

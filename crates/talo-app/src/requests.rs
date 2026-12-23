@@ -12,6 +12,7 @@ use iced::{Center, Element, Fill, Task, font};
 use talo_core::agents::{AgentEvent, Answer, Question, Subagent};
 use talo_core::services::thread_state::first_line;
 
+use crate::field_keys::field_keys;
 use crate::icons::{Icon, icon};
 use crate::{ANSWER_PAUSE, App, Chat, Message, medium, styles};
 
@@ -438,7 +439,7 @@ impl App {
                         question_message(conversation_id, id, Action::Write { question, text })
                     });
                 }
-                view = view.push(field);
+                view = view.push(field_keys(field));
             }
             view.into()
         });

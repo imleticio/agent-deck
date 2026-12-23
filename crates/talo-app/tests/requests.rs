@@ -6,6 +6,7 @@ mod common;
 use common::claude::{chats, fake, finish, open, pull_until, start};
 use common::window::Window;
 use iced::Size;
+use iced::keyboard;
 use iced::futures::StreamExt;
 use iced::futures::stream::BoxStream;
 use iced::widget::text_editor::Action;
@@ -129,6 +130,30 @@ async fn ca1_a_blank_other_is_no_answer() {
         thread.window.app.activity(),
         [format!("Answered · {DATABASE} · a file")]
     );
+}
+
+/// Cmd+B in the field of `Other` is the sidebar's, and writes nothing.
+#[tokio::test]
+async fn ca1_the_shortcuts_work_in_the_field_of_other() {
+    let mut thread = asked("pregunta").await;
+    thread.window.press("Other").await;
+    let hidden = thread.window.visible("Settings").is_none();
+    thread
+        .window
+        .key(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character("b".into()),
+            modified_key: keyboard::Key::Character("b".into()),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyB),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::COMMAND,
+            text: Some("b".into()),
+            repeat: false,
+        })
+        .await;
+    assert_ne!(thread.window.visible("Settings").is_none(), hidden);
+    assert!(!thread.sends().await, "nothing was written");
+    thread.window.send(Message::Stop).await;
+    thread.end().await;
 }
 
 #[tokio::test]

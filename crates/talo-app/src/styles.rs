@@ -312,6 +312,29 @@ pub fn list_item(
     }
 }
 
+/// A small button over a row of the sidebar, whose text it covers: `sidebar-accent`, bordered.
+pub fn row_action(
+    p: &'static Palette,
+    surface: Surface,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        // Opaque also over the glass.
+        let base = over(surface.color, p.sidebar_accent);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                over(base, p.accent)
+            } else {
+                base
+            })),
+            text_color: p.sidebar_foreground,
+            border: border::rounded(RADIUS).width(1).color(over(base, p.border)),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// A text button on the chat (the draft's repository control): no background, `muted-foreground`,
 /// `foreground` on hover (Talo's `text-muted-foreground hover:text-foreground`).
 pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -324,6 +347,26 @@ pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::
         border: border::rounded(RADIUS),
         shadow: Shadow::default(),
         snap: true,
+    }
+}
+
+/// The button that deletes something: `destructive`, at half opacity when disabled.
+pub fn danger(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let background = match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                mix(p.background, p.destructive, 0.9)
+            }
+            button::Status::Active => p.destructive,
+            button::Status::Disabled => mix(p.background, p.destructive, 0.5),
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: Color::WHITE,
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }
 
@@ -379,6 +422,26 @@ pub fn composer(
         },
         value: p.foreground,
         selection: faded(p.ring, 0.35),
+    }
+}
+
+/// The title of a thread as a field: on `background` with an `input` border, `ring` with the focus.
+pub fn title_field(
+    p: &'static Palette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, status| {
+        let focused = matches!(status, text_input::Status::Focused { .. });
+        let edge = if focused { p.ring } else { p.input };
+        text_input::Style {
+            background: p.background.into(),
+            border: border::rounded(RADIUS)
+                .width(1)
+                .color(over(p.background, edge)),
+            icon: p.muted_foreground,
+            placeholder: p.muted_foreground,
+            value: p.foreground,
+            selection: faded(p.ring, 0.35),
+        }
     }
 }
 

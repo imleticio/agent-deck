@@ -80,12 +80,33 @@ and uses dark. The colors, the state colors
   `Approval`, `Question` and `Failed` add the first line of the request or the error, cut with `…`; the
   tooltip has the whole line. A request of a subagent marks the thread that launched it.
   `Working` lists the threads that reply and wait for nothing from you, the last one started first (a
-  click on its heading folds it; without any, it is not there); `Active`, all the others: who waits for
-  you, then the failed ones, then the rest, the latest activity first. Activity is a message you sent, a
+  click on its heading folds it); `Active`, the others: who waits for
+  you, then the failed ones, then the rest, the latest activity first. `Pinned` goes before them and
+  `Settled` after ([below](#settle-and-pin)). A section without threads is not there. Activity is a message you sent, a
   request, or the end of a reply. A result is seen when its thread is on screen and the window has the
   focus; until then it stays, also after a restart. A reply that you or the close interrupted is
   neither `Done` nor `Failed`, and the threads from before this version count as seen. Without threads:
   `No threads yet. Press Cmd+N to start one.`
+- <a id="settle-and-pin"></a>**Settle and pin** ([#36](https://github.com/imleticio/agent-deck/issues/36)):
+  with the pointer on a row, `Settle` puts the thread away in `Settled` (also Cmd+Shift+S, the open
+  one), folded when the app starts, one line per thread, the last one settled first. Its result counts
+  as seen and its pin is lost. For 5 seconds `Settled "<title>"` has `Undo`, which leaves the thread as
+  it was; settling another one takes its place. A thread that works or waits for you has no `Settle`.
+  A settled thread goes back when you send a message in it, its agent asks for something, or with
+  `Move to Active` in its row; opening it does not move it. `Pin` (also Cmd+Shift+P) keeps a thread in
+  `Pinned` whatever its state, until `Unpin`: first who waits for you, then the last one pinned. All
+  of it survives a restart; if it cannot be written, `The change could not be saved: it is lost when
+  the app closes.` shows.
+- **Rename** (#36): `Rename` in the top bar turns the title into a field. Enter saves it without the
+  spaces around it, Esc cancels and does not stop the agent, and so does opening something else. An
+  empty one says `The title cannot be empty.`; if it cannot be saved, `Could not rename the thread:
+  <error>`. It neither moves the thread nor changes its time, and can be done while the agent works.
+- **Delete** (#36): `Delete` in the top bar asks `Delete "<title>"?` first; Enter does nothing there. It
+  deletes the thread, its messages, its unsent text and its terminal with what runs in it, for good,
+  and opens a new thread. The files, the branches and the agent's own session stay. While the agent
+  works or waits for you it is disabled: `Stop the agent before deleting this thread.`, which also
+  shows if it starts with the question open. Another error is `Could not delete the thread: <error>`,
+  and the thread stays.
 - **Layout** (#26): flat. The chat (or Settings) fills everything right of the sidebar, after a 1 px
   line. The 52 px top bar has the chat's title, repo and branch, shares its row with the macOS
   window buttons, and moves the window (a double click zooms it).
@@ -238,13 +259,18 @@ and uses dark. The colors, the state colors
 | Cmd+N | anywhere | new thread (like the `New thread` row) |
 | Cmd+J | anywhere | shows or hides the terminal |
 | Cmd+B | anywhere | hides or shows the sidebar |
+| Cmd+Shift+S | an open thread (not a focused terminal) | settles it |
+| Cmd+Shift+P | an open thread (not a focused terminal) | pins it, or unpins it |
 | Cmd+C | terminal | copies the selection (without one, nothing) |
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
+| Enter, Esc | the title being renamed | saves it, cancels |
+| Esc | `Delete "<title>"?` dialog | cancels the deletion |
 | Cmd+Q | anywhere | closes the app; asks if agents are running |
 | Esc | `2 agents are still working` dialog | cancels the close |
 
-Cmd+N, Cmd+J and Cmd+B work only without Shift, Alt or Ctrl, and not on key repeat. A click on the
+Cmd+N, Cmd+J and Cmd+B work only without Shift, Alt or Ctrl, the ones with Shift only without Alt or
+Ctrl, and none on key repeat. A click on the
 terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes it back.
 
 ## Known limits
@@ -269,7 +295,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
   to store: its `Failed` and its text are lost when the app closes.
 - What OpenCode asks, permissions included, shows as `Question` in the sidebar but cannot be answered
   here ([#49](https://github.com/imleticio/agent-deck/issues/49)).
-- Whether `Working` is folded is not kept after a restart.
+- Whether `Working` or `Settled` is folded is not kept after a restart. `Undo` lasts 5 seconds and is
+  lost when the app closes.
 - `Stop and Close` ends each `claude` and the commands that descend from it. A command that detached
   itself before (`nohup … &`), or that a finished reply left behind, is not found. If the app
   crashes or is killed, nothing is stopped by it.
@@ -293,14 +320,14 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/rename.rs`, `tests/delete.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 
 ## Out of scope
 
 Talo's title-bar glow, the composer's backdrop blur, and the haze transitions (#20), and the other parts of #15's out of scope; creating, renaming or deleting projects;
-renaming or deleting conversations; model picker, skills, file mentions and the GitHub panel;
+model picker, skills, file mentions and the GitHub panel;
 switching branches; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications
 ([#9](https://github.com/imleticio/agent-deck/issues/9)).
