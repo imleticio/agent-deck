@@ -9,9 +9,6 @@ use crate::agents::AgentEvent;
 /// The longest tool output kept with its event.
 const MAX_OUTPUT_CHARS: usize = 8_000;
 
-/// The longest tool input shown in an approval (a command is always shown whole).
-const MAX_INPUT_CHARS: usize = 4_000;
-
 /// Shown when a turn ends without any text, since a completed message cannot be empty.
 const NO_TEXT: &str = "_Finished without a text reply._";
 
@@ -195,21 +192,19 @@ impl Translator {
     }
 }
 
-/// The approval to show for a `can_use_tool` request.
+/// The approval to show for a `can_use_tool` request, with all that would be done: what is not
+/// shown would be approved unread.
 pub(super) fn approval(id: &str, request: &Value) -> AgentEvent {
     let name = request["tool_name"].as_str().unwrap_or("tool");
     let input = &request["input"];
     let (title, detail) = match (name, input["command"].as_str(), edited_path(input)) {
         ("Bash" | "PowerShell", Some(command), _) => ("Run this command?".into(), command.into()),
         ("Write" | "Edit" | "MultiEdit" | "NotebookEdit", _, Some(path)) => {
-            ("Edit this file?".into(), path.into())
+            ("Edit this file?".into(), edit_detail(path, input))
         }
         _ => (
             format!("Allow {name}?"),
-            truncate(
-                &serde_json::to_string_pretty(input).unwrap_or_default(),
-                MAX_INPUT_CHARS,
-            ),
+            serde_json::to_string_pretty(input).unwrap_or_default(),
         ),
     };
     AgentEvent::Approval {
@@ -217,6 +212,41 @@ pub(super) fn approval(id: &str, request: &Value) -> AgentEvent {
         title,
         detail,
     }
+}
+
+/// The file and what would change in it: the new content, or the lines that go and come.
+fn edit_detail(path: &str, input: &Value) -> String {
+    let lines = |mark: &str, text: &str| {
+        text.lines()
+            .map(|line| format!("\n{mark} {line}"))
+            .collect::<String>()
+    };
+    let change = match (
+        input["content"].as_str(),
+        input["old_string"].as_str(),
+        input["new_string"].as_str(),
+    ) {
+        (Some(content), None, None) => format!("\n{content}"),
+        (None, Some(old), Some(new)) => {
+            let every = if input["replace_all"] == true {
+                "\nEvery occurrence:"
+            } else {
+                ""
+            };
+            format!("{every}{}{}", lines("-", old), lines("+", new))
+        }
+        _ => {
+            let mut rest = input.clone();
+            if let Some(rest) = rest.as_object_mut() {
+                rest.retain(|_, value| value.as_str() != Some(path));
+            }
+            format!(
+                "\n{}",
+                serde_json::to_string_pretty(&rest).unwrap_or_default()
+            )
+        }
+    };
+    format!("{path}\n{change}")
 }
 
 pub(super) fn initialize() -> Value {

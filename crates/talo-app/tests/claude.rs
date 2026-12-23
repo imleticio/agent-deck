@@ -239,8 +239,9 @@ async fn ca5_a_double_click_does_not_answer_the_next_request() {
     let both = app.approvals(id).to_vec();
     assert_eq!(both.len(), 2);
 
-    send(&mut app, answer(id, &both[0], true)).await;
+    let first = app.update(answer(id, &both[0], true));
     let _ = app.update(answer(id, &both[1], true));
+    run(&mut app, first).await;
     assert_eq!(app.approvals(id), &both[1..]);
 
     // Withdrawn by the agent: the card goes away.

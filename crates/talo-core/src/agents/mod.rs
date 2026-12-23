@@ -2,6 +2,7 @@ pub mod claude;
 pub mod opencode;
 
 use std::pin::Pin;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -10,6 +11,15 @@ use serde::{Deserialize, Serialize};
 use crate::errors::{AppError, AppResult};
 
 pub type EventStream = Pin<Box<dyn Stream<Item = AppResult<AgentUpdate>> + Send>>;
+
+/// How long a run may take before it counts as failed.
+#[derive(Debug, Clone, Copy)]
+pub struct RunLimits {
+    /// Without any event.
+    pub silence: Duration,
+    /// In all.
+    pub total: Duration,
+}
 
 pub struct AgentUpdate {
     pub session_id: String,
@@ -142,6 +152,10 @@ pub trait AgentAdapter: Send + Sync {
     fn provider(&self) -> &'static str;
     /// The agent's name as shown.
     fn name(&self) -> &'static str;
+    /// `None`: a run may wait as long as it needs, for instance for an approval.
+    fn limits(&self) -> Option<RunLimits> {
+        None
+    }
     async fn info(&self) -> AppResult<AgentInfo>;
     async fn ensure_available(&self) -> AppResult<()>;
     async fn models(&self) -> AppResult<Vec<AgentModel>>;

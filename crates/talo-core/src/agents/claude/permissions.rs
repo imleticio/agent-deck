@@ -5,8 +5,19 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-/// Folders that change how git, Claude Code or an editor behave.
-const SENSITIVE: [&str; 5] = [".git", ".claude", ".vscode", ".idea", ".husky"];
+/// Folders and files that change how git, Claude Code, an editor or the shell behave, so an edit
+/// there could make something run later without asking.
+const SENSITIVE: [&str; 9] = [
+    ".git",
+    ".claude",
+    ".vscode",
+    ".idea",
+    ".husky",
+    ".mcp.json",
+    ".envrc",
+    "claude.md",
+    "claude.local.md",
+];
 
 /// Whether a `can_use_tool` request is an ordinary edit inside `directory`.
 ///
@@ -43,9 +54,8 @@ fn is_inside(path: &Path, directory: &Path) -> bool {
         !inside.as_os_str().is_empty()
             && !inside.components().any(|part| {
                 part.as_os_str().to_str().is_none_or(|name| {
-                    SENSITIVE
-                        .iter()
-                        .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
+                    // Folded like macOS file names, where `ſ` also stands for `s`.
+                    SENSITIVE.contains(&name.to_uppercase().to_lowercase().as_str())
                 })
             })
     })

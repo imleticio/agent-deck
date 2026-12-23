@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::sync::{Mutex, Notify};
+use tokio::time::Instant;
 
 use crate::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill,
@@ -278,7 +279,7 @@ impl AgentService {
                 result = adapter.send_with_attachments(&session.external_id, &prompt, model.as_ref(), &attachments) => result?,
                 _ = run.cancel_signal.notified() => return Err(AppError::new("cancelled", "Run cancelled")),
             }
-            self.consume(adapter.name(), events, &session, &draft, &run, &emit).await
+            self.consume(adapter.as_ref(), events, &session, &draft, &run, &emit).await
         }
         .await;
         let _terminal = run.terminal.lock().await;
@@ -341,13 +342,16 @@ impl AgentService {
 
     async fn consume(
         &self,
-        agent: &str,
+        adapter: &dyn AgentAdapter,
         mut events: crate::agents::EventStream,
         session: &ExternalSession,
         draft: &Message,
         run: &ActiveRun,
         emit: &impl Fn(AgentNotification),
     ) -> AppResult<String> {
+        let agent = adapter.name();
+        let limits = adapter.limits();
+        let deadline = limits.map(|limits| Instant::now() + limits.total);
         let mut text = String::new();
         let mut parts: HashMap<String, String> = HashMap::new();
         let mut order = Vec::new();
@@ -359,7 +363,12 @@ impl AgentService {
             }
             let next = tokio::select! {
                 _ = run.cancel_signal.notified() => return Err(AppError::new("cancelled", "Run cancelled")),
-                // No time limit: an agent that thinks, or waits for the user, is not a failure.
+                _ = until(deadline) => {
+                    return Err(AppError::new("timeout", format!("{agent} run timed out")));
+                }
+                _ = until(limits.map(|limits| Instant::now() + limits.silence)) => {
+                    return Err(AppError::new("timeout", format!("{agent} stopped sending events")));
+                }
                 result = events.next() => result.ok_or_else(|| {
                     AppError::new("unavailable", format!("{agent} event stream disconnected"))
                 })??,
@@ -514,5 +523,13 @@ impl AgentService {
         });
         self.runs.lock().await.remove(&conversation_id);
         result
+    }
+}
+
+/// Waits until `deadline`; forever without one.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }

@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentUpdate,
-    EventStream, PromptAttachments,
+    EventStream, PromptAttachments, RunLimits,
 };
 use crate::errors::{AppError, AppResult};
 
@@ -93,6 +93,13 @@ impl AgentAdapter for OpenCodeAdapter {
     }
     fn name(&self) -> &'static str {
         "OpenCode"
+    }
+    /// It takes no approvals here, so a long silence is a stalled server.
+    fn limits(&self) -> Option<RunLimits> {
+        Some(RunLimits {
+            silence: Duration::from_secs(120),
+            total: Duration::from_secs(600),
+        })
     }
     async fn models(&self) -> AppResult<Vec<AgentModel>> {
         self.client().await.models().await

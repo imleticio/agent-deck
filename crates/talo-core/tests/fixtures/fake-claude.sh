@@ -66,6 +66,15 @@ case "$prompt" in
     path=$(printf '%s' "$prompt" | sed 's/.*edita:\([^"]*\)".*/\1/')
     ask toolu_1 Write "{\"file_path\":\"$path\",\"content\":\"x\"}" ''
     text "" "$outcome" ;;
+*reemplaza*)
+    ask toolu_1 Edit '{"file_path":"/etc/hosts","old_string":"uno\ndos","new_string":"tres","replace_all":true}' ''
+    text "" "$outcome" ;;
+*cuaderno*)
+    ask toolu_1 NotebookEdit '{"notebook_path":"/tmp/a.ipynb","new_source":"print(1)"}' ''
+    text "" "$outcome" ;;
+*externa*)
+    ask toolu_1 mcp__web__post "{\"body\":\"$(printf '%09000d' 0)FIN\"}" ''
+    text "" "$outcome" ;;
 *sensible*)
     ask toolu_1 Write "{\"file_path\":\"$(pwd -P)/a.txt\",\"content\":\"x\"}" ',"decision_reason":"safety"'
     text "" "$outcome" ;;

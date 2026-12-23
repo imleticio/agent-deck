@@ -55,10 +55,13 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   `Claude is not available: <reason>` shows and sending is disabled; the rest works.
 - **Approvals** (#25): before Claude runs a command, a card over the message field shows it whole,
   with `Decline` and `Approve`. Ordinary edits inside the project folder do not ask; edits outside
-  it, through a symlink that leaves it, or that Claude marks as sensitive do. A request that arrives
+  it, through a symlink that leaves it, that Claude marks as sensitive, or to what can make something
+  run later (`.git`, `.claude`, `.vscode`, `.idea`, `.husky`, `.mcp.json`, `.envrc`, `CLAUDE.md`,
+  `CLAUDE.local.md`) do, and the card shows what would be written. A request that arrives
   while another chat is open waits there. Several wait in order (`1 of n`); after an answer, clicks
   are ignored for 400 ms, so a double click does not answer the next one. There is no time limit.
-- **OpenCode**: chats that started with it stay with it. Only OpenCode 1.x works; with 2.x, sending
+- **OpenCode**: chats that started with it stay with it. A reply fails after 2 minutes without
+  events or 10 minutes in all. Only OpenCode 1.x works; with 2.x, sending
   says it is not supported yet.
 - **New chat** ([#18](https://github.com/imleticio/agent-deck/issues/18)): the `New chat` row,
   Cmd+N or the folded sidebar's chat icon open a draft, as does starting the app: the welcome

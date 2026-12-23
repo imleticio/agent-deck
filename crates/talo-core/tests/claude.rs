@@ -319,6 +319,11 @@ async fn ca5_only_ordinary_edits_inside_the_project_are_not_asked() {
         repo.join("src/../../a.rs"),
         repo.join(".git/hooks/pre-commit"),
         repo.join(".Claude/settings.json"),
+        repo.join(".mcp.json"),
+        repo.join("src/.MCP.j\u{17f}on"),
+        repo.join(".envrc"),
+        repo.join("CLAUDE.md"),
+        repo.join("src/claude.local.md"),
         // Only absolute paths say where they end: the home folder is not one named `~` here.
         PathBuf::from("~/.zshrc"),
         PathBuf::from("src/a.rs"),
@@ -327,7 +332,7 @@ async fn ca5_only_ordinary_edits_inside_the_project_are_not_asked() {
         let (run, mut events) = setup.start(&id, &format!("edita:{}", path.display()));
         let (request, title, detail) = approval(&mut events).await;
         assert_eq!(title, "Edit this file?");
-        assert_eq!(detail, path.display().to_string());
+        assert_eq!(detail, format!("{}\n\nx", path.display()));
         setup
             .service
             .respond(id.clone(), request, false)
@@ -341,6 +346,40 @@ async fn ca5_only_ordinary_edits_inside_the_project_are_not_asked() {
     let (request, ..) = approval(&mut events).await;
     setup.service.respond(id, request, false).await.unwrap();
     assert_eq!(run.await.unwrap().unwrap().content, "negado");
+}
+
+#[tokio::test]
+async fn ca5_an_approval_shows_everything_that_would_be_done() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    for (prompt, title, shown) in [
+        (
+            "reemplaza",
+            "Edit this file?",
+            "/etc/hosts\n\nEvery occurrence:\n- uno\n- dos\n+ tres".to_owned(),
+        ),
+        (
+            "cuaderno",
+            "Edit this file?",
+            "/tmp/a.ipynb\n\n{\n  \"new_source\": \"print(1)\"\n}".to_owned(),
+        ),
+        (
+            "externa",
+            "Allow mcp__web__post?",
+            format!("{{\n  \"body\": \"{}FIN\"\n}}", "0".repeat(9000)),
+        ),
+    ] {
+        let (run, mut events) = setup.start(&id, prompt);
+        let (request, asked, detail) = approval(&mut events).await;
+        assert_eq!(asked, title);
+        assert_eq!(detail, shown);
+        setup
+            .service
+            .respond(id.clone(), request, false)
+            .await
+            .unwrap();
+        assert_eq!(run.await.unwrap().unwrap().content, "negado");
+    }
 }
 
 #[tokio::test]
