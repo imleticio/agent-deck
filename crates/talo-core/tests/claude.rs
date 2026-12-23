@@ -964,7 +964,12 @@ async fn hu31_ca4_a_request_says_which_subagent_makes_it() {
     let setup = setup();
     let id = setup.conversation().await;
     let (run, mut events) = setup.start(&id, "encarga");
-    for description in [Some("Review the tests"), None] {
+    let known = |description: Option<&str>| {
+        Some(Subagent {
+            description: description.map(str::to_owned),
+        })
+    };
+    for from in [known(Some("Review the tests")), known(None), None] {
         let request = loop {
             if let AgentEvent::Approval {
                 id,
@@ -974,12 +979,11 @@ async fn hu31_ca4_a_request_says_which_subagent_makes_it() {
             } = events.recv().await.unwrap()
             {
                 assert_eq!(detail, "cargo test");
-                let description = description.map(str::to_owned);
-                assert_eq!(subagent, Some(Subagent { description }));
+                assert_eq!(subagent, from);
                 break id;
             }
         };
-        let allow = description.is_none();
+        let allow = from != known(Some("Review the tests"));
         setup.service.respond(id.clone(), request, allow).await.unwrap();
     }
     run.await.unwrap().unwrap();

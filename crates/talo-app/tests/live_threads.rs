@@ -437,6 +437,7 @@ async fn ca4_an_answer_that_fails_late_does_not_replace_the_error_of_the_reply()
     open(&mut app, &ids[0]).await;
     let unanswered = || Message::Responded {
         conversation_id: ids[0].clone(),
+        request_id: "gone".into(),
         error: Some("gone".into()),
     };
     let _ = app.update(not_loaded(&ids[0]));

@@ -3,13 +3,14 @@
 //! includes, and [`Chat::receive`] and [`Chat::load`] apply each one once and in order.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
 
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Conversation, MessageRole, MessageStatus};
 use talo_core::services::agent::AgentNotification;
 use talo_core::services::turns::{ThreadSnapshot, TurnSnapshot};
 
-use crate::{Chat, requests};
+use crate::{ANSWER_PAUSE, Chat, requests};
 
 /// Where a [`Chat`] is in its thread's events.
 #[derive(Debug, Clone, Default)]
@@ -26,6 +27,11 @@ pub(crate) struct Live {
     incomplete: bool,
     /// The requests answered from here: a history read just before does not bring them back.
     answered: HashSet<String>,
+    /// Those of them whose answer did not reach the agent: nothing waits for it, but if the agent
+    /// failed they show as expired.
+    lost: HashSet<String>,
+    /// When a request took the place of one that went away without my answer.
+    replaced: Option<Instant>,
     /// What is marked in each question of the requests, not sent yet, by request.
     drafts: HashMap<String, Vec<requests::Draft>>,
     /// The last reply when a message was sent: what expired with it is not shown any more.
@@ -55,22 +61,35 @@ impl Chat {
     pub(crate) fn waiting(&self) -> impl Iterator<Item = &AgentEvent> {
         let reply = self.live.reply.as_ref();
         self.requests(move |turn| turn.is_running() && Some(&turn.message_id) == reply)
+            .filter(|event| !self.live.answered.contains(id_of(event)))
     }
 
     /// Those that nobody waits for any more, because the agent failed: until the next message.
     pub(crate) fn expired(&self) -> impl Iterator<Item = &AgentEvent> {
         let dismissed = self.live.dismissed.as_ref();
         self.requests(move |turn| !turn.is_running() && Some(&turn.message_id) != dismissed)
+            .filter(|event| {
+                let id = id_of(event);
+                !self.live.answered.contains(id) || self.live.lost.contains(id)
+            })
     }
 
-    /// The requests of the last turn, if it is `one`, without those answered from here.
+    /// The requests of the last turn, if it is `one`.
     fn requests(&self, one: impl Fn(&TurnSnapshot) -> bool) -> impl Iterator<Item = &AgentEvent> {
         let turn = self.work.last().filter(|turn| one(turn));
-        let requests = turn.into_iter().flat_map(|turn| &turn.requests);
-        requests.filter(|event| {
-            let id = event.request_id().unwrap_or_default();
-            !self.live.answered.contains(id)
-        })
+        turn.into_iter().flat_map(|turn| &turn.requests)
+    }
+
+    /// The oldest request just took the place of another one: a click may be meant for that one.
+    pub(crate) fn just_replaced(&self) -> bool {
+        self.live
+            .replaced
+            .is_some_and(|replaced| replaced.elapsed() < ANSWER_PAUSE)
+    }
+
+    /// The answer to a request did not reach the agent.
+    pub(crate) fn lose(&mut self, request_id: String) {
+        self.live.lost.insert(request_id);
     }
 
     /// What is marked in the questions of a request; the last ones may be missing.
@@ -158,6 +177,7 @@ impl Chat {
         self.live.reply = None;
         self.live.dismissed = self.work.last().map(|turn| turn.message_id.clone());
         self.live.answered.clear();
+        self.live.lost.clear();
         self.live.drafts.clear();
         self.set_error(None);
     }
@@ -219,6 +239,15 @@ impl Chat {
     }
 
     fn apply(&mut self, notification: AgentNotification) {
+        let first = self.waiting().next().map(|event| id_of(event).to_owned());
+        self.apply_event(notification);
+        let next = self.waiting().next().map(id_of);
+        if first.is_some() && next.is_some() && first.as_deref() != next {
+            self.live.replaced = Some(Instant::now());
+        }
+    }
+
+    fn apply_event(&mut self, notification: AgentNotification) {
         let id = notification.message_id;
         if notification.event == AgentEvent::Started {
             self.work.start(&id);
@@ -267,4 +296,8 @@ impl Chat {
             _ => self.parse_last(),
         }
     }
+}
+
+fn id_of(request: &AgentEvent) -> &str {
+    request.request_id().unwrap_or_default()
 }

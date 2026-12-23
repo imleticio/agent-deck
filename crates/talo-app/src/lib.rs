@@ -298,6 +298,7 @@ pub enum Message {
     /// talo-core took the answer; the error, if it could not.
     Responded {
         conversation_id: String,
+        request_id: String,
         error: Option<String>,
     },
     /// A run ended; `error` is `None` when it completed or was cancelled.
@@ -914,9 +915,11 @@ impl App {
             Message::Question(event) => return self.question_event(event),
             Message::Responded {
                 conversation_id,
+                request_id,
                 error: Some(error),
             } => {
                 if let Some(chat) = self.chat_mut(&conversation_id) {
+                    chat.lose(request_id);
                     // As above.
                     chat.add_error(format!("The answer did not reach the agent: {error}"));
                 }

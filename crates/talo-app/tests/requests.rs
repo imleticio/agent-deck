@@ -16,6 +16,8 @@ use talo_core::services::agent::AgentNotification;
 use tempfile::TempDir;
 
 const SIZE: Size = Size::new(1200.0, 800.0);
+/// The agent of one test at a time dies: the file that tells it to is the same.
+static DEATH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const DATABASE: &str = "Which database should I use?";
 
 struct Thread {
@@ -173,6 +175,11 @@ async fn ca4_the_card_says_which_subagent_asks() {
     assert!(thread.sees("From a subagent"));
     tokio::time::sleep(ANSWER_PAUSE).await;
     thread.window.press("Decline").await;
+    // One that does not say who makes it.
+    thread.until_asked().await;
+    assert!(thread.sees("Run this command?") && !thread.sees("From a subagent"));
+    tokio::time::sleep(ANSWER_PAUSE).await;
+    thread.window.press("Decline").await;
     thread.end().await;
 
     // The agent itself says nothing of who it is.
@@ -205,6 +212,7 @@ async fn ca5_what_waits_is_there_once_when_the_thread_is_built_again() {
 
 #[tokio::test]
 async fn ca6_a_request_expires_when_the_agent_dies_but_not_when_i_stop() {
+    let _alone = DEATH.lock().await;
     let mut thread = asked("cae").await;
     assert!(thread.sees("Approve"));
     std::fs::write(fake().join("die"), "").unwrap();
@@ -245,6 +253,28 @@ async fn ca6_a_request_expires_when_the_agent_dies_but_not_when_i_stop() {
     assert_eq!(thread.error(), None);
 }
 
+/// The end of the turn replaces the error of the answer, so the card says it.
+#[tokio::test]
+async fn ca6_ca7_an_approval_that_was_lost_shows_as_expired() {
+    let _alone = DEATH.lock().await;
+    let mut thread = asked("cae").await;
+    std::fs::write(fake().join("die"), "").unwrap();
+    // The agent is dead, and the window has not read it yet.
+    let ended = pull_until(&mut thread.run, |text| text.contains("event: Error")).await;
+    assert!(thread.sees("Approve"));
+    thread.window.press("Approve").await;
+    let error = thread.error().unwrap_or_default();
+    assert!(error.starts_with("The answer did not reach the agent: "), "{error}");
+    assert!(!thread.sees("Approve"));
+
+    for message in ended {
+        thread.window.send(message).await;
+    }
+    thread.end().await;
+    assert!(thread.sees(EXPIRED) && thread.sees("touch a.txt"));
+    assert!(!thread.sees("Approve"));
+}
+
 #[tokio::test]
 async fn ca6_an_expired_question_cannot_be_changed() {
     let mut thread = asked("pregunta").await;
@@ -281,6 +311,81 @@ async fn ca7_a_request_withdrawn_just_before_my_click_is_not_approved() {
     std::fs::write(fake().join("go"), "").unwrap();
     thread.end().await;
     assert_eq!(thread.window.app.activity(), ["Ran touch a.txt · failed"]);
+}
+
+/// The next request takes the place of one that went away: a click meant for that one approves
+/// nothing unread.
+#[tokio::test]
+async fn ca7_a_click_does_not_approve_what_just_took_its_place() {
+    let mut thread = asked("permiso").await;
+    let id = thread.ids[0].clone();
+    let next = AgentEvent::Approval {
+        id: "next".into(),
+        title: "Run this command?".into(),
+        detail: "rm -r build".into(),
+        subagent: None,
+    };
+    let next = common::next_event(&thread.window.app, next);
+    thread.window.send(next).await;
+    let first = thread.window.app.approvals(&id)[0].id.clone();
+    let gone = AgentEvent::AttentionResolved { id: first };
+    let gone = common::next_event(&thread.window.app, gone);
+    thread.window.send(gone).await;
+
+    thread.window.press("Approve").await;
+    assert_eq!(thread.window.app.approvals(&id).len(), 1);
+    tokio::time::sleep(ANSWER_PAUSE).await;
+    thread.window.press("Approve").await;
+    assert!(thread.window.app.approvals(&id).is_empty());
+    thread.window.send(Message::Stop).await;
+    thread.end().await;
+}
+
+/// In a small window, and with a question that does not fit.
+#[tokio::test]
+async fn ca1_the_answers_and_the_field_of_other_are_in_sight() {
+    let mut thread = asked("permiso").await;
+    let id = thread.ids[0].clone();
+    let first = thread.window.app.approvals(&id)[0].id.clone();
+    let gone = AgentEvent::AttentionResolved { id: first };
+    let gone = common::next_event(&thread.window.app, gone);
+    thread.window.send(gone).await;
+    let question = |text: &str| Question {
+        text: text.into(),
+        options: ["One", "Two", "Three", "Four"]
+            .map(|label| QuestionOption {
+                label: label.into(),
+                description: "What it does and why, as Claude writes it. ".repeat(5),
+            })
+            .into(),
+        multiple: false,
+    };
+    let ask = AgentEvent::Question {
+        id: "long".into(),
+        questions: vec![question("Which one?")],
+        subagent: None,
+    };
+    let ask = common::next_event(&thread.window.app, ask);
+    thread.window.send(ask).await;
+
+    for size in [SIZE, Size::new(800.0, 520.0), Size::new(700.0, 480.0)] {
+        thread.window.resize(size).await;
+        let button = thread.window.visible("Send answer").expect("it is in sight");
+        assert!(button.y + button.height < size.height && button.height > 12.0);
+        let card = thread.window.visible(iced::widget::Id::new("request")).unwrap();
+        for _ in 0..4 {
+            thread.window.wheel_at(card.center(), 600.0).await;
+        }
+        thread.window.press("One").await;
+        for _ in 0..4 {
+            thread.window.wheel_at(card.center(), -600.0).await;
+        }
+        thread.window.press("Other").await;
+        let field = thread.window.visible(iced::widget::Id::new("other-0"));
+        assert!(field.is_some_and(|field| field.height > 28.0), "{size:?}: {field:?}");
+    }
+    thread.window.send(Message::Stop).await;
+    thread.end().await;
 }
 
 #[tokio::test]

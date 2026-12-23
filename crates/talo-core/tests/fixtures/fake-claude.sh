@@ -127,8 +127,9 @@ case "$prompt" in
     text "" "$outcome" ;;
 *encarga*)
     delegate a1 "Review the tests"
-    # The subagent asks; the second request is from one that was never announced.
-    for agent in a1 unknown; do
+    # The subagent asks; the second request is from one that was never announced, and the third says
+    # nothing about who makes it.
+    for agent in a1 unknown ""; do
         say "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_n$agent\",\"content\":[{\"type\":\"tool_use\",\"id\":\"n$agent\",\"name\":\"Bash\",\"input\":{\"command\":\"cargo test\"}}]},\"parent_tool_use_id\":\"a1\",\"agent_id\":\"$agent\"}"
         say "{\"type\":\"control_request\",\"request_id\":\"req_$agent\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"cargo test\"},\"tool_use_id\":\"n$agent\",\"agent_id\":\"$agent\"}}"
         read -r answer

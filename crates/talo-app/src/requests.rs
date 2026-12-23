@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{button, column, container, operation, row, scrollable, space, text, text_input};
 use iced::{Center, Element, Fill, Task, font};
 use talo_core::agents::{AgentEvent, Answer, Question, Subagent};
@@ -23,6 +24,14 @@ pub const OTHER: &str = "Other";
 /// The height of the action to approve, and of the questions; then they scroll.
 const ACTION_HEIGHT: f32 = 160.0;
 const QUESTIONS_HEIGHT: f32 = 320.0;
+/// The least they take in a small window, and what the rest of the window needs, so that the
+/// buttons of the card are in sight.
+const LEAST_HEIGHT: f32 = 96.0;
+const REST_HEIGHT: f32 = 360.0;
+
+/// The scroll of the questions, and how far it goes to show the field of [`OTHER`].
+const QUESTIONS: &str = "questions";
+const FIELD_HEIGHT: f32 = 48.0;
 
 /// Something the agent waits to be allowed to do (HU #25).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,10 +191,15 @@ impl App {
             .flat_map(Chat::waiting)
     }
 
-    /// An answer was just given, so a click may be the second one of a double click.
-    fn just_answered(&self) -> bool {
-        self.answered
-            .is_some_and(|answered| answered.elapsed() < ANSWER_PAUSE)
+    /// An answer was just given, so a click may be the second one of a double click; or the request
+    /// just took the place of another one, that the click may be meant for.
+    fn paused(&self, conversation_id: &str) -> bool {
+        let answered = self
+            .answered
+            .is_some_and(|answered| answered.elapsed() < ANSWER_PAUSE);
+        let mut chats = self.chat.iter().chain(self.background.values());
+        answered
+            || chats.any(|chat| chat.conversation.id == conversation_id && chat.just_replaced())
     }
 
     /// Sends `answer` to the request it is for, if that still waits.
@@ -195,7 +209,7 @@ impl App {
         request_id: String,
         answer: Answer,
     ) -> Task<Message> {
-        if self.just_answered() {
+        if self.paused(&conversation_id) {
             return Task::none();
         }
         let Some(core) = self.core.clone() else {
@@ -212,12 +226,14 @@ impl App {
             async move {
                 let result = core
                     .agents()
-                    .respond(conversation_id.clone(), request_id, answer)
+                    .respond(conversation_id.clone(), request_id.clone(), answer)
                     .await;
-                (conversation_id, result.err().map(|error| error.to_string()))
+                let error = result.err().map(|error| error.to_string());
+                (conversation_id, request_id, error)
             },
-            |(conversation_id, error)| Message::Responded {
+            |(conversation_id, request_id, error)| Message::Responded {
                 conversation_id,
+                request_id,
                 error,
             },
         )
@@ -229,7 +245,7 @@ impl App {
             request_id,
             action,
         } = event;
-        let paused = self.just_answered();
+        let paused = self.paused(&conversation_id);
         let Some(chat) = self.chat_mut(&conversation_id) else {
             return Task::none();
         };
@@ -245,7 +261,12 @@ impl App {
                 let draft = chat.draft_mut(&request_id, question);
                 draft.choose(choice, multiple);
                 if choice == Choice::Other && draft.other {
-                    return operation::focus(other_id(question));
+                    // It opens under `Other`, that may be the last thing in sight.
+                    let y = FIELD_HEIGHT;
+                    return Task::batch([
+                        operation::scroll_by(QUESTIONS, AbsoluteOffset { x: 0.0, y }),
+                        operation::focus(other_id(question)),
+                    ]);
                 }
             }
             Action::Write { question, text } => {
@@ -358,6 +379,12 @@ impl App {
         .into()
     }
 
+    /// `height`, or less in a small window.
+    fn request_height(&self, height: f32) -> f32 {
+        let room = self.window_size.height - REST_HEIGHT;
+        height.min(room.max(LEAST_HEIGHT))
+    }
+
     /// What would be done, whole.
     fn action_view<'a>(&self, detail: &'a str) -> Element<'a, Message> {
         let p = self.palette;
@@ -367,7 +394,7 @@ impl App {
             .wrapping(text::Wrapping::WordOrGlyph);
         let detail = scrollable(container(detail).padding([8, 12]).width(Fill));
         container(detail.style(styles::scrollbar(p)))
-            .max_height(ACTION_HEIGHT)
+            .max_height(self.request_height(ACTION_HEIGHT))
             .width(Fill)
             .style(styles::code_block(p))
             .into()
@@ -417,8 +444,9 @@ impl App {
         });
         // At the right, room for the scrollbar.
         let views = container(column(views).spacing(16)).padding(iced::Padding::ZERO.right(12));
-        container(scrollable(views).style(styles::scrollbar(self.palette)).width(Fill))
-            .max_height(QUESTIONS_HEIGHT)
+        let views = scrollable(views).id(QUESTIONS).width(Fill);
+        container(views.style(styles::scrollbar(self.palette)))
+            .max_height(self.request_height(QUESTIONS_HEIGHT))
             .into()
     }
 

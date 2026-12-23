@@ -137,7 +137,8 @@ and uses dark. The colors, the state colors
   run later (`.git`, `.claude`, `.vscode`, `.idea`, `.husky`, `.mcp.json`, `.envrc`, `CLAUDE.md`,
   `CLAUDE.local.md`) do, and the card shows what would be written. A request that arrives
   while another chat is open waits there. Several wait in order (`1 of n`); after an answer, clicks
-  are ignored for 400 ms, so a double click does not answer the next one. There is no time limit.
+  are ignored for 400 ms, so a double click does not answer the next one; also when the next one takes
+  the place of a request that went away. There is no time limit.
   A request of a subagent says `From subagent: <its description>`, or `From a subagent` if that is not
   known.
 - **Questions** ([#31](https://github.com/imleticio/agent-deck/issues/31)): when Claude asks, a card in

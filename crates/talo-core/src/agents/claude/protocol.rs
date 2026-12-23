@@ -316,7 +316,8 @@ impl Translator {
     /// What waits for the user in a `can_use_tool` request; `None` if it cannot be shown.
     pub(super) fn request(&self, id: &str, request: &Value) -> Option<AgentEvent> {
         // Only a subagent's request says who makes it.
-        let subagent = request["agent_id"].as_str().map(|agent| Subagent {
+        let agent = request["agent_id"].as_str().filter(|agent| !agent.is_empty());
+        let subagent = agent.map(|agent| Subagent {
             description: self
                 .subagents
                 .get(agent)

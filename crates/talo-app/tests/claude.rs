@@ -207,6 +207,7 @@ async fn ca9_an_answer_that_nobody_waits_for_shows_an_error() {
         &mut app,
         Message::Responded {
             conversation_id: ids[0].clone(),
+            request_id: "gone".into(),
             error: Some("Claude is not waiting any more".into()),
         },
     )
