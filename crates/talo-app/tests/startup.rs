@@ -40,6 +40,14 @@ async fn folders() -> (TempDir, PathBuf, PathBuf) {
             .await
             .unwrap();
     }
+    drop(core);
+    // Talo's schema stops at version 5.
+    rusqlite::Connection::open(talo.join("talo.db"))
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE conversations DROP COLUMN seen_sequence; PRAGMA user_version = 5;",
+        )
+        .unwrap();
     (root, talo, own)
 }
 

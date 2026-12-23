@@ -23,6 +23,8 @@ use crate::errors::{AppError, AppResult};
 const FOLDER: &str = "agent-deck";
 /// The original Talo's, which is only read.
 const TALO_FOLDER: &str = "app.talo.desktop";
+/// The last schema the two apps share. A later one in Talo is not agent-deck's of that number.
+const TALO_SCHEMA: u32 = 5;
 
 const LOCK: &str = "app.lock";
 const PREFERENCES: &str = "preferences.json";
@@ -246,7 +248,7 @@ fn copy_database(from: &Path, to: &Path) -> AppResult<()> {
     let version: u32 = copy
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(storage)?;
-    if version > database::SCHEMA_VERSION {
+    if version > TALO_SCHEMA {
         return Err(database::unsupported_schema(version));
     }
     // The backup copies damaged pages as they are.
