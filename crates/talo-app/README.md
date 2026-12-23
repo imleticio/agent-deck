@@ -102,7 +102,7 @@ and uses dark. The colors, the state colors
   empty one says `The title cannot be empty.`; if it cannot be saved, `Could not rename the thread:
   <error>`. It neither moves the thread nor changes its time, and can be done while the agent works.
 - **Delete** (#36): `Delete` in the top bar asks `Delete "<title>"?` first; Enter does nothing there. It
-  deletes the thread, its messages, its unsent text and its terminal with what runs in it, for good,
+  deletes the thread, its messages, what its agent did, its unsent text and its terminal with what runs in it, for good,
   and opens a new thread. The files, the branches and the agent's own session stay. While the agent
   works or waits for you it is disabled: `Stop the agent before deleting this thread.`, which also
   shows if it starts with the question open. Another error is `Could not delete the thread: <error>`,
@@ -126,7 +126,7 @@ and uses dark. The colors, the state colors
   text between them are one row: `Read 4 files` (each file once), `Ran 3 commands · 1 failed`. Paths
   are relative to the thread's folder. A click on a row opens it, and another folds it: each command
   or path whole with its output, or `No output`, in at most 288 px, then it scrolls. `Copy` copies
-  the output of one command. The rows of every turn stay while the app runs, open thread or not.
+  the output of one command.
   - While a thread runs, `Working for 2m 10s` is over the message field, once per second.
   - A turn that used tools folds when it ends: `Worked for 2m 10s · 1 failed` (`Stopped after`,
     `Failed after`) and its last text. A click on the line opens the rest. If you were reading
@@ -136,6 +136,20 @@ and uses dark. The colors, the state colors
     what it writes and does is not shown, and opened it gives its report.
   - `Changed 2 files` closes the turn, with the files the agent's own tools changed, once each. What
     a command changed is not there.
+- **After a restart** ([#32](https://github.com/imleticio/agent-deck/issues/32)): each turn has the
+  same line, time and rows as before. They are saved as they happen in the app's own database, in
+  plain text, outputs included, until you delete the thread.
+  - An action that you approved says `Approved` when its row is open; also one of a subagent, which
+    has its own row from then on.
+  - An output of more than 8,000 characters keeps its first 2,000 and its last 6,000, with
+    `Output shortened: 45120 characters hidden` between them. Once the outputs of a turn take more
+    than 1 MB, its next actions say `Output not saved: this turn is too large` in place of theirs.
+    Both also while the turn runs.
+  - If the app died during a turn, what was running says `cargo build · Interrupted` and what waited
+    for you says `Expired · Run this command? · touch a.txt`, without buttons.
+  - If something cannot be saved the agent goes on, its rows are there until the app closes, and
+    `This turn's activity could not be saved: <reason>` shows under the reply.
+  - A row that another version of the app saved and this one cannot read is `Unknown activity`.
 - **Reading** ([#35](https://github.com/imleticio/agent-deck/issues/35)): a thread opens at its end
   and follows the new text, as it does after sending. Scroll up more than 48 px and what you read
   stays still; `Jump to latest`, or scrolling back to the end, follows again. `Copy` under a message
@@ -169,7 +183,8 @@ and uses dark. The colors, the state colors
   goes on, with a row per question: `Answered · Which database should I use? · PostgreSQL` or
   `Skipped · Which database should I use?`. What is marked is kept while you look at another thread.
 - **Requests that end without you** (#31): if the agent fails with a request open, its card stays
-  without buttons, with `This request expired because the agent stopped.`, until your next message.
+  without buttons, with `This request expired because the agent stopped.`, until your next message; also
+  if the app died with it open.
   If you stop the reply, or the agent does not wait any more, it goes away. An answer that arrives too
   late approves nothing: `The answer did not reach the agent: <reason>`.
 - **OpenCode**: chats that started with it stay with it. A reply fails after 2 minutes without
@@ -281,9 +296,11 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
   that folder.
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
-- What the agent did is lost when the app closes: then a thread shows its messages only
-  ([#32](https://github.com/imleticio/agent-deck/issues/32)). Claude's outputs are cut at 8,000
-  characters. Claude only says what changes in its tasks, so one from before the app was opened is
+- What the agent did before the version that saves it (#32) is not there: those replies have only their
+  text. If it cannot be saved while the app closes, nothing says so.
+- What is deleted is overwritten in the database, but the disk itself, its backups and its snapshots
+  may still have it.
+- Claude only says what changes in its tasks, so one from before the app was opened is
   `Task #2` until it says its name.
 - The place where you were reading is not kept when you open another thread.
 - Unsent text is lost when the app closes.

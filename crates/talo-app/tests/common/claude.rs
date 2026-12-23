@@ -20,6 +20,8 @@ const SUBAGENT: &str = r#"*delega*)
     say '{"type":"assistant","parent_tool_use_id":"toolu_task","message":{"id":"msg_s","content":[{"type":"tool_use","id":"toolu_s","name":"Bash","input":{"command":"npm test"}}]}}'
     say '{"type":"control_request","request_id":"req_s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"toolu_s","agent_id":"agent-1"}}'
     read -r answer
+    case "$answer" in *'"behavior":"allow"'*) failed=false ;; *) failed=true ;; esac
+    say "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"toolu_s\",\"type\":\"tool_result\",\"content\":\"ok\",\"is_error\":$failed}]},\"parent_tool_use_id\":\"toolu_task\"}"
     result toolu_task false
     text "Lis" "to" ;;
 "#;
