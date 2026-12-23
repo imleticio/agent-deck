@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use common::{boot, run};
 use iced::widget::text_editor::{self, Edit};
-use iced::{Rectangle, Size, window};
+use iced::{Rectangle, Size, font};
 use iced_test::Simulator;
 use iced_test::selector::id;
 use talo_app::{App, ComposerAction, Message, styles, theme};
@@ -29,6 +29,10 @@ async fn update(app: &mut App, message: Message) {
 }
 
 async fn thread(messages: &[(MessageRole, &str)]) -> (TempDir, App) {
+    thread_in(WINDOW, messages).await
+}
+
+async fn thread_in(window: Size, messages: &[(MessageRole, &str)]) -> (TempDir, App) {
     let dir = tempdir().unwrap();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();
     let thread = core
@@ -36,7 +40,7 @@ async fn thread(messages: &[(MessageRole, &str)]) -> (TempDir, App) {
         .await
         .unwrap();
     let mut app = boot(dir.path().to_path_buf()).await;
-    let resized = Message::WindowResized(window::Id::unique(), WINDOW);
+    let resized = Message::WindowResized(iced::window::Id::unique(), window);
     update(&mut app, resized).await;
     update(&mut app, Message::Open(thread.id.clone())).await;
     let messages = messages
@@ -62,7 +66,7 @@ async fn thread(messages: &[(MessageRole, &str)]) -> (TempDir, App) {
 }
 
 fn screen(app: &App) -> Simulator<'_, Message> {
-    Simulator::with_size(iced::Settings::default(), WINDOW, app.view())
+    Simulator::with_size(iced::Settings::default(), app.window_size(), app.view())
 }
 
 fn bounds(app: &App, name: &'static str) -> Rectangle {
@@ -107,6 +111,18 @@ async fn hu27_ca1_my_messages_are_bubbles_on_the_right_up_to_80_percent_of_a_736
 }
 
 #[tokio::test]
+async fn hu27_ca1_in_a_narrow_window_a_bubble_still_takes_80_percent_at_most() {
+    let long = "a long message ".repeat(40);
+    let window = Size::new(900.0, 700.0);
+    let (_dir, app) = thread_in(window, &[(MessageRole::User, &long)]).await;
+    let column = bounds(&app, "messages");
+    assert!(column.width < COLUMN, "{column:?}");
+    let bubble = bounds(&app, "bubble");
+    assert!(bubble.width <= column.width * 0.8 + 0.5, "{bubble:?}");
+    assert!(near(bubble.x + bubble.width, column.x + column.width));
+}
+
+#[tokio::test]
 async fn hu27_ca1_replies_take_the_whole_column_without_a_bubble() {
     let reply = "a long reply ".repeat(60);
     let (_dir, app) = thread(&[(MessageRole::Assistant, &reply)]).await;
@@ -127,6 +143,9 @@ async fn hu27_ca2_a_code_block_names_its_language_or_says_code() {
     assert!(text_at(&app, "Code").is_some());
 
     for palette in [&theme::DARK, &theme::LIGHT] {
+        let settings = talo_app::markdown_settings(palette);
+        assert_eq!(settings.code_size, 13.into());
+        assert_eq!(settings.style.code_block_font, font::Font::MONOSPACE);
         let style = styles::code_block(palette)(&iced::Theme::Dark);
         assert_eq!(style.border.radius, 8.into());
         assert_eq!(style.border.width, 1.0);
@@ -138,6 +157,7 @@ async fn hu27_ca2_a_code_block_names_its_language_or_says_code() {
 async fn hu27_ca3_the_field_grows_from_2_lines_to_208_px() {
     let (_dir, mut app) = thread(&[]).await;
     assert_eq!(bounds(&app, "composer").width, COLUMN);
+    assert_eq!(talo_app::PLACEHOLDER, "Ask anything…");
     assert!(near(bounds(&app, "composer-field").height, 2.0 * LINE));
     type_text(&mut app, "1\n2");
     assert!(near(bounds(&app, "composer-field").height, 2.0 * LINE));

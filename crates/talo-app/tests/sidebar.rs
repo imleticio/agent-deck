@@ -106,6 +106,23 @@ fn s1_without_talo_data_dir_the_default_data_dir_is_used() {
 }
 
 #[tokio::test]
+async fn hu27_ca8_a_sidebar_that_cannot_be_read_says_so_in_english() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    for file in std::fs::read_dir(dir.path()).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            std::fs::write(path, "this is not a database ".repeat(1000)).unwrap();
+        }
+    }
+    let error = talo_app::load_sidebar(core).await.unwrap_err();
+    assert!(
+        error.starts_with("Could not load the sidebar: "),
+        "error: {error}"
+    );
+}
+
+#[tokio::test]
 async fn s1_a_failed_sidebar_reload_keeps_the_open_chat_and_clears_on_the_next_load() {
     let dir = tempdir().unwrap();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();

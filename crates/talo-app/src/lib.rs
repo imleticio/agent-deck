@@ -405,6 +405,9 @@ pub const CHOOSE_REPOSITORY: &str = "Choose repository";
 /// What an empty thread asks; with a repo, `… in <its folder>?`.
 const QUESTION: &str = "What do you want to work on";
 
+/// What the empty message field shows.
+pub const PLACEHOLDER: &str = "Ask anything…";
+
 /// Characters of a title taken from the first message (Talo's `conversationTitle`).
 pub const TITLE_CHARS: usize = 72;
 
@@ -1998,25 +2001,39 @@ impl App {
             .align_x(Center);
         let label = self.repository_label().unwrap_or_default();
         let repository: Element<'a, Message> = match repository {
-            Some(_) => row![
-                icon(Icon::Branch, 16.0, p.muted_foreground),
-                // As wide as it needs, up to what the `×` leaves.
+            // The `×` lies over a place the path never takes: in a row, a long path would squeeze it.
+            Some(_) => iced::widget::stack![
                 container(
-                    text(label)
-                        .size(14)
-                        .color(p.muted_foreground)
-                        .wrapping(text::Wrapping::WordOrGlyph)
+                    row![
+                        icon(Icon::Branch, 16.0, p.muted_foreground),
+                        text(label)
+                            .size(14)
+                            .color(p.muted_foreground)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                    ]
+                    .spacing(8)
+                    .align_y(Center)
                 )
-                .max_width(CHAT_WIDTH - 64.0),
-                button(container(text("×").size(16)).center(Fill))
-                    .width(32)
-                    .height(32)
-                    .padding(0)
-                    .style(styles::ghost(p))
-                    .on_press(Message::ClearRepository),
+                .padding(Padding {
+                    top: 6.0,
+                    right: 40.0,
+                    bottom: 6.0,
+                    left: 0.0,
+                }),
+                container(
+                    container(
+                        button(container(text("×").size(16)).center(Fill))
+                            .width(32)
+                            .height(32)
+                            .padding(0)
+                            .style(styles::ghost(p))
+                            .on_press(Message::ClearRepository)
+                    )
+                    .id("remove-repository")
+                )
+                .align_right(Fill)
+                .center_y(Fill),
             ]
-            .spacing(8)
-            .align_y(Center)
             .into(),
             None => button(text(label).size(14))
                 .padding([6, 12])
@@ -2215,12 +2232,15 @@ impl App {
         let p = self.palette;
         let body: Element<'a, Message> = match chat.body(index) {
             Body::Bubble(content) => row![
-                space::horizontal(),
-                container(text(content).size(14).line_height(BODY_LINE_HEIGHT))
-                    .id("bubble")
-                    .padding(12)
-                    .max_width(CHAT_WIDTH * 0.8)
-                    .style(styles::bubble(p)),
+                // The bubble takes 4 of 5 parts of the column at most, whatever its width.
+                space().width(Length::FillPortion(1)),
+                container(
+                    container(text(content).size(14).line_height(BODY_LINE_HEIGHT))
+                        .id("bubble")
+                        .padding(12)
+                        .style(styles::bubble(p))
+                )
+                .align_right(Length::FillPortion(4)),
             ]
             .into(),
             Body::Markdown(items) => container(markdown::view_with(
@@ -2316,7 +2336,7 @@ impl App {
             0.72
         };
         let mut field = iced::widget::text_editor(&self.composer)
-            .placeholder("Ask anything…")
+            .placeholder(PLACEHOLDER)
             .size(14)
             .line_height(BODY_LINE_HEIGHT)
             .padding(0)
@@ -3154,7 +3174,7 @@ fn centered<'a>(content: impl Into<Element<'a, Message>>) -> container::Containe
 
 /// Markdown of the replies, after Talo's `.chat-prose`: 14 px text, 12 px between blocks, inline
 /// code in monospace on `muted`, code blocks in 13 px monospace.
-fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
+pub fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
     let mut settings = markdown::Settings::with_text_size(
         14,
         markdown::Style {

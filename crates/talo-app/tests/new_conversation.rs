@@ -311,9 +311,22 @@ async fn hu27_ca7_a_long_repository_name_wraps_inside_the_column() {
     let question = shown.find(id("question")).unwrap().bounds();
     assert!(question.width <= 736.0);
     assert!(question.height > one_line.height);
-    // The path below keeps its `×` on screen.
-    let remove = shown.find("×").unwrap().bounds();
-    assert!(remove.x + remove.width <= WINDOW.width);
+    drop(shown);
+
+    // The path below leaves its place to the `×`, in a narrow window too.
+    for width in [WINDOW.width, 900.0] {
+        let size = Size::new(width, WINDOW.height);
+        let resized = Message::WindowResized(iced::window::Id::unique(), size);
+        send(&mut app, resized).await;
+        let mut shown = Simulator::with_size(iced::Settings::default(), size, app.view());
+        let remove = shown.find(id("remove-repository")).unwrap().bounds();
+        assert_eq!((remove.width, remove.height), (32.0, 32.0), "{width}");
+        shown.click(id("remove-repository")).unwrap();
+        assert!(matches!(
+            shown.into_messages().collect::<Vec<_>>()[..],
+            [Message::ClearRepository]
+        ));
+    }
 }
 
 #[tokio::test]

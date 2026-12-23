@@ -64,7 +64,7 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 | Card | Rocket image behind the chat. | `background` color. | intencional / fuera de alcance (custom chat backgrounds) |
 | Card | Over the glass, the card is 4 % white (translucent). | Opaque `background`. | intencional (decided in T5) |
 | Card | The title lives in the chat tab. | A header with the title and the branch icon with `~/repo · branch` on top of the column. | intencional (tabs are out of scope; #13 CA2 shows title, repo and branch) |
-| Messages | User bubble radius `2xl`. | Radius `xl`. | intencional (CA4) |
+| Messages | User bubble radius `2xl`. | Radius `2xl`. | igual (#27) |
 | Messages | `Interrupted`. | `Interrupted`. | igual (#27) |
 | Messages | Error card with `Retry` and `New chat` actions. | Error card without actions. | pendiente |
 | Messages | `agent-pulse` / `chat-thinking` animations while a reply runs. | One text line per tool, task or status event. | intencional / fuera de alcance (animations) |
@@ -72,7 +72,7 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 | Code | Code block lines unhighlighted, horizontal scroll for long lines. | Highlighted (`Base16Ocean`), long lines wrap. | intencional (highlighting, technical notes) / pendiente (scroll) |
 | Code | WebKit's monospace and SF text. | cosmic-text's system fonts; slightly different metrics. | intencional (accepted risk in the issue) |
 | Composer | `Ask anything… @ files, $ skills`. | `Ask anything…`. | intencional (#27; mentions and skills are not in this app) |
-| Composer | `Repository unavailable` toolbar with a branch picker. | The repository control above the draft's field: `No repository` or `~/path · branch`; a click opens the folder picker (#18 CA5). No chevron nor branch switching. | intencional / fuera de alcance (branch picker) |
+| Composer | `Repository unavailable` toolbar with a branch picker. | The repository control above the draft's field: `Choose repository`, or `~/path · branch` with a `×`; the repo's name in the question opens the folder picker (#27). No chevron nor branch switching. | intencional / fuera de alcance (branch picker) |
 | Composer | Model and reasoning pickers, `Check again`. | Not there. | intencional / fuera de alcance (pickers) |
 | Icons | Lucide (`lucide-react` 1.48.0), Talo's branch and OpenCode marks. | The same SVGs (`assets/icons/`), stroke 1.8 in the sidebar. | igual |
 | Glass | Private WindowServer blur (radius 24, adjustable), opacity setting. | Public `NSVisualEffectView` blur, fixed tint `rgb(13 15 20 / 0.85)`; no settings. | intencional (no private APIs) / fuera de alcance (settings screen) |
