@@ -43,6 +43,7 @@ pub mod instance;
 mod live;
 pub mod paste_dialog;
 pub mod reading;
+pub mod requests;
 pub mod startup;
 mod quit;
 pub mod sidebar;
@@ -52,6 +53,7 @@ pub mod title_bar;
 
 use icons::{Icon, icon};
 use reading::{CopyKey, block_code, copy_button};
+pub use requests::Approval;
 pub mod theme;
 
 /// The window's title.
@@ -199,15 +201,6 @@ impl Chat {
     }
 }
 
-/// Something the agent waits to be allowed to do (HU #25).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Approval {
-    pub id: String,
-    pub title: String,
-    /// The command, file or input, whole.
-    pub detail: String,
-}
-
 /// A chat not saved yet (HU #18): a question over the message field. Nothing is stored
 /// until its first message is sent, which creates the conversation ([`conversation_title`]).
 /// There is one, kept with its unsent text while a conversation is open.
@@ -300,6 +293,8 @@ pub enum Message {
         request_id: String,
         allow: bool,
     },
+    /// In the card of a question (HU #31).
+    Question(requests::Event),
     /// talo-core took the answer; the error, if it could not.
     Responded {
         conversation_id: String,
@@ -511,7 +506,7 @@ pub struct App {
     /// The time of the last [`Message::Tick`] or start of a run, for the times on screen. Without
     /// runs, that of the last message.
     now: SystemTime,
-    /// When the last approval was answered (see [`ANSWER_PAUSE`]).
+    /// When the last request was answered (see [`ANSWER_PAUSE`]).
     answered: Option<Instant>,
     agent_error: Option<String>,
     /// Why the last sidebar load failed; the previous sidebar stays. Cleared by the next load.
@@ -599,7 +594,7 @@ pub struct App {
     attention: sidebar::Attention,
 }
 
-/// After an answer, another one is ignored this long: the next approval takes the place of the
+/// After an answer, another one is ignored this long: the next request takes the place of the
 /// answered one, so a double click would answer it unread.
 pub const ANSWER_PAUSE: Duration = Duration::from_millis(400);
 
@@ -914,36 +909,9 @@ impl App {
                 request_id,
                 allow,
             } => {
-                if self
-                    .answered
-                    .is_some_and(|answered| answered.elapsed() < ANSWER_PAUSE)
-                {
-                    return Task::none();
-                }
-                let Some(core) = self.core.clone() else {
-                    return Task::none();
-                };
-                if !self
-                    .chat_mut(&conversation_id)
-                    .is_some_and(|chat| chat.answer(&request_id))
-                {
-                    return Task::none();
-                }
-                self.answered = Some(Instant::now());
-                return Task::perform(
-                    async move {
-                        let result = core
-                            .agents()
-                            .respond(conversation_id.clone(), request_id, allow)
-                            .await;
-                        (conversation_id, result.err().map(|error| error.to_string()))
-                    },
-                    |(conversation_id, error)| Message::Responded {
-                        conversation_id,
-                        error,
-                    },
-                );
+                return self.respond(conversation_id, request_id, allow.into());
             }
+            Message::Question(event) => return self.question_event(event),
             Message::Responded {
                 conversation_id,
                 error: Some(error),
@@ -2218,7 +2186,7 @@ impl App {
             bottom = bottom.push(banner_view(p, banner));
         }
         bottom = bottom.extend(self.working_view(&chat.conversation.id));
-        bottom = bottom.extend(self.approval_view(&chat.conversation.id));
+        bottom = bottom.extend(self.request_view(chat));
         bottom = bottom.push(self.composer_view());
         column![
             self.scroll_view(centered(container(messages).id("messages").padding(
@@ -2550,68 +2518,6 @@ impl App {
         column![body, footer].spacing(8).into()
     }
 
-    /// The oldest thing the agent waits to be allowed to do, whole (it scrolls when it is long),
-    /// with `Decline` and `Approve`; `1 of n` when more wait behind it.
-    fn approval_view<'a>(&'a self, conversation_id: &'a str) -> Option<Element<'a, Message>> {
-        let p = self.palette;
-        let waiting = self.approvals(conversation_id);
-        let approval = waiting.first()?;
-        let answer = |allow| Message::Respond {
-            conversation_id: conversation_id.to_owned(),
-            request_id: approval.id.clone(),
-            allow,
-        };
-        let mut title = row![text(&approval.title).size(14).font(medium())]
-            .push(space::horizontal())
-            .align_y(Center);
-        if waiting.len() > 1 {
-            title = title.push(
-                text(format!("1 of {}", waiting.len()))
-                    .size(12)
-                    .color(p.muted_foreground),
-            );
-        }
-        let detail = scrollable(
-            container(
-                text(&approval.detail)
-                    .size(13)
-                    .font(font::Font::MONOSPACE)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .padding([8, 12])
-            .width(Fill),
-        )
-        .style(styles::scrollbar(p));
-        Some(
-            container(
-                column![
-                    title,
-                    container(detail)
-                        .max_height(160)
-                        .width(Fill)
-                        .style(styles::code_block(p)),
-                    row![
-                        space::horizontal(),
-                        button(text("Decline").size(13))
-                            .padding([6, 12])
-                            .style(styles::outline(p))
-                            .on_press(answer(false)),
-                        button(text("Approve").size(13))
-                            .padding([6, 12])
-                            .style(styles::primary(p))
-                            .on_press(answer(true)),
-                    ]
-                    .spacing(8),
-                ]
-                .spacing(12),
-            )
-            .padding(12)
-            .width(Fill)
-            .style(styles::approval(p))
-            .into(),
-        )
-    }
-
     /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below on the
     /// right, the round send button, which is a red stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
@@ -2660,15 +2566,6 @@ impl App {
             .width(Fill)
             .style(styles::composer_card(p, haze.then_some(composer_haze_fill)))
             .into()
-    }
-
-    /// What the agent of a conversation waits to be allowed to do, oldest first.
-    pub fn approvals(&self, conversation_id: &str) -> &[Approval] {
-        self.chat
-            .iter()
-            .chain(self.background.values())
-            .find(|chat| chat.conversation.id == conversation_id)
-            .map_or(&[], Chat::approvals)
     }
 
     /// What the round button of the message field does now: stop the running reply, or send
@@ -2802,13 +2699,21 @@ impl App {
         self.agent_error.as_deref()
     }
 
-    /// The color of the agent's status dot: `approval` when any chat waits for me, `done` when
+    /// The color of the agent's status dot: `approval` when any chat waits for my permission,
+    /// `question` when it does for another answer, `done` when
     /// the agent is ready, `failed` when it cannot be used.
     pub fn agent_dot(&self) -> iced::Color {
         let p = self.palette;
-        let mut chats = self.chat.iter().chain(self.background.values());
-        if chats.any(|chat| !chat.approvals().is_empty()) {
+        let chats = self.chat.iter().chain(self.background.values());
+        let waiting: Vec<_> = chats.flat_map(Chat::waiting).collect();
+        if waiting
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Approval { .. }))
+        {
             return p.approval;
+        }
+        if !waiting.is_empty() {
+            return p.question;
         }
         match self.agent_state() {
             "ready" => p.done,

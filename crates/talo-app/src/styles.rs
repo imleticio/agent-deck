@@ -4,7 +4,9 @@
 //! after the Tailwind classes of Talo's `app-shell.tsx` and `src/index.css`.
 
 use iced::overlay::menu;
-use iced::widget::{button, container, pick_list, rule, scrollable, slider, text_editor, toggler};
+use iced::widget::{
+    button, container, pick_list, rule, scrollable, slider, text_editor, text_input, toggler,
+};
 use iced::{Background, Border, Color, Shadow, Theme, border};
 
 use crate::theme::{Palette, RADIUS, RADIUS_2XL, RADIUS_SM, RADIUS_XL};
@@ -139,30 +141,83 @@ pub fn tag(
     }
 }
 
-/// The card of an approval over the message field: an `approval` border on a faint fill of it.
-pub fn approval(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+/// The card of a request over the message field: a border of its state's `color` on a faint fill of
+/// it.
+pub fn request(p: &'static Palette, color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
-        background: Some(mix(p.background, p.approval, 0.06).into()),
+        background: Some(mix(p.background, color, 0.06).into()),
         border: border::rounded(RADIUS_XL)
             .width(1)
-            .color(mix(p.background, p.approval, 0.35)),
+            .color(mix(p.background, color, 0.35)),
         ..container::Style::default()
     }
 }
 
-/// The main button of a card (`Approve`): white text on the accent, darker on hover.
+/// An answer to choose in a question: a border, of the accent when it is marked.
+pub fn option(p: &'static Palette, marked: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let edge = if marked { p.primary } else { over(p.background, p.border) };
+        button::Style {
+            background: hovered.then(|| over(p.background, p.accent).into()),
+            text_color: p.foreground,
+            border: border::rounded(RADIUS).width(1).color(edge),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The mark of an answer: the accent when it is chosen, `round` if only one can be.
+pub fn mark(p: &'static Palette, marked: bool, round: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: marked.then(|| p.primary.into()),
+        border: border::rounded(if round { RADIUS } else { RADIUS_SM })
+            .width(1)
+            .color(if marked { p.primary } else { p.muted_foreground }),
+        ..container::Style::default()
+    }
+}
+
+/// The field of an answer: `background`, an `input` border, the accent with the focus.
+pub fn answer_field(
+    p: &'static Palette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, status| {
+        let edge = match status {
+            text_input::Status::Focused { .. } => p.ring,
+            _ => over(p.background, p.input),
+        };
+        text_input::Style {
+            background: p.background.into(),
+            border: border::rounded(RADIUS).width(1).color(edge),
+            icon: p.muted_foreground,
+            placeholder: p.muted_foreground,
+            value: p.foreground,
+            selection: faded(p.ring, 0.35),
+        }
+    }
+}
+
+/// The main button of a card (`Approve`): white text on the accent, darker on hover, faded when it
+/// is disabled.
 pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let fill = match status {
             button::Status::Hovered | button::Status::Pressed => {
                 mix(Color::BLACK, p.primary, 0.88)
             }
-            button::Status::Active | button::Status::Disabled => p.primary,
+            button::Status::Active => p.primary,
+            button::Status::Disabled => mix(p.background, p.primary, 0.4),
         };
         button::Style {
             background: Some(fill.into()),
-            text_color: p.primary_foreground,
+            text_color: if status == button::Status::Disabled {
+                mix(fill, p.primary_foreground, 0.6)
+            } else {
+                p.primary_foreground
+            },
             border: border::rounded(RADIUS),
             shadow: Shadow::default(),
             snap: true,

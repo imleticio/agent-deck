@@ -45,7 +45,7 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_STDERR: usize = 2_000;
 
 /// Tools that need a screen this app does not have yet.
-const DISALLOWED_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
+const DISALLOWED_TOOLS: &str = "EnterPlanMode,ExitPlanMode";
 
 /// Set when this app itself was started from a Claude Code session; the child is not part of it.
 const INHERITED_ENV: [&str; 6] = [
