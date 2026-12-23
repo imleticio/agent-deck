@@ -1,11 +1,11 @@
-//! The threads in the sidebar (HU #6): what each one says, in `Active` or `Working`, and which
+//! The threads in the sidebar (HU #6, HU #36): what each one says, in its section, and which
 //! results were seen. The rules (state, section, order, times) are talo-core's
 //! (`services::thread_state`); this gathers what happens in each thread and draws it.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use iced::widget::{button, column, container, row, text, tooltip};
+use iced::widget::{button, column, container, hover, row, text, tooltip};
 use iced::{Center, Element, Fill, Padding, Task};
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Conversation, RunResult};
@@ -13,6 +13,7 @@ use talo_core::services::agent::AgentNotification;
 use talo_core::services::thread_state::{Activity, State, arrange, first_line, timestamp};
 
 use crate::icons::{Icon, icon};
+use crate::organize::{self, Place};
 use crate::{App, Message, Screen, Sidebar, folder_name, medium, styles, theme, truncate};
 
 /// What the list says without threads.
@@ -46,7 +47,7 @@ pub(crate) struct Attention {
 }
 
 #[derive(Debug)]
-struct Unseen {
+pub(crate) struct Unseen {
     result: RunResult,
     /// Why it failed; not known after a restart.
     error: Option<String>,
@@ -69,13 +70,19 @@ pub struct ThreadRow<'a> {
     pub place: String,
     /// The first line of the request or the error, whole.
     pub detail: Option<String>,
+    pub pinned: bool,
+    pub settled: bool,
+    /// It works or waits for me: it has no `Settle`.
+    pub pending: bool,
 }
 
 /// The rows of each section, in order.
 #[derive(Debug, Clone)]
 pub struct Threads<'a> {
+    pub pinned: Vec<ThreadRow<'a>>,
     pub active: Vec<ThreadRow<'a>>,
     pub working: Vec<ThreadRow<'a>>,
+    pub settled: Vec<ThreadRow<'a>>,
 }
 
 impl Attention {
@@ -171,6 +178,16 @@ impl Attention {
             .or_insert_with(|| Unseen::failed(error));
     }
 
+    /// Takes the result of `id` as seen, if nobody saw it yet.
+    pub(crate) fn take_unseen(&mut self, id: &str) -> Option<Unseen> {
+        self.unseen.remove(id)
+    }
+
+    /// Nobody saw it after all.
+    pub(crate) fn put_unseen(&mut self, id: &str, unseen: Unseen) {
+        self.unseen.insert(id.to_owned(), unseen);
+    }
+
     fn touch(&mut self, id: &str) {
         self.active.insert(id.to_owned(), SystemTime::now());
     }
@@ -200,24 +217,30 @@ impl App {
     pub fn threads(&self) -> Threads<'_> {
         let chats = self.sidebar.recent_chats();
         let sections = arrange(chats.into_iter().map(|chat| (chat, self.thread_activity(chat))));
-        let row = |(conversation, activity)| self.thread_row(conversation, &activity);
+        let rows = |section: Vec<(_, Activity)>| {
+            let row = |(conversation, activity)| self.thread_row(conversation, &activity);
+            section.into_iter().map(row).collect()
+        };
         Threads {
-            active: sections.active.into_iter().map(row).collect(),
-            working: sections.working.into_iter().map(row).collect(),
+            pinned: rows(sections.pinned),
+            active: rows(sections.active),
+            working: rows(sections.working),
+            settled: rows(sections.settled),
         }
     }
 
-    fn thread_activity(&self, conversation: &Conversation) -> Activity {
+    pub(crate) fn thread_activity(&self, conversation: &Conversation) -> Activity {
         let id = conversation.id.as_str();
         let stored = timestamp(&conversation.updated_at);
+        let Place { pinned, settled } = self.organized.place(conversation);
         Activity {
             approval: !self.approvals(id).is_empty(),
             question: self.asks(id).is_some(),
             unseen: self.attention.unseen.get(id).map(|unseen| unseen.result),
             running: self.elapsed(id),
             last: self.attention.active.get(id).map_or(stored, |live| stored.max(*live)),
-            pinned: None,
-            settled: None,
+            pinned,
+            settled,
         }
     }
 
@@ -255,6 +278,9 @@ impl App {
             label: state.label(activity, self.now),
             place: place(conversation),
             detail,
+            pinned: activity.pinned.is_some(),
+            settled: activity.settled.is_some(),
+            pending: activity.is_pending(),
         }
     }
 
@@ -289,57 +315,135 @@ impl App {
         ))
     }
 
-    /// `Active` and `Working` with their rows, or [`NO_THREADS`]; nothing until they are loaded.
+    /// The sections that have threads, with their rows, or [`NO_THREADS`]; nothing until they are
+    /// loaded.
     pub(crate) fn threads_view(&self, title_chars: usize) -> Element<'_, Message> {
         let p = self.palette;
-        let Threads { active, working } = self.threads();
-        if active.is_empty() && working.is_empty() {
+        let threads = self.threads();
+        let view = |row| self.thread_view(row, title_chars);
+        let settled = |row| self.settled_view(row, title_chars);
+        let sections: Vec<Element<'_, Message>> = [
+            self.section_view("Pinned", threads.pinned, None, view),
+            self.section_view("Active", threads.active, None, view),
+            self.section_view(
+                "Working",
+                threads.working,
+                Some((self.working_folded(), Message::ToggleWorking)),
+                view,
+            ),
+            self.section_view(
+                "Settled",
+                threads.settled,
+                Some((
+                    self.settled_folded(),
+                    Message::Organize(organize::Event::ToggleSettled),
+                )),
+                settled,
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if sections.is_empty() {
             let empty = self.attention.loaded.then_some(NO_THREADS);
             return container(text(empty.unwrap_or_default()).size(12).color(p.muted_foreground))
                 .padding([6, 8])
                 .into();
         }
-        let heading = |name: &str, count: usize| {
-            text(format!("{name} {count}"))
-                .size(12)
-                .font(medium())
-                .color(p.muted_foreground)
+        column(sections).spacing(2).into()
+    }
+
+    /// `name` and how many threads it has, then their rows; nothing without any. `fold`: whether
+    /// only the heading shows, and what a click on it says.
+    fn section_view<'a>(
+        &self,
+        name: &str,
+        threads: Vec<ThreadRow<'a>>,
+        fold: Option<(bool, Message)>,
+        view: impl Fn(ThreadRow<'a>) -> Element<'a, Message>,
+    ) -> Option<Element<'a, Message>> {
+        if threads.is_empty() {
+            return None;
+        }
+        let p = self.palette;
+        let heading = text(format!("{name} {}", threads.len()))
+            .size(12)
+            .font(medium())
+            .color(p.muted_foreground);
+        let (heading, folded): (Element<'a, Message>, bool) = match fold {
+            None => (container(heading).padding([6, 8]).into(), false),
+            Some((folded, toggle)) => {
+                let arrow = if folded {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                };
+                let label = row![heading, icon(arrow, 12.0, p.muted_foreground)]
+                    .spacing(4)
+                    .align_y(Center);
+                let heading = button(label)
+                    .width(Fill)
+                    .padding([6, 8])
+                    .style(styles::list_item(p, self.sidebar_surface(), false))
+                    .on_press(toggle);
+                (heading.into(), folded)
+            }
         };
-        let view = |row| self.thread_view(row, title_chars);
-        let mut sections = column![
-            container(heading("Active", active.len())).padding([6, 8]),
-            column(active.into_iter().map(view)).spacing(2)
+        let mut section = column![heading].spacing(2);
+        if !folded {
+            section = section.push(column(threads.into_iter().map(view)).spacing(2));
+        }
+        Some(section.into())
+    }
+
+    /// A settled thread in one line: its title and its time. Over it, `Move to Active`.
+    fn settled_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
+        let p = self.palette;
+        let surface = self.sidebar_surface();
+        let id = thread.conversation.id.clone();
+        let active = self.selected() == Some(id.as_str());
+        let chars = title_chars.saturating_sub(thread.label.chars().count());
+        let title = text(truncate(&thread.conversation.title, chars))
+            .size(12)
+            .wrapping(text::Wrapping::None);
+        let line = row![
+            container(title).width(Fill).clip(true),
+            state_view(p, surface, thread.state, thread.label)
         ]
-        .spacing(2);
-        if !working.is_empty() {
-            let folded = self.working_folded();
-            let arrow = if folded {
-                Icon::ChevronRight
-            } else {
-                Icon::ChevronDown
-            };
-            let toggle = button(
-                row![
-                    heading("Working", working.len()),
-                    icon(arrow, 12.0, p.muted_foreground)
-                ]
-                .spacing(4)
-                .align_y(Center),
-            )
+        .spacing(8)
+        .align_y(Center);
+        let row = button(line)
             .width(Fill)
             .padding([6, 8])
-            .style(styles::list_item(p, self.sidebar_surface(), false))
-            .on_press(Message::ToggleWorking);
-            sections = sections.push(toggle);
-            if !folded {
-                sections = sections.push(column(working.into_iter().map(view)).spacing(2));
-            }
-        }
-        sections.into()
+            .style(styles::list_item(p, surface, active))
+            .on_press(Message::Open(id.clone()));
+        let back = organize::Event::MoveToActive(id);
+        self.with_actions(row, vec![(organize::MOVE_TO_ACTIVE, back)])
+    }
+
+    /// `row` with `actions` over its right end while the pointer is on it.
+    fn with_actions<'a>(
+        &self,
+        row: impl Into<Element<'a, Message>>,
+        actions: Vec<(&'static str, organize::Event)>,
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let surface = self.sidebar_surface();
+        let actions = actions.into_iter().map(|(label, event)| {
+            button(text(label).size(11))
+                .padding([2, 6])
+                .style(styles::row_action(p, surface))
+                .on_press(Message::Organize(event))
+                .into()
+        });
+        let actions = container(iced::widget::Row::with_children(actions).spacing(4))
+            .align_right(Fill)
+            .padding([5, 6]);
+        hover(row, actions)
     }
 
     /// A row: the agent's icon, the place and the state; the title; the request or the error. A
-    /// click opens the thread.
+    /// click opens the thread. Over it, `Pin` or `Unpin`, and `Settle` if nothing is pending.
     fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
@@ -364,6 +468,15 @@ impl App {
         let place = line(&thread.place, place_chars).color(surface.text(p.muted_foreground, 0.75));
         let title = line(&conversation.title, title_chars);
         let title = if active { title.font(medium()) } else { title };
+        let id = conversation.id.clone();
+        let mut actions = vec![if thread.pinned {
+            (organize::UNPIN, organize::Event::Unpin(id.clone()))
+        } else {
+            (organize::PIN, organize::Event::Pin(id.clone()))
+        }];
+        if !thread.pending {
+            actions.push((organize::SETTLE, organize::Event::Settle(id.clone())));
+        }
         let mut content = column![
             row![
                 mark,
@@ -391,12 +504,12 @@ impl App {
             .style(styles::settings_card(p));
             content = content.push(indented(tooltip(cut, whole, tooltip::Position::Right).gap(8)));
         }
-        button(content)
+        let row = button(content)
             .width(Fill)
             .padding(8)
             .style(styles::list_item(p, surface, active))
-            .on_press(Message::Open(conversation.id.clone()))
-            .into()
+            .on_press(Message::Open(id));
+        self.with_actions(row, actions)
     }
 }
 

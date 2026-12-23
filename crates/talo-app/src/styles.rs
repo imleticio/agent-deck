@@ -312,6 +312,29 @@ pub fn list_item(
     }
 }
 
+/// A small button over a row of the sidebar, whose text it covers: `sidebar-accent`, bordered.
+pub fn row_action(
+    p: &'static Palette,
+    surface: Surface,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        // Opaque also over the glass.
+        let base = over(surface.color, p.sidebar_accent);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                over(base, p.accent)
+            } else {
+                base
+            })),
+            text_color: p.sidebar_foreground,
+            border: border::rounded(RADIUS).width(1).color(over(base, p.border)),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// A text button on the chat (the draft's repository control): no background, `muted-foreground`,
 /// `foreground` on hover (Talo's `text-muted-foreground hover:text-foreground`).
 pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {

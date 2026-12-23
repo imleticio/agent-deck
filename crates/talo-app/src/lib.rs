@@ -41,6 +41,7 @@ pub mod haze;
 pub mod icons;
 pub mod instance;
 mod live;
+pub mod organize;
 pub mod paste_dialog;
 pub mod reading;
 pub mod requests;
@@ -409,6 +410,8 @@ pub enum Message {
     WindowFocused(bool),
     /// The `Working` heading: fold or unfold it.
     ToggleWorking,
+    /// Settling and pinning threads (HU #36).
+    Organize(organize::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -593,6 +596,8 @@ pub struct App {
     reading: reading::Reading,
     /// What the threads' rows say, and the results not seen yet (HU #6).
     attention: sidebar::Attention,
+    /// The threads pinned and settled here (HU #36).
+    organized: organize::Organized,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -697,6 +702,7 @@ impl App {
             haze_renders: 0,
             reading: reading::Reading::default(),
             attention: sidebar::Attention::default(),
+            organized: organize::Organized::default(),
         }
     }
 
@@ -744,7 +750,11 @@ impl App {
             self.now = SystemTime::now();
         }
         let place = self.thread_place();
+        let put_back = self.put_back_if_asked(&message);
         let mut task = self.handle(message);
+        if let Some(put_back) = put_back {
+            task = Task::batch([task, put_back]);
+        }
         if let Some(seen) = self.see() {
             task = Task::batch([task, seen]);
         }
@@ -1219,6 +1229,7 @@ impl App {
             Message::Tick(now) => self.now = now,
             Message::WindowFocused(focused) => self.attention.focus(focused),
             Message::ToggleWorking => self.attention.toggle_working(),
+            Message::Organize(event) => return self.organize(event),
             Message::SeenStored => {
                 self.attention.stored();
                 if self.closing {
@@ -1349,7 +1360,7 @@ impl App {
             || self.close.is_some()
             || self.unsaved
             || self.saving
-            || self.attention.is_storing()
+            || self.is_storing()
     }
 
     /// The agents at work, with the one whose thread is being created.
@@ -1418,10 +1429,15 @@ impl App {
         if self.unsaved && !self.saving {
             return self.save_preference();
         }
-        if self.saving || self.attention.is_storing() {
+        if self.saving || self.is_storing() {
             return Task::none();
         }
         self.exit()
+    }
+
+    /// Whether something about the threads is being written.
+    fn is_storing(&self) -> bool {
+        self.attention.is_storing() || self.organized.is_storing()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1749,7 +1765,9 @@ impl App {
         };
         self.running.insert(id.clone(), run);
         self.attention.started(&id);
-        Task::batch([end, Task::stream(run_agent(core, id, content, directory))])
+        let put_back = self.put_back(&id);
+        let run = Task::stream(run_agent(core, id, content, directory));
+        Task::batch([end, run].into_iter().chain(put_back))
     }
 
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
@@ -1861,7 +1879,7 @@ impl App {
             0.0,
             Message::CardResized,
         );
-        let main = container(iced::widget::stack![haze, self.panel_view()])
+        let main = container(iced::widget::stack![haze, self.panel_view(), self.undo_view()])
             .id("main")
             .style(styles::pane(p))
             .width(Fill)
@@ -2940,8 +2958,8 @@ pub fn drag_event(
     }
 }
 
-/// Window shortcuts: Cmd+N opens a new draft, Cmd+J shows or hides the terminal and Cmd+B the
-/// sidebar (not on key repeat); Esc is [`Message::Escape`].
+/// Window shortcuts: Cmd+N opens a new draft, Cmd+J shows or hides the terminal, Cmd+B the
+/// sidebar, Cmd+Shift+S settles the open thread and Cmd+Shift+P pins it (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -2959,26 +2977,37 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Escape)
 }
 
-/// Plain Cmd+N, Cmd+J and Cmd+B (no Shift, Alt or Ctrl), by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J and Cmd+B, and with Shift Cmd+S and Cmd+P (no Alt or Ctrl), by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
     physical_key: key::Physical,
     modifiers: keyboard::Modifiers,
 ) -> Option<Message> {
-    if modifiers != keyboard::Modifiers::COMMAND {
-        return None;
-    }
-    match key.to_latin(physical_key)? {
-        'n' => Some(Message::NewConversation),
-        'j' => Some(Message::ToggleTerminal),
-        'b' => Some(Message::ToggleSidebar),
-        _ => None,
+    use keyboard::Modifiers;
+    // With Shift the letter may come in upper case.
+    let key = key.to_latin(physical_key)?.to_ascii_lowercase();
+    if modifiers == Modifiers::COMMAND {
+        match key {
+            'n' => Some(Message::NewConversation),
+            'j' => Some(Message::ToggleTerminal),
+            'b' => Some(Message::ToggleSidebar),
+            _ => None,
+        }
+    } else if modifiers == Modifiers::COMMAND | Modifiers::SHIFT {
+        match key {
+            's' => Some(Message::Organize(organize::Event::SettleOpen)),
+            'p' => Some(Message::Organize(organize::Event::PinOpen)),
+            _ => None,
+        }
+    } else {
+        None
     }
 }
 
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
-/// binding), Esc is [`Message::Escape`], Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar.
+/// binding), Esc is [`Message::Escape`], Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar
+/// (every [`command_shortcut`]).
 pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
         if let Some(message) = command_shortcut(&press.key, press.physical_key, press.modifiers) {

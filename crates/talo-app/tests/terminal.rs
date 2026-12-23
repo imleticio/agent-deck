@@ -417,3 +417,24 @@ async fn hu45_ca4_paste_sends_the_text() {
     );
     assert_eq!(screen(&app, &chat), "readycd api^Mnpm ci^Mnpm test");
 }
+
+#[tokio::test]
+async fn hu36_the_shortcuts_of_a_thread_do_nothing_while_its_terminal_has_the_focus() {
+    use talo_app::organize::Event as Organize;
+    let dir = tempdir().unwrap();
+    let mut pump = Pump::default();
+    let (mut app, conversation, id) = app_with_cat(&dir, &mut pump).await;
+    assert!(app.terminal(&conversation).unwrap().is_focused());
+    for shortcut in [Organize::SettleOpen, Organize::PinOpen] {
+        pump.send(&mut app, Message::Organize(shortcut));
+        let threads = app.threads();
+        assert_eq!(threads.active.len(), 1);
+    }
+    // Without the keyboard, they do.
+    let kind = EventKind::Blur;
+    pump.send(&mut app, Message::Terminal(Event { id, kind }));
+    pump.send(&mut app, Message::Organize(Organize::PinOpen));
+    assert_eq!(app.threads().pinned.len(), 1);
+    pump.send(&mut app, Message::Organize(Organize::SettleOpen));
+    assert_eq!(app.threads().settled.len(), 1);
+}
