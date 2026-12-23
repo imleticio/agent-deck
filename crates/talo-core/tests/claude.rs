@@ -1,0 +1,504 @@
+//! HU #25: chats with Claude Code, against `fixtures/fake-claude.sh`, which answers like the real
+//! command. The last test talks to the real one and only runs when asked to.
+
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use talo_core::agents::claude::ClaudeAdapter;
+use talo_core::agents::{AgentEvent, PromptContext};
+use talo_core::database::Database;
+use talo_core::errors::AppResult;
+use talo_core::models::{Message, MessageStatus};
+use talo_core::services::agent::AgentService;
+use talo_core::services::persistence;
+use tempfile::{TempDir, tempdir};
+use tokio::sync::mpsc;
+
+struct Setup {
+    db: Database,
+    service: Arc<AgentService>,
+    /// The fake `claude`, its log and its sessions.
+    bin: TempDir,
+    data: TempDir,
+    repo: TempDir,
+}
+
+fn program(bin: &TempDir) -> PathBuf {
+    bin.path().join("claude")
+}
+
+fn setup() -> Setup {
+    let (bin, data, repo) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.sh");
+    std::fs::copy(fake, program(&bin)).unwrap();
+    std::fs::set_permissions(program(&bin), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let db = Database::initialize(data.path()).unwrap();
+    let service = service(&db, &bin, &data);
+    Setup {
+        db,
+        service,
+        bin,
+        data,
+        repo,
+    }
+}
+
+/// A new service on the same data, as after a restart.
+fn service(db: &Database, bin: &TempDir, data: &TempDir) -> Arc<AgentService> {
+    let claude = ClaudeAdapter::with_program(data.path().join("scratch"), program(bin).into());
+    Arc::new(AgentService::new(db.clone(), Arc::new(claude)))
+}
+
+impl Setup {
+    async fn conversation(&self) -> String {
+        let chat = persistence::create_conversation(&self.db, None, "Chat".into()).unwrap();
+        self.service.create_session(chat.id.clone()).await.unwrap();
+        chat.id
+    }
+
+    fn context(&self) -> Option<PromptContext> {
+        Some(PromptContext {
+            directory: Some(self.repo.path().to_str().unwrap().to_owned()),
+            files: Vec::new(),
+            skills: Vec::new(),
+        })
+    }
+
+    /// Sends in the repo and gives the outcome with every event.
+    async fn send(&self, id: &str, text: &str) -> (AppResult<Message>, Vec<AgentEvent>) {
+        let events = Mutex::new(Vec::new());
+        let send = self.service.send_with_context(
+            id.to_owned(),
+            text.to_owned(),
+            None,
+            self.context(),
+            |update| events.lock().unwrap().push(update.event),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(20), send)
+            .await
+            .expect("the run ends");
+        (result, events.into_inner().unwrap())
+    }
+
+    /// Sends in the background; its events arrive in the channel.
+    fn start(
+        &self,
+        id: &str,
+        text: &str,
+    ) -> (
+        tokio::task::JoinHandle<AppResult<Message>>,
+        mpsc::UnboundedReceiver<AgentEvent>,
+    ) {
+        let (sender, events) = mpsc::unbounded_channel();
+        let (service, context) = (self.service.clone(), self.context());
+        let (id, text) = (id.to_owned(), text.to_owned());
+        let run = tokio::spawn(async move {
+            service
+                .send_with_context(id, text, None, context, move |update| {
+                    let _ = sender.send(update.event);
+                })
+                .await
+        });
+        (run, events)
+    }
+
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(self.bin.path().join(file)).unwrap_or_default()
+    }
+
+    fn last_message(&self, id: &str) -> Message {
+        self.db.list_messages(id).unwrap().pop().unwrap()
+    }
+}
+
+async fn approval(events: &mut mpsc::UnboundedReceiver<AgentEvent>) -> (String, String, String) {
+    let wait = async {
+        loop {
+            if let AgentEvent::Approval { id, title, detail } = events.recv().await.unwrap() {
+                return (id, title, detail);
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("Claude asks")
+}
+
+async fn delta(events: &mut mpsc::UnboundedReceiver<AgentEvent>) {
+    while !matches!(events.recv().await.unwrap(), AgentEvent::Delta { .. }) {}
+}
+
+#[tokio::test]
+async fn ca2_ca3_ca4_streams_in_the_repo_and_resumes_the_session_after_a_restart() {
+    let mut setup = setup();
+    let id = setup.conversation().await;
+
+    let (reply, events) = setup.send(&id, "hola").await;
+
+    let reply = reply.unwrap();
+    assert_eq!(reply.content, "Hola mundo");
+    assert_eq!(reply.status, MessageStatus::Completed);
+    let deltas: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Delta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, ["Hola", " mundo"]);
+    let conversation = setup.db.get_conversation(&id).unwrap();
+    assert_eq!(conversation.agent_id.as_deref(), Some("claude"));
+    assert_eq!(
+        conversation.last_model_id.as_deref(),
+        Some("claude-opus-5-5")
+    );
+
+    setup.service = service(&setup.db, &setup.bin, &setup.data);
+    let (reply, events) = setup.send(&id, "otra vez").await;
+
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Status { .. }))
+    );
+    let session = setup.service.get_session(id).await.unwrap().external_id;
+    let log = setup.read("log");
+    let runs: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("args"))
+        .collect();
+    assert_eq!(runs.len(), 2, "{log}");
+    assert!(
+        runs[0].contains(&format!("--session-id {session}")),
+        "{log}"
+    );
+    assert!(runs[1].contains(&format!("--resume {session}")), "{log}");
+    for run in runs {
+        assert!(run.contains("--permission-mode default"), "{run}");
+        assert!(run.contains("--permission-prompt-tool stdio"), "{run}");
+    }
+    let repo = setup.repo.path().canonicalize().unwrap();
+    assert_eq!(
+        log.matches(&format!("cwd {}\n", repo.display())).count(),
+        2,
+        "{log}"
+    );
+    assert!(log.contains("env none 1"), "{log}");
+    // Only what the user typed is sent.
+    assert!(setup.read("prompts").contains(r#""content":"hola""#));
+}
+
+#[tokio::test]
+async fn ca2_without_a_repository_it_runs_in_the_scratch_folder() {
+    let setup = setup();
+    let id = setup.conversation().await;
+
+    let reply = setup.service.send(id, "hola".into(), None, |_| {}).await;
+
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    let scratch = setup.data.path().join("scratch").canonicalize().unwrap();
+    let log = setup.read("log");
+    assert!(
+        log.contains(&format!("cwd {}\n", scratch.display())),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn ca4_a_session_that_is_gone_starts_again_and_says_so() {
+    let mut setup = setup();
+    let id = setup.conversation().await;
+    setup.send(&id, "hola").await.0.unwrap();
+    let session = setup.service.get_session(id.clone()).await.unwrap();
+    std::fs::remove_file(
+        setup
+            .bin
+            .path()
+            .join(format!("session-{}", session.external_id)),
+    )
+    .unwrap();
+    setup.service = service(&setup.db, &setup.bin, &setup.data);
+
+    let (reply, events) = setup.send(&id, "hola").await;
+
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    let notices = events
+        .iter()
+        .filter(|event| matches!(event, AgentEvent::Status { text } if text.contains("no longer has this chat's session")))
+        .count();
+    assert_eq!(notices, 1);
+}
+
+#[tokio::test]
+async fn ca3_ca5_a_command_waits_for_approval_and_the_answer_reaches_claude() {
+    for (allow, outcome, state) in [(true, "permitido", "completed"), (false, "negado", "error")] {
+        let setup = setup();
+        let id = setup.conversation().await;
+        let (run, mut events) = setup.start(&id, "pide permiso");
+
+        let (request, title, detail) = approval(&mut events).await;
+        assert_eq!(title, "Run this command?");
+        assert_eq!(detail, "touch a.txt && echo ok");
+        assert!(!run.is_finished());
+        assert_eq!(setup.read("answers"), "", "nothing is answered for me");
+        setup
+            .service
+            .respond(id.clone(), request.clone(), allow)
+            .await
+            .unwrap();
+
+        let reply = run.await.unwrap().unwrap();
+        // Text before and after a tool is two paragraphs.
+        assert_eq!(reply.content, format!("Voy a probar.\n\n{outcome}"));
+        let mut rest = Vec::new();
+        while let Some(event) = events.recv().await {
+            rest.push(event);
+        }
+        assert!(
+            rest.iter().any(
+                |event| matches!(event, AgentEvent::AttentionResolved { id } if *id == request)
+            )
+        );
+        assert!(rest.iter().any(|event| matches!(
+            event,
+            AgentEvent::Tool { id, state: ended, output: Some(output), .. }
+                if id == "toolu_1" && ended == state && output == "salida"
+        )));
+        let answer = setup.read("answers");
+        if allow {
+            // What was approved is what runs.
+            assert!(
+                answer.contains(r#""command":"touch a.txt && echo ok""#),
+                "{answer}"
+            );
+        } else {
+            assert!(answer.contains(r#""behavior":"deny""#), "{answer}");
+        }
+        // The run is over: nothing waits for an answer.
+        assert!(setup.service.respond(id, request, true).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn ca5_only_ordinary_edits_inside_the_project_are_not_asked() {
+    let setup = setup();
+    let repo = setup.repo.path().canonicalize().unwrap();
+    let outside = tempdir().unwrap();
+    std::fs::create_dir(repo.join("src")).unwrap();
+    symlink(outside.path(), repo.join("link")).unwrap();
+    symlink(outside.path().join("missing"), repo.join("dangling")).unwrap();
+    symlink(repo.join("src"), repo.join("inner")).unwrap();
+    let id = setup.conversation().await;
+
+    let inside = ["src/new.rs", "new/deep/file.rs", "inner/a.rs", ".gitignore"];
+    for path in inside {
+        let path = repo.join(path);
+        let (reply, events) = setup.send(&id, &format!("edita:{}", path.display())).await;
+        assert_eq!(reply.unwrap().content, "permitido", "{}", path.display());
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Approval { .. }))
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Tool { files, state, .. }
+                if state == "completed" && files == &[path.display().to_string()]
+        )));
+    }
+
+    let sibling = PathBuf::from(format!("{}-other/a.rs", repo.display()));
+    let asked = [
+        outside.path().join("a.rs"),
+        sibling,
+        repo.join("link/a.rs"),
+        repo.join("dangling"),
+        repo.join("src/../../a.rs"),
+        repo.join(".git/hooks/pre-commit"),
+        repo.join(".Claude/settings.json"),
+    ];
+    for path in asked {
+        let (run, mut events) = setup.start(&id, &format!("edita:{}", path.display()));
+        let (request, title, detail) = approval(&mut events).await;
+        assert_eq!(title, "Edit this file?");
+        assert_eq!(detail, path.display().to_string());
+        setup
+            .service
+            .respond(id.clone(), request, false)
+            .await
+            .unwrap();
+        assert_eq!(run.await.unwrap().unwrap().content, "negado");
+    }
+
+    // One that Claude marks as special.
+    let (run, mut events) = setup.start(&id, "sensible");
+    let (request, ..) = approval(&mut events).await;
+    setup.service.respond(id, request, false).await.unwrap();
+    assert_eq!(run.await.unwrap().unwrap().content, "negado");
+}
+
+#[tokio::test]
+async fn ca5_a_request_this_app_does_not_know_is_refused_and_the_turn_goes_on() {
+    let setup = setup();
+    let id = setup.conversation().await;
+
+    let (reply, _) = setup.send(&id, "desconocido").await;
+
+    assert_eq!(reply.unwrap().content, "sigo");
+    assert!(setup.read("answers").contains("Not supported"));
+}
+
+#[tokio::test]
+async fn ca8_stop_interrupts_keeps_the_text_and_the_chat_goes_on() {
+    // The second one does not listen to the interrupt and is ended by force; the third waits for
+    // an approval.
+    for text in ["lento", "sordo", "permiso"] {
+        let setup = setup();
+        let id = setup.conversation().await;
+        let (run, mut events) = setup.start(&id, text);
+        if text == "permiso" {
+            approval(&mut events).await;
+        } else {
+            delta(&mut events).await;
+        }
+
+        let stop = setup.service.cancel(id.clone(), |_| {});
+        tokio::time::timeout(Duration::from_secs(20), stop)
+            .await
+            .expect("stop ends")
+            .unwrap();
+
+        assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
+        let reply = setup.last_message(&id);
+        assert_eq!(reply.status, MessageStatus::Interrupted);
+        assert!(!reply.content.is_empty(), "{text}");
+        let (reply, _) = setup.send(&id, "hola").await;
+        assert_eq!(reply.unwrap().content, "Hola mundo", "{text}");
+        assert!(setup.read("log").contains("--resume"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn ca9_failures_say_why() {
+    let setup = setup();
+    let id = setup.conversation().await;
+
+    let (reply, _) = setup.send(&id, "muere").await;
+    let error = reply.unwrap_err().message;
+    assert!(error.contains("ended early"), "{error}");
+    assert!(error.contains("se rompió algo"), "{error}");
+    assert_eq!(setup.last_message(&id).status, MessageStatus::Failed);
+
+    let (reply, _) = setup.send(&id, "login").await;
+    assert_eq!(reply.unwrap_err().message, "Please run /login");
+
+    // The chat still works.
+    let (reply, _) = setup.send(&id, "hola").await;
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+}
+
+#[tokio::test]
+async fn ca9_the_status_says_what_is_missing() {
+    let setup = setup();
+    let info = setup.service.status().await.unwrap();
+    assert_eq!((info.name, info.problem), ("Claude", None));
+    assert!(info.available);
+
+    std::fs::write(setup.bin.path().join("signed-out"), "").unwrap();
+    let info = setup.service.status().await.unwrap();
+    assert!(info.installed && !info.available);
+    assert!(info.problem.unwrap().contains("claude auth login"));
+
+    std::fs::remove_file(program(&setup.bin)).unwrap();
+    let info = setup.service.status().await.unwrap();
+    assert!(!info.installed && !info.available);
+    assert!(info.problem.unwrap().contains("not installed"));
+    let chat = persistence::create_conversation(&setup.db, None, "Chat".into()).unwrap();
+    let error = setup.service.create_session(chat.id).await.unwrap_err();
+    assert_eq!(error.kind, "not_installed");
+}
+
+#[tokio::test]
+async fn a_turn_without_text_and_a_subagent_s_own_text() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (reply, _) = setup.send(&id, "mudo").await;
+    assert_eq!(reply.unwrap().content, "_Finished without a text reply._");
+    let (reply, _) = setup.send(&id, "subagente").await;
+    assert_eq!(reply.unwrap().content, "Listo");
+}
+
+#[tokio::test]
+async fn two_chats_at_once_do_not_mix() {
+    let setup = setup();
+    let (a, b) = (setup.conversation().await, setup.conversation().await);
+    let (run, mut events) = setup.start(&a, "pide permiso");
+    let (request, ..) = approval(&mut events).await;
+
+    let (reply, other) = setup.send(&b, "hola").await;
+
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    assert!(
+        !other
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Approval { .. }))
+    );
+    // Another chat's request cannot be answered from here.
+    assert!(
+        setup
+            .service
+            .respond(b, request.clone(), true)
+            .await
+            .is_err()
+    );
+    setup.service.respond(a, request, true).await.unwrap();
+    assert_eq!(
+        run.await.unwrap().unwrap().content,
+        "Voy a probar.\n\npermitido"
+    );
+}
+
+/// `cargo test -p talo-core --test claude -- --ignored`: uses the real `claude` and your account.
+#[tokio::test]
+#[ignore = "uses the real Claude Code and its account"]
+async fn real_claude_code_answers_asks_and_remembers() {
+    let setup = setup();
+    let claude = ClaudeAdapter::new(setup.data.path().join("scratch"));
+    let setup = Setup {
+        service: Arc::new(AgentService::new(setup.db.clone(), Arc::new(claude))),
+        ..setup
+    };
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(
+        &id,
+        "Remember the word mango. Write hi to a.txt with the Write tool. Then run exactly this \
+         Bash command: touch b.txt",
+    );
+    let (request, title, detail) = approval(&mut events).await;
+    assert_eq!(
+        (title.as_str(), detail.as_str()),
+        ("Run this command?", "touch b.txt")
+    );
+    assert!(setup.repo.path().join("a.txt").exists());
+    assert!(!setup.repo.path().join("b.txt").exists());
+    setup
+        .service
+        .respond(id.clone(), request, true)
+        .await
+        .unwrap();
+    run.await.unwrap().unwrap();
+    assert!(setup.repo.path().join("b.txt").exists());
+
+    let (run, mut events) = setup.start(&id, "Count from 1 to 400, one per line. No tools.");
+    delta(&mut events).await;
+    setup.service.cancel(id.clone(), |_| {}).await.unwrap();
+    assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
+
+    let (reply, _) = setup
+        .send(&id, "Which word did I ask you to remember? Only the word.")
+        .await;
+    assert!(reply.unwrap().content.to_lowercase().contains("mango"));
+}

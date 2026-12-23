@@ -62,7 +62,10 @@ pub fn prepare(context: PromptContext, skills: Vec<AgentSkill>) -> AppResult<Pro
             "Too many references in one message.",
         ));
     }
-    let mut attachments = PromptAttachments::default();
+    let mut attachments = PromptAttachments {
+        directory: context.directory.clone(),
+        ..PromptAttachments::default()
+    };
     if let Some(directory) = &context.directory {
         attachments.instructions.push(format!(
             "The user's project directory is {directory}. Resolve project-relative paths and run project commands in this directory."

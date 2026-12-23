@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -16,8 +15,6 @@ use crate::errors::{AppError, AppResult};
 use crate::models::{Message, MessageRole, MessageStatus};
 use crate::services::persistence;
 use crate::services::prompt_context;
-
-const PROVIDER: &str = "opencode";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,16 +33,28 @@ struct ActiveRun {
 
 pub struct AgentService {
     db: Database,
-    adapter: Arc<dyn AgentAdapter>,
+    /// The first one is for new conversations.
+    adapters: Vec<Arc<dyn AgentAdapter>>,
     sessions: Mutex<()>,
     runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
 }
 
 impl AgentService {
+    /// A service with one agent.
     pub fn new(db: Database, adapter: Arc<dyn AgentAdapter>) -> Self {
+        Self::with_agents(db, adapter, Vec::new())
+    }
+
+    /// New conversations use `default`; those that already have a session with one of `others`
+    /// go on with it.
+    pub fn with_agents(
+        db: Database,
+        default: Arc<dyn AgentAdapter>,
+        others: Vec<Arc<dyn AgentAdapter>>,
+    ) -> Self {
         Self {
             db,
-            adapter,
+            adapters: std::iter::once(default).chain(others).collect(),
             sessions: Mutex::new(()),
             runs: Mutex::new(HashMap::new()),
         }
@@ -61,27 +70,57 @@ impl AgentService {
             .map_err(|_| AppError::new("storage", "Database task failed"))?
     }
 
+    /// The agent of new conversations.
+    fn adapter(&self) -> &Arc<dyn AgentAdapter> {
+        &self.adapters[0]
+    }
+
+    /// The agent of new conversations, by the name to show.
+    pub fn name(&self) -> &'static str {
+        self.adapter().name()
+    }
+
+    /// The conversation's session and its agent.
+    async fn linked(
+        &self,
+        conversation_id: String,
+    ) -> AppResult<(ExternalSession, Arc<dyn AgentAdapter>)> {
+        let providers: Vec<_> = self.adapters.iter().map(|agent| agent.provider()).collect();
+        let (index, session) = self
+            .storage(move |db| {
+                for (index, provider) in providers.into_iter().enumerate() {
+                    match db.external_session(&conversation_id, provider) {
+                        Err(error) if error.kind == "not_found" => {}
+                        result => return result.map(|session| (index, session)),
+                    }
+                }
+                Err(AppError::new("not_found", "External session not found"))
+            })
+            .await?;
+        Ok((session, self.adapters[index].clone()))
+    }
+
     pub async fn status(&self) -> AppResult<AgentInfo> {
-        self.adapter.info().await
+        self.adapter().info().await
     }
 
     pub async fn models(&self) -> AppResult<Vec<AgentModel>> {
-        self.adapter.ensure_available().await?;
-        self.adapter.models().await
+        self.adapter().ensure_available().await?;
+        self.adapter().models().await
     }
 
     pub async fn skills(&self, directory: Option<String>) -> AppResult<Vec<AgentSkill>> {
         let directory = directory
             .map(|path| prompt_context::workspace_directory(&path))
             .transpose()?;
-        self.adapter.ensure_available().await?;
-        self.adapter.skills(directory.as_deref()).await
+        self.adapter().ensure_available().await?;
+        self.adapter().skills(directory.as_deref()).await
     }
 
     pub async fn files(&self, directory: String, query: String) -> AppResult<Vec<String>> {
         let directory = prompt_context::workspace_directory(&directory)?;
-        self.adapter.ensure_available().await?;
-        let files = self.adapter.files(&directory, &query).await?;
+        self.adapter().ensure_available().await?;
+        let files = self.adapter().files(&directory, &query).await?;
         tokio::task::spawn_blocking(move || prompt_context::available_files(&directory, files))
             .await
             .map_err(|_| AppError::new("storage", "Could not search project files"))
@@ -93,39 +132,42 @@ impl AgentService {
         let conversation = self
             .storage(move |db| persistence::get_conversation(&db, id))
             .await?;
-        let id = conversation_id.clone();
-        match self
-            .storage(move |db| db.external_session(&id, PROVIDER))
-            .await
-        {
-            Ok(_) => {
+        match self.linked(conversation_id.clone()).await {
+            Ok((_, adapter)) => {
                 return Err(AppError::new(
                     "constraint",
-                    "Conversation already has an OpenCode session",
+                    format!("Conversation already has a session with {}", adapter.name()),
                 ));
             }
             Err(error) if error.kind == "not_found" => {}
             Err(error) => return Err(error),
         }
-        self.adapter.ensure_available().await?;
-        let external_id = self.adapter.create_session(&conversation.title).await?;
-        self.storage(move |db| db.link_session(&conversation_id, PROVIDER, &external_id))
+        let adapter = self.adapter();
+        adapter.ensure_available().await?;
+        let external_id = adapter.create_session(&conversation.title).await?;
+        let provider = adapter.provider();
+        self.storage(move |db| db.link_session(&conversation_id, provider, &external_id))
             .await
     }
 
     pub async fn get_session(&self, conversation_id: String) -> AppResult<ExternalSession> {
-        let session = self
-            .storage(move |db| db.external_session(&conversation_id, PROVIDER))
-            .await?;
-        self.adapter.ensure_available().await?;
-        let actual = self.adapter.get_session(&session.external_id).await?;
+        Ok(self.available_session(conversation_id).await?.0)
+    }
+
+    async fn available_session(
+        &self,
+        conversation_id: String,
+    ) -> AppResult<(ExternalSession, Arc<dyn AgentAdapter>)> {
+        let (session, adapter) = self.linked(conversation_id).await?;
+        adapter.ensure_available().await?;
+        let actual = adapter.get_session(&session.external_id).await?;
         if actual != session.external_id {
             return Err(AppError::new(
                 "invalid_response",
-                "OpenCode session ID mismatch",
+                format!("{} session ID mismatch", adapter.name()),
             ));
         }
-        Ok(session)
+        Ok((session, adapter))
     }
 
     pub async fn send(
@@ -150,7 +192,7 @@ impl AgentService {
         if content.trim().is_empty() || content.contains('\0') {
             return Err(AppError::new("validation", "Invalid message content"));
         }
-        let session = self.get_session(conversation_id.clone()).await?;
+        let (session, adapter) = self.available_session(conversation_id.clone()).await?;
         let attachments = if let Some(mut context) = context {
             context.directory = context
                 .directory
@@ -159,7 +201,7 @@ impl AgentService {
             let skills = if context.skills.is_empty() {
                 Vec::new()
             } else {
-                self.adapter.skills(context.directory.as_deref()).await?
+                adapter.skills(context.directory.as_deref()).await?
             };
             tokio::task::spawn_blocking(move || prompt_context::prepare(context, skills))
                 .await
@@ -168,7 +210,7 @@ impl AgentService {
             PromptAttachments::default()
         };
         if let Some(choice) = &model {
-            let models = self.adapter.models().await?;
+            let models = adapter.models().await?;
             if !models.iter().any(|available| {
                 available.provider_id == choice.provider_id
                     && available.model_id == choice.model_id
@@ -179,7 +221,7 @@ impl AgentService {
             }) {
                 return Err(AppError::new(
                     "validation",
-                    "Selected OpenCode model is no longer available",
+                    format!("Selected {} model is no longer available", adapter.name()),
                 ));
             }
         }
@@ -190,7 +232,7 @@ impl AgentService {
                 "Conversation already has an active run",
             ));
         }
-        let events = self.adapter.events().await?;
+        let events = adapter.events().await?;
         let id = conversation_id.clone();
         let prompt = content.clone();
         self.storage(move |db| {
@@ -233,16 +275,16 @@ impl AgentService {
         // The stream is subscribed before prompting so even very fast responses are observed.
         let result = async {
             tokio::select! {
-                result = self.adapter.send_with_attachments(&session.external_id, &prompt, model.as_ref(), &attachments) => result?,
+                result = adapter.send_with_attachments(&session.external_id, &prompt, model.as_ref(), &attachments) => result?,
                 _ = run.cancel_signal.notified() => return Err(AppError::new("cancelled", "Run cancelled")),
             }
-            self.consume(events, &session, &draft, &run, &emit).await
+            self.consume(adapter.name(), events, &session, &draft, &run, &emit).await
         }
         .await;
         let _terminal = run.terminal.lock().await;
         let result: AppResult<Message> = async {
             if run.cancelled.load(Ordering::SeqCst) {
-                Err(AppError::new("cancelled", "OpenCode run was cancelled"))
+                Err(AppError::new("cancelled", "The run was cancelled"))
             } else {
                 match result {
                     Ok(text) if !text.trim().is_empty() => {
@@ -261,7 +303,10 @@ impl AgentService {
                     }
                     outcome => {
                         let error = outcome.err().unwrap_or_else(|| {
-                            AppError::new("invalid_response", "OpenCode returned an empty response")
+                            AppError::new(
+                                "invalid_response",
+                                format!("{} returned an empty response", adapter.name()),
+                            )
                         });
                         let id = draft.id.clone();
                         let conversation = session.conversation_id.clone();
@@ -296,6 +341,7 @@ impl AgentService {
 
     async fn consume(
         &self,
+        agent: &str,
         mut events: crate::agents::EventStream,
         session: &ExternalSession,
         draft: &Message,
@@ -307,18 +353,16 @@ impl AgentService {
         let mut order = Vec::new();
         let mut assistant_id: Option<String> = None;
         let mut response_model: Option<Option<(String, String)>> = None;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
         loop {
             if run.cancelled.load(Ordering::SeqCst) {
                 return Err(AppError::new("cancelled", "Run cancelled"));
             }
             let next = tokio::select! {
                 _ = run.cancel_signal.notified() => return Err(AppError::new("cancelled", "Run cancelled")),
-                result = tokio::time::timeout_at(deadline, tokio::time::timeout(Duration::from_secs(120), events.next())) => {
-                    result.map_err(|_| AppError::new("timeout", "OpenCode run timed out"))?
-                        .map_err(|_| AppError::new("timeout", "OpenCode stopped sending events"))?
-                        .ok_or_else(|| AppError::new("unavailable", "OpenCode event stream disconnected"))??
-                }
+                // No time limit: an agent that thinks, or waits for the user, is not a failure.
+                result = events.next() => result.ok_or_else(|| {
+                    AppError::new("unavailable", format!("{agent} event stream disconnected"))
+                })??,
             };
             if next.session_id != session.external_id {
                 continue;
@@ -383,6 +427,7 @@ impl AgentService {
                 AgentEvent::Tasks { .. }
                 | AgentEvent::Status { .. }
                 | AgentEvent::Attention { .. }
+                | AgentEvent::Approval { .. }
                 | AgentEvent::AttentionResolved { .. }
                     if next.message_id.is_none()
                         || (assistant_id.is_some()
@@ -399,6 +444,19 @@ impl AgentService {
                 _ => {}
             }
         }
+    }
+
+    /// Approves or declines an [`AgentEvent::Approval`] of the conversation's run.
+    pub async fn respond(
+        &self,
+        conversation_id: String,
+        request_id: String,
+        allow: bool,
+    ) -> AppResult<()> {
+        let (session, adapter) = self.linked(conversation_id).await?;
+        adapter
+            .respond(&session.external_id, &request_id, allow)
+            .await
     }
 
     pub async fn cancel(
@@ -420,11 +478,8 @@ impl AgentService {
         run.cancelled.store(true, Ordering::SeqCst);
         run.cancel_signal.notify_one();
         let conversation = conversation_id.clone();
-        let result = match self
-            .storage(move |db| db.external_session(&conversation, PROVIDER))
-            .await
-        {
-            Ok(session) => self.adapter.cancel(&session.external_id).await,
+        let result = match self.linked(conversation).await {
+            Ok((session, adapter)) => adapter.cancel(&session.external_id).await,
             Err(error) => Err(error),
         };
         let id = run.message_id.clone();
@@ -453,7 +508,7 @@ impl AgentService {
                 AgentEvent::Cancelled
             } else {
                 AgentEvent::Error {
-                    message: "OpenCode cancellation failed".to_owned(),
+                    message: "The agent could not be stopped".to_owned(),
                 }
             },
         });

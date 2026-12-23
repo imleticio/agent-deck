@@ -268,7 +268,10 @@ async fn agents_deliver_notifications_to_callback_and_are_shared_by_clones() {
     let (url, server) = fake_opencode().await;
     // SAFETY: Rust's std serializes environment access, and this is the only test in this binary
     // that talks to OpenCode; the other tests never reach the endpoint the adapter reads here.
-    unsafe { std::env::set_var("TALO_OPENCODE_ENDPOINT", &url) };
+    unsafe {
+        std::env::set_var("TALO_OPENCODE_ENDPOINT", &url);
+        std::env::set_var("TALO_AGENT", "opencode");
+    }
     let dir = tempdir().unwrap();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();
     let clone = core.clone();

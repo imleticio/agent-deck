@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::agents::opencode::OpenCodeAdapter;
+use crate::agents::AgentAdapter;
+use crate::agents::claude::ClaudeAdapter;
+use crate::agents::opencode::{self, OpenCodeAdapter};
 use crate::database::Database;
 use crate::errors::{AppError, AppResult};
 use crate::git;
@@ -42,11 +44,25 @@ pub struct Core {
 }
 
 impl Core {
-    /// Opens (and migrates) the database in `data_dir` and starts the OpenCode agent service.
+    /// Opens (and migrates) the database in `data_dir` and starts the agent service. New
+    /// conversations use Claude Code, or OpenCode with `TALO_AGENT=opencode`; each one goes on
+    /// with the agent it started with.
     pub fn initialize(data_dir: PathBuf) -> AppResult<Self> {
         let database = Database::initialize(&data_dir)?;
-        let adapter = OpenCodeAdapter::new(data_dir.clone())?;
-        let agents = Arc::new(AgentService::new(database.clone(), Arc::new(adapter)));
+        let claude: Arc<dyn AgentAdapter> = Arc::new(ClaudeAdapter::new(data_dir.join("scratch")));
+        let opencode: Arc<dyn AgentAdapter> = Arc::new(OpenCodeAdapter::new(data_dir.clone())?);
+        let (default, other) = if std::env::var_os("TALO_AGENT")
+            .is_some_and(|agent| agent == opencode::PROVIDER)
+        {
+            (opencode, claude)
+        } else {
+            (claude, opencode)
+        };
+        let agents = Arc::new(AgentService::with_agents(
+            database.clone(),
+            default,
+            vec![other],
+        ));
         Ok(Self {
             data_dir,
             database,
@@ -62,7 +78,7 @@ impl Core {
         &self.database
     }
 
-    /// Agent service (OpenCode): status, models, skills, files, sessions, send and cancel.
+    /// Agent service (Claude Code, OpenCode): status, models, skills, files, sessions, send and cancel.
     ///
     /// Agent progress is delivered through the callback passed to
     /// [`AgentService::send_with_context`] and [`AgentService::cancel`]. Each call receives an
