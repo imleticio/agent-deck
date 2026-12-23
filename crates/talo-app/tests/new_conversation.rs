@@ -242,8 +242,9 @@ async fn ca2_an_open_conversation_has_no_welcome_and_a_broken_data_dir_no_draft(
     assert_eq!(app.greeting(), None);
 }
 
+/// Since HU #22 the draft keeps its text and its repo, instead of being replaced.
 #[tokio::test]
-async fn ca3_leaving_a_draft_without_sending_saves_nothing_and_a_new_one_replaces_it() {
+async fn hu22_ca3_ca4_leaving_a_draft_saves_nothing_and_new_chat_goes_back_to_it() {
     let dir = tempdir().unwrap();
     let repo = git_repo();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();
@@ -252,26 +253,209 @@ async fn ca3_leaving_a_draft_without_sending_saves_nothing_and_a_new_one_replace
         .await
         .unwrap();
     let mut app = boot(dir.path().to_path_buf()).await;
-
-    send(&mut app, Message::NewConversation).await;
     pick(&mut app, Some(repo.path())).await;
     type_text(&mut app, "borrador sin enviar");
-    assert!(app.draft().unwrap().repository.is_some());
+    let label = app.repository_label();
 
-    // Another draft replaces it: no repo, empty field.
+    // On the draft, Cmd+N changes nothing.
     send(&mut app, Message::NewConversation).await;
-    assert!(app.draft().unwrap().repository.is_none());
-    assert_eq!(app.repository_label().as_deref(), Some(NO_REPOSITORY));
-    assert_eq!(app.composer_text().trim(), "");
+    assert_eq!(app.composer_text(), "borrador sin enviar");
+    assert_eq!(app.repository_label(), label);
 
-    // Leaving it for a conversation saves nothing.
-    type_text(&mut app, "otro borrador");
+    // Leaving it for a conversation saves nothing and does not carry its text along.
     send(&mut app, Message::Open(chat.id.clone())).await;
     assert!(app.draft().is_none());
+    assert_eq!(app.repository_label(), None);
+    assert_eq!(app.composer_text().trim(), "");
     let saved = core.list_conversations(None).await.unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].id, chat.id);
-    assert_eq!(app.sidebar().recent_chats().len(), 1);
+
+    send(&mut app, Message::NewConversation).await;
+    assert_eq!(app.composer_text().trim(), "borrador sin enviar");
+    assert_eq!(app.repository_label(), label);
+}
+
+#[tokio::test]
+async fn hu22_ca3_each_conversation_keeps_its_unsent_text() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut ids = Vec::new();
+    for title in ["A", "B"] {
+        let chat = core.create_conversation(None, title.into(), None).await;
+        ids.push(chat.unwrap().id);
+    }
+    let mut app = boot(dir.path().to_path_buf()).await;
+
+    send(&mut app, Message::Open(ids[0].clone())).await;
+    type_text(&mut app, "para A\ncon dos líneas");
+    send(&mut app, Message::Open(ids[1].clone())).await;
+    assert_eq!(app.composer_text().trim(), "");
+    type_text(&mut app, "para B");
+    send(&mut app, Message::Open(ids[0].clone())).await;
+    assert_eq!(app.composer_text().trim(), "para A\ncon dos líneas");
+    // Opening the open conversation keeps it too.
+    send(&mut app, Message::Open(ids[0].clone())).await;
+    assert_eq!(app.composer_text().trim(), "para A\ncon dos líneas");
+    send(&mut app, Message::NewConversation).await;
+    assert_eq!(app.composer_text().trim(), "");
+    send(&mut app, Message::Open(ids[1].clone())).await;
+    assert_eq!(app.composer_text().trim(), "para B");
+}
+
+#[tokio::test]
+async fn hu22_ca5_a_failed_creation_gives_the_text_back_to_the_draft_not_to_the_open_chat() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Abierta".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    send(&mut app, Message::SelectProject(Some("no-es-un-id".into()))).await;
+    type_text(&mut app, "hola");
+    let creating = app.update(Message::Send);
+    send(&mut app, Message::Open(chat.id.clone())).await;
+
+    run(&mut app, creating).await;
+
+    assert_eq!(app.selected(), Some(chat.id.as_str()));
+    assert_eq!(app.composer_text().trim(), "");
+    send(&mut app, Message::NewConversation).await;
+    assert_eq!(app.composer_text().trim(), "hola");
+}
+
+#[tokio::test]
+async fn hu22_ca3_text_typed_while_a_draft_is_created_goes_to_its_conversation() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let other = core
+        .create_conversation(None, "Otra".into(), None)
+        .await
+        .unwrap();
+    for leaves in [false, true] {
+        let mut app = boot(dir.path().to_path_buf()).await;
+        type_text(&mut app, "primero");
+        let _creating = app.update(Message::Send);
+        type_text(&mut app, "segundo");
+        if leaves {
+            send(&mut app, Message::Open(other.id.clone())).await;
+            type_text(&mut app, "de la otra");
+        }
+        let created = core
+            .create_conversation(None, "primero".into(), None)
+            .await
+            .unwrap();
+        // The run it starts is not driven: it would need OpenCode.
+        let _run = app.update(Message::ConversationCreated(Ok(created)));
+
+        assert_eq!(app.composer_text().trim(), "segundo", "leaves: {leaves}");
+        if leaves {
+            send(&mut app, Message::Open(other.id.clone())).await;
+            assert_eq!(app.composer_text().trim(), "de la otra");
+        }
+        send(&mut app, Message::NewConversation).await;
+        assert_eq!(app.composer_text().trim(), "");
+    }
+}
+
+#[tokio::test]
+async fn hu22_ca5_a_folder_that_is_not_a_repo_does_not_show_its_error_in_another_chat() {
+    let dir = tempdir().unwrap();
+    let plain = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Abierta".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    let resolving = app.update(Message::FolderPicked(Some(plain.path().to_path_buf())));
+    send(&mut app, Message::Open(chat.id)).await;
+
+    run(&mut app, resolving).await;
+
+    assert_eq!(app.notice(), None);
+}
+
+#[tokio::test]
+async fn hu22_ca7_an_untouched_draft_suggests_the_last_used_repository_until_it_is_removed() {
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let path = repo.path().display().to_string();
+    let with_repo = core
+        .create_conversation(None, "Con repo".into(), Some(path))
+        .await
+        .unwrap();
+    let plain = core
+        .create_conversation(None, "Sin repo".into(), None)
+        .await
+        .unwrap();
+    // The suggestion shows the branch of now, not the one saved in the conversation.
+    let switched = Command::new("git")
+        .args(["switch", "-q", "-c", "otra"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    assert!(switched.success());
+    let expected = format!("{} · otra", with_repo.repository_path.unwrap());
+
+    // At startup and with `New chat`.
+    let mut app = boot(dir.path().to_path_buf()).await;
+    assert_eq!(app.repository_label(), Some(expected.clone()));
+    send(&mut app, Message::Open(plain.id.clone())).await;
+    send(&mut app, Message::NewConversation).await;
+    assert_eq!(app.repository_label(), Some(expected));
+
+    // Removed, it stays removed in this draft.
+    send(&mut app, Message::ClearRepository).await;
+    assert_eq!(app.repository_label().as_deref(), Some(NO_REPOSITORY));
+    send(&mut app, Message::NewConversation).await;
+    assert_eq!(app.repository_label().as_deref(), Some(NO_REPOSITORY));
+    assert!(app.draft().unwrap().repository.is_none());
+}
+
+#[tokio::test]
+async fn hu22_ca7_a_late_suggestion_does_not_replace_a_choice() {
+    let dir = tempdir().unwrap();
+    let (last, chosen) = (git_repo(), git_repo());
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let path = last.path().display().to_string();
+    core.create_conversation(None, "Con repo".into(), Some(path))
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    let suggestion = app.update(Message::NewConversation);
+    assert!(app.draft().is_some());
+    pick(&mut app, Some(chosen.path())).await;
+    let label = app.repository_label();
+
+    run(&mut app, suggestion).await;
+
+    assert_eq!(app.repository_label(), label);
+    let shown = &app.draft().unwrap().repository.as_ref().unwrap().path;
+    assert_eq!(
+        Path::new(shown).canonicalize().unwrap(),
+        chosen.path().canonicalize().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn hu22_ca7_a_last_repository_that_is_gone_leaves_the_draft_without_one_and_no_error() {
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let path = repo.path().display().to_string();
+    core.create_conversation(None, "Con repo".into(), Some(path))
+        .await
+        .unwrap();
+    drop(repo);
+
+    let app = boot(dir.path().to_path_buf()).await;
+
+    assert_eq!(app.repository_label().as_deref(), Some(NO_REPOSITORY));
+    assert_eq!(app.notice(), None);
+    assert!(app.composer_enabled());
 }
 
 #[tokio::test]

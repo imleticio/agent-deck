@@ -52,10 +52,19 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
   time; then `Make room for` / `what’s next.`) over the message field. Nothing is saved until the
   first send, which creates the conversation in the selected project (or none), titled with the
   message's first line (trimmed, at most 72 characters, `New chat` if empty), and sends the message
-  in it. Above the field, the repository control (`No repository`) opens a folder picker: a git
+  in it. There is one draft: opening a conversation keeps its text and repo, and `New chat` goes
+  back to it. Above the field, the repository control (`No repository`) opens a folder picker
+  ([#22](https://github.com/imleticio/agent-deck/issues/22): an untouched draft suggests the repo
+  of the most recently updated conversation that has one; `×` removes it): a git
   repo shows as `~/path · branch` and the conversation gets that repo and branch; another folder
   shows talo-core's error and leaves the draft without a repo. If the conversation cannot be
   created, `No se pudo crear la conversación: <error>` shows and the text goes back to the field.
+- **Each chat keeps its own** ([#22](https://github.com/imleticio/agent-deck/issues/22)): the
+  unsent text belongs to its conversation or to the draft, while the app runs, and a failed send
+  gives the text back there. Every message tells OpenCode the conversation's repo folder; if it no
+  longer exists nothing is sent and the chat shows `No se pudo enviar el mensaje: la carpeta del
+  proyecto no está disponible: <path>`. A message cannot be sent while the conversation's messages
+  load.
 - **Settings** ([#20](https://github.com/imleticio/agent-deck/issues/20)): `Settings` (unfolded or
   folded) shows Talo's `Appearance` page in the card, highlighted in the sidebar while open; `Chat`,
   `New chat` or a conversation go back. Its `Haze background` section is Talo's: `Choose image`
@@ -103,7 +112,7 @@ Talo's `src/index.css` tokens, in `src/theme.rs`; the Tauri Talo captures to com
 | Enter | message field | sends |
 | Shift+Enter | message field | new line |
 | Esc | message field or window (not a focused terminal) | stops the reply (like the stop button) |
-| Cmd+N | anywhere | new chat (a draft, like the `New chat` row) |
+| Cmd+N | anywhere | new chat (the draft, like the `New chat` row) |
 | Cmd+J | anywhere | shows or hides the terminal |
 
 Cmd+N and Cmd+J work only without Shift, Alt or Ctrl, and not on key repeat. A click on the
@@ -111,6 +120,9 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 
 ## Known limits
 
+- The repo folder goes to OpenCode as an instruction in each message; its session does not run in
+  that folder.
+- Unsent text is lost when the app closes.
 - OpenCode is checked once, at startup: the banner stays until you restart the app.
 - The stop button and Esc stop the reply of the open conversation only. To stop another one, open it.
 - A message sent from a draft opens its new conversation when it is created, even if you opened

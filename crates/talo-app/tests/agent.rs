@@ -28,6 +28,8 @@ use tempfile::tempdir;
 use tokio::sync::broadcast;
 
 struct Fake {
+    /// The body of every prompt received, from every test of this binary.
+    prompts: Arc<Mutex<Vec<String>>>,
     aborted: Arc<Mutex<Vec<String>>>,
 }
 
@@ -39,6 +41,8 @@ fn fake() -> &'static Fake {
     FAKE.get_or_init(|| {
         let aborted = Arc::new(Mutex::new(Vec::new()));
         let recorded = aborted.clone();
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let recorded_prompts = prompts.clone();
         let (url_sender, url) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -50,7 +54,9 @@ fn fake() -> &'static Fake {
                 url_sender
                     .send(format!("http://{}", listener.local_addr().unwrap()))
                     .unwrap();
-                axum::serve(listener, router(recorded)).await.unwrap();
+                axum::serve(listener, router(recorded, recorded_prompts))
+                    .await
+                    .unwrap();
             });
         });
         let url = url.recv().unwrap();
@@ -63,11 +69,11 @@ fn fake() -> &'static Fake {
             std::env::set_var("SHELL", "/bin/sh");
             std::env::set_var("HOME", "/var/empty");
         }
-        Fake { aborted }
+        Fake { prompts, aborted }
     })
 }
 
-fn router(aborted: Arc<Mutex<Vec<String>>>) -> Router {
+fn router(aborted: Arc<Mutex<Vec<String>>>, prompts: Arc<Mutex<Vec<String>>>) -> Router {
     let (events, _) = broadcast::channel::<String>(64);
     let prompt_events = events.clone();
     let sessions = Arc::new(AtomicUsize::new(0));
@@ -93,6 +99,7 @@ fn router(aborted: Arc<Mutex<Vec<String>>>) -> Router {
             "/session/{id}/prompt_async",
             post(
                 move |axum::extract::Path(id): axum::extract::Path<String>, body: String| async move {
+                    prompts.lock().unwrap().push(body.clone());
                     let message = format!("msg_{id}");
                     let info = json!({"id": message, "sessionID": id, "role": "assistant"});
                     let delta = |text: &str| json!({"type":"message.part.delta","properties":{"sessionID": id,"messageID": message,"partID":"part_1","field":"text","delta": text}});
@@ -694,4 +701,176 @@ async fn ca4_without_a_project_or_repo_a_long_line_is_cut_to_72_characters() {
     assert_eq!(saved.len(), 1);
     assert_eq!(app.sidebar().unassigned.len(), 1);
     assert_eq!(app.selected(), Some(conversation.id.as_str()));
+}
+
+/// HU #22: the prompts received that contain `text`.
+fn prompts_with(fake: &Fake, text: &str) -> Vec<String> {
+    let prompts = fake.prompts.lock().unwrap();
+    prompts
+        .iter()
+        .filter(|prompt| prompt.contains(text))
+        .cloned()
+        .collect()
+}
+
+fn root(repo: &tempfile::TempDir) -> String {
+    let root = repo.path().canonicalize().unwrap();
+    root.to_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn hu22_ca1_every_message_carries_its_own_conversation_repository() {
+    let fake = fake();
+    let dir = tempdir().unwrap();
+    let (api, web) = (git_repo(), git_repo());
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut ids = Vec::new();
+    for repo in [Some(&api), Some(&web), None] {
+        let path = repo.map(|repo| repo.path().display().to_string());
+        let chat = core.create_conversation(None, "Repo".into(), path).await;
+        ids.push(chat.unwrap().id);
+    }
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+
+    for (id, value) in ids.iter().zip(["ca1-api", "ca1-web", "ca1-ninguno"]) {
+        open(&mut app, id).await;
+        type_text(&mut app, value);
+        let send = app.update(Message::Send);
+        run(&mut app, send).await;
+        assert_eq!(app.chat().unwrap().error, None);
+    }
+
+    let sent = |text| {
+        let prompts = prompts_with(fake, text);
+        assert_eq!(prompts.len(), 1, "{text}");
+        prompts[0].clone()
+    };
+    let (to_api, to_web, to_none) = (sent("ca1-api"), sent("ca1-web"), sent("ca1-ninguno"));
+    assert!(
+        to_api.contains(&root(&api)) && !to_api.contains(&root(&web)),
+        "{to_api}"
+    );
+    assert!(
+        to_web.contains(&root(&web)) && !to_web.contains(&root(&api)),
+        "{to_web}"
+    );
+    assert!(!to_none.contains("project directory"), "{to_none}");
+}
+
+#[tokio::test]
+async fn hu22_ca1_the_first_message_of_a_draft_carries_its_repository() {
+    let fake = fake();
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    let picked = app.update(Message::FolderPicked(Some(repo.path().to_path_buf())));
+    run(&mut app, picked).await;
+    type_text(&mut app, "ca1-borrador");
+
+    send_draft(&mut app).await;
+
+    let prompts = prompts_with(fake, "ca1-borrador");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains(&root(&repo)), "{}", prompts[0]);
+    // Sending empties the draft.
+    let new_chat = app.update(Message::NewConversation);
+    run(&mut app, new_chat).await;
+    assert_eq!(app.composer_text().trim(), "");
+}
+
+#[tokio::test]
+async fn hu22_ca2_a_missing_folder_saves_and_sends_nothing_and_gives_the_text_back() {
+    let fake = fake();
+    let dir = tempdir().unwrap();
+    let repo = git_repo();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let path = repo.path().display().to_string();
+    let chat = core
+        .create_conversation(None, "Borrada".into(), Some(path))
+        .await
+        .unwrap();
+    let shown_path = chat.repository_path.clone().unwrap();
+    drop(repo);
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+    open(&mut app, &chat.id).await;
+    type_text(&mut app, "ca2-sin-carpeta");
+
+    let send = app.update(Message::Send);
+    run(&mut app, send).await;
+
+    assert_eq!(
+        app.chat().unwrap().error.as_deref(),
+        Some(
+            format!(
+                "No se pudo enviar el mensaje: la carpeta del proyecto no está disponible: {shown_path}"
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(app.composer_text(), "ca2-sin-carpeta");
+    assert!(app.chat().unwrap().messages.is_empty());
+    assert!(core.list_messages(chat.id).await.unwrap().is_empty());
+    assert!(prompts_with(fake, "ca2-sin-carpeta").is_empty());
+}
+
+#[tokio::test]
+async fn hu22_ca5_a_failed_send_gives_the_text_back_to_its_own_chat() {
+    fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let mut ids = Vec::new();
+    for title in ["A", "B"] {
+        let chat = core.create_conversation(None, title.into(), None).await;
+        ids.push(chat.unwrap().id);
+    }
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+
+    // B is open, with nothing typed, when A's send fails.
+    open(&mut app, &ids[0]).await;
+    type_text(&mut app, "esto falla en A");
+    let send = app.update(Message::Send);
+    open(&mut app, &ids[1]).await;
+    run(&mut app, send).await;
+    assert_eq!(app.composer_text().trim(), "");
+    open(&mut app, &ids[0]).await;
+    assert_eq!(app.composer_text().trim(), "esto falla en A");
+
+    // Something typed in A meanwhile is not overwritten.
+    let send = app.update(Message::Send);
+    type_text(&mut app, "otra cosa");
+    open(&mut app, &ids[1]).await;
+    run(&mut app, send).await;
+    open(&mut app, &ids[0]).await;
+    assert_eq!(app.composer_text().trim(), "otra cosa");
+}
+
+#[tokio::test]
+async fn hu22_ca6_a_message_is_not_sent_while_the_history_loads() {
+    let fake = fake();
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "Carga".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
+
+    // Opened twice: both loads must end.
+    let first = app.update(Message::Open(chat.id.clone()));
+    let second = app.update(Message::Open(chat.id.clone()));
+    type_text(&mut app, "ca6-temprano");
+    for load in [first, second] {
+        assert!(!app.can_send());
+        assert!(app.composer_enabled(), "typing is still possible");
+        let send = app.update(Message::Send);
+        assert!(iced_runtime::task::into_stream(send).is_none());
+        assert_eq!(app.composer_text(), "ca6-temprano");
+        run(&mut app, load).await;
+    }
+
+    assert!(app.can_send());
+    let send = app.update(Message::Send);
+    run(&mut app, send).await;
+    assert_eq!(prompts_with(fake, "ca6-temprano").len(), 1);
+    assert_eq!(roles_and_text(&app).len(), 2);
 }
