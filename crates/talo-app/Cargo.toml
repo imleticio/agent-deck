@@ -40,6 +40,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString"] }
 
 [dev-dependencies]
+# Leaves a database as Talo writes it; the same rusqlite as talo-core.
+rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
 # Fake OpenCode server, as in talo-core/tests/core.rs.

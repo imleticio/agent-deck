@@ -59,6 +59,20 @@ descend from it; one that detached from it before (`nohup … &`) is not found.
 Git and GitHub operations are the async functions in `talo_core::git` and
 `talo_core::github`.
 
+## Unseen results
+
+`Conversation::unseen` says how the last reply of a thread ended (`Completed` or `Failed`) until
+`core.mark_seen(conversation_id)`; an interrupted reply is not a result. It is stored
+(`conversations.seen_sequence`, schema version 6), so it survives a restart. The threads of a version
+5 database, agent-deck's or copied from Talo, count as seen. A version of agent-deck before 6 cannot
+open the database any more (`unsupported_schema`), and leaves it as it was.
+
+## List of threads
+
+`services::thread_state` has the rules of the list, pure and with the time as an argument: from the
+`Activity` of a thread, its `State` (`Approval`, `Question`, `Failed`, `Working`, `Done` or idle, by
+priority) with its label, its section and its order (`arrange`).
+
 ## Data folder
 
 `Core::initialize` marks every streaming reply as interrupted, so only one process at a time may

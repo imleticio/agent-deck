@@ -38,11 +38,25 @@ pub enum Icon {
     Check,
     /// `ArrowDown`: to the end of the messages.
     ArrowDown,
+    /// `CircleAlert`: a thread that waits for an approval.
+    Approval,
+    /// `CircleQuestionMark`: a thread that waits for an answer.
+    Question,
+    /// `CircleX`: a result not seen that failed.
+    Failed,
+    /// `LoaderCircle`: a thread that replies.
+    Working,
+    /// `CircleCheck`: a result not seen.
+    Done,
+    /// `ChevronDown`: a section that is open.
+    ChevronDown,
+    /// `ChevronRight`: a folded one.
+    ChevronRight,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 12] = [
+    pub const ALL: [Icon; 19] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -55,6 +69,13 @@ impl Icon {
         Icon::Copy,
         Icon::Check,
         Icon::ArrowDown,
+        Icon::Approval,
+        Icon::Question,
+        Icon::Failed,
+        Icon::Working,
+        Icon::Done,
+        Icon::ChevronDown,
+        Icon::ChevronRight,
     ];
 }
 
@@ -89,6 +110,13 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Copy => (asset!("copy.svg"), Look::AsIs),
         Icon::Check => (asset!("check.svg"), Look::AsIs),
         Icon::ArrowDown => (asset!("arrow-down.svg"), Look::AsIs),
+        Icon::Approval => (asset!("circle-alert.svg"), Look::AsIs),
+        Icon::Question => (asset!("circle-question-mark.svg"), Look::AsIs),
+        Icon::Failed => (asset!("circle-x.svg"), Look::AsIs),
+        Icon::Working => (asset!("loader-circle.svg"), Look::AsIs),
+        Icon::Done => (asset!("circle-check.svg"), Look::AsIs),
+        Icon::ChevronDown => (asset!("chevron-down.svg"), Look::AsIs),
+        Icon::ChevronRight => (asset!("chevron-right.svg"), Look::AsIs),
     }
 }
 

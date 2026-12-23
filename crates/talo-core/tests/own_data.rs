@@ -22,6 +22,16 @@ struct Folders {
 
 const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nhaze";
 
+/// Leaves the database of `talo` as Talo writes it: its schema stops at version 5.
+fn as_talo(talo: &Path) {
+    Connection::open(talo.join("talo.db"))
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE conversations DROP COLUMN seen_sequence; PRAGMA user_version = 5;",
+        )
+        .unwrap();
+}
+
 async fn folders() -> Folders {
     let root = tempdir().unwrap();
     let talo = root.path().join("app.talo.desktop");
@@ -52,6 +62,8 @@ async fn folders() -> Folders {
     core.database()
         .link_session(&chat.id, "claude", "session-1")
         .unwrap();
+    drop(core);
+    as_talo(&talo);
     fs::create_dir(talo.join("backgrounds")).unwrap();
     fs::write(talo.join("backgrounds/haze-1-2.png"), IMAGE).unwrap();
     fs::write(talo.join("preferences.json"), preferences(&talo)).unwrap();
@@ -490,16 +502,19 @@ async fn ca5_a_locked_talo_database_fails_instead_of_waiting_forever() {
 #[tokio::test]
 async fn ca5_a_talo_newer_than_this_app_is_not_copied() {
     let folders = folders().await;
-    Connection::open(folders.talo.join("talo.db"))
-        .unwrap()
-        .pragma_update(None, "user_version", 999)
-        .unwrap();
+    // 6 is agent-deck's own next version: in Talo it would be another change.
+    for version in [6, 999] {
+        Connection::open(folders.talo.join("talo.db"))
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
 
-    assert_eq!(
-        copy(&folders).unwrap_err(),
-        "talo.db: Database schema version 999 is newer than this application"
-    );
-    assert_nothing_copied(&folders);
+        assert_eq!(
+            copy(&folders).unwrap_err(),
+            format!("talo.db: Database schema version {version} is newer than this application")
+        );
+        assert_nothing_copied(&folders);
+    }
 }
 
 #[test]

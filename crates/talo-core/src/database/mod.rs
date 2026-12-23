@@ -9,7 +9,7 @@ use rusqlite::{
 use uuid::Uuid;
 
 use crate::errors::{AppError, AppResult};
-use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project};
+use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project, RunResult};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,13 +18,24 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
     include_str!("migrations/004_conversation_model.sql"),
     include_str!("migrations/005_conversation_branch.sql"),
+    include_str!("migrations/006_seen_results.sql"),
 ];
+
+/// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
+/// reply (`result`) if it is later than what was seen.
+const CONVERSATIONS: &str = "SELECT conversations.*, \
+    (SELECT provider FROM external_sessions WHERE conversation_id = conversations.id \
+        ORDER BY created_at DESC, id DESC LIMIT 1) AS agent_id, \
+    (SELECT status FROM messages WHERE conversation_id = conversations.id \
+        AND role = 'assistant' AND sequence > seen_sequence \
+        ORDER BY sequence DESC LIMIT 1) AS result \
+    FROM conversations";
 
 /// The database file in the data directory.
 pub(crate) const FILE: &str = "talo.db";
@@ -244,6 +255,7 @@ impl Database {
             repository_path: repository_path.map(str::to_owned),
             branch: branch.map(str::to_owned),
             agent_id: None,
+            unseen: None,
         };
         self.connect()?
             .execute(
@@ -264,9 +276,11 @@ impl Database {
 
     pub fn list_conversations(&self, project_id: Option<&str>) -> AppResult<Vec<Conversation>> {
         let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT conversations.*, (SELECT provider FROM external_sessions WHERE conversation_id = conversations.id ORDER BY created_at DESC, id DESC LIMIT 1) AS agent_id FROM conversations WHERE (?1 IS NULL OR project_id = ?1) ORDER BY created_at, id"
-        ).map_err(sql_error)?;
+        let mut statement = connection
+            .prepare(&format!(
+                "{CONVERSATIONS} WHERE (?1 IS NULL OR project_id = ?1) ORDER BY created_at, id"
+            ))
+            .map_err(sql_error)?;
         statement
             .query_map([project_id], conversation_row)
             .map_err(sql_error)?
@@ -277,7 +291,7 @@ impl Database {
     pub fn get_conversation(&self, id: &str) -> AppResult<Conversation> {
         self.connect()?
             .query_row(
-                "SELECT conversations.*, (SELECT provider FROM external_sessions WHERE conversation_id = conversations.id ORDER BY created_at DESC, id DESC LIMIT 1) AS agent_id FROM conversations WHERE id = ?1",
+                &format!("{CONVERSATIONS} WHERE id = ?1"),
                 [id],
                 conversation_row,
             )
@@ -310,6 +324,24 @@ impl Database {
             .execute(
                 "UPDATE conversations SET last_provider_id = ?2, last_model_id = ?3 WHERE id = ?1",
                 params![id, model.map(|model| &model.0), model.map(|model| &model.1)],
+            )
+            .map_err(sql_error)?;
+        if changed == 0 {
+            return Err(not_found("Thread"));
+        }
+        Ok(())
+    }
+
+    /// The results the conversation has now were seen; not the reply being written, if there is one.
+    pub fn mark_seen(&self, id: &str) -> AppResult<()> {
+        let changed = self
+            .connect()?
+            .execute(
+                "UPDATE conversations SET seen_sequence = MAX(seen_sequence, COALESCE( \
+                    (SELECT MAX(sequence) FROM messages \
+                        WHERE conversation_id = ?1 AND status != 'streaming'), 0)) \
+                 WHERE id = ?1",
+                [id],
             )
             .map_err(sql_error)?;
         if changed == 0 {
@@ -488,6 +520,11 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         repository_path: row.get(7)?,
         branch: row.get(8)?,
         agent_id: row.get("agent_id")?,
+        unseen: match row.get::<_, Option<String>>("result")?.as_deref() {
+            Some("completed") => Some(RunResult::Completed),
+            Some("failed") => Some(RunResult::Failed),
+            _ => None,
+        },
     })
 }
 

@@ -151,6 +151,11 @@ pub fn rename_conversation(
     db.rename_conversation(&conversation_id, &required(&title, "title")?)
 }
 
+pub fn mark_seen(db: &Database, conversation_id: String) -> AppResult<()> {
+    id(&conversation_id)?;
+    db.mark_seen(&conversation_id)
+}
+
 pub fn delete_conversation(db: &Database, conversation_id: String) -> AppResult<()> {
     id(&conversation_id)?;
     db.delete_conversation(&conversation_id)
