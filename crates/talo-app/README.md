@@ -233,6 +233,15 @@ and uses dark. The colors, the state colors
   glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
   `min(0.42, empty × 1.25)`; over the glass it stays translucent) and the message field is translucent
   (`background` 18 % in dark, a `foreground` 16 % border, the placeholder in `foreground` 94 %).
+- **Menu bar** ([#37](https://github.com/imleticio/agent-deck/issues/37), macOS): `agent-deck`
+  (`About agent-deck` with the version, `Settings…`, `Hide agent-deck`, `Hide Others`, `Show All`,
+  `Quit agent-deck`), `File` (`New Thread`, `Close Window`), `View` (`Toggle Sidebar`,
+  `Toggle Terminal`) and `Window` (`Minimize`, `Zoom`). Each item does what its button or shortcut
+  does: `Settings…` also closes Settings, and with a question open they do nothing behind it. macOS
+  gives their keys to the menu and not to the window, so each press acts once. While a file dialog is
+  in front only `About agent-deck`, `Quit agent-deck` and macOS's own items work.
+- **Window** (#37): opens at 1100 × 700 and cannot be smaller than 848 × 560, the narrowest sidebar
+  plus the least the chat needs.
 - **Closing** (#28): the window's close button and Cmd+Q (also `Quit` in the menu or the Dock) ask
   first if agents are running or wait for an approval: `2 agents are still working`,
   `Closing agent-deck stops them. Replies so far are kept.`, `Cancel` (or Esc) and `Stop and Close`,
@@ -259,6 +268,7 @@ and uses dark. The colors, the state colors
 | Cmd+N | anywhere | new thread (like the `New thread` row) |
 | Cmd+J | anywhere | shows or hides the terminal |
 | Cmd+B | anywhere | hides or shows the sidebar |
+| Cmd+, | anywhere | opens or closes Settings |
 | Cmd+Shift+S | an open thread (not a focused terminal) | settles it |
 | Cmd+Shift+P | an open thread (not a focused terminal) | pins it, or unpins it |
 | Cmd+C | terminal | copies the selection (without one, nothing) |
@@ -267,9 +277,11 @@ and uses dark. The colors, the state colors
 | Enter, Esc | the title being renamed | saves it, cancels |
 | Esc | `Delete "<title>"?` dialog | cancels the deletion |
 | Cmd+Q | anywhere | closes the app; asks if agents are running |
+| Cmd+H, Cmd+Option+H | anywhere | hides the app, or the others |
+| Cmd+M | anywhere | minimizes the window |
 | Esc | `2 agents are still working` dialog | cancels the close |
 
-Cmd+N, Cmd+J and Cmd+B work only without Shift, Alt or Ctrl, the ones with Shift only without Alt or
+Cmd+N, Cmd+J, Cmd+B and Cmd+, work only without Shift, Alt or Ctrl, the ones with Shift only without Alt or
 Ctrl, and none on key repeat. A click on the
 terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes it back.
 
@@ -321,7 +333,7 @@ cargo test -p talo-app
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
 (`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/rename.rs`, `tests/delete.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
-terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
+terminal tests run `/bin/sh` with `HOME=/var/empty`. `tests/menu_bar.rs` presses the keys of the real menu bar, without a window. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 
 ## Out of scope
