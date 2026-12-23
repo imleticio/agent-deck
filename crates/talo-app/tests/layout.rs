@@ -305,9 +305,9 @@ async fn ca6_the_sidebar_has_no_dead_navigation() {
         assert_eq!(text_at(&app, gone), None, "{gone}");
     }
     for kept in [
-        "New chat",
+        "New thread",
         "No projects yet",
-        "Recent chats",
+        "Threads",
         "Fix the login",
         "Claude · checking",
         "Settings",
@@ -323,7 +323,7 @@ async fn ca6_the_sidebar_has_no_dead_navigation() {
 #[tokio::test]
 async fn ca6_new_chat_or_a_thread_closes_settings() {
     let (_dir, mut app) = with_thread().await;
-    for target in ["New chat", "Fix the login"] {
+    for target in ["New thread", "Fix the login"] {
         update(&mut app, Message::OpenSettings).await;
         assert_eq!(app.screen(), Screen::Settings);
         assert!(text_at(&app, "Haze background").is_some());

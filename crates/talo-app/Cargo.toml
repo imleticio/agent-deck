@@ -29,8 +29,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 serde_json = "1"
 # Native folder picker of the draft's repository control (async, in a Task).
 rfd = "0.18.0"
-# The local hour of the welcome greeting (HU #18 CA2); the same chrono and features as talo-core.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 # The macOS glass (HU #15 CA6): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
 [target.'cfg(target_os = "macos")'.dependencies]

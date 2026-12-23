@@ -49,13 +49,13 @@ fn s6_with_glass_the_window_is_transparent_and_the_sidebar_lets_it_through() {
 fn s6_if_the_glass_cannot_be_installed_the_app_falls_back_to_solid() {
     let (_dir, mut app) = app(Some(Backdrop::Glass));
     let _ = app.update(talo_app::Message::GlassInstalled(Err(
-        "la ventana no es de AppKit".into(),
+        "the window is not an AppKit one".into(),
     )));
     assert_eq!(app.shell_fill(), theme::DARK.sidebar);
     assert_eq!(app.window_style().background_color, theme::DARK.background);
     assert_eq!(
-        glass::failure("la ventana no es de AppKit"),
-        "No se pudo activar el vidrio: la ventana no es de AppKit"
+        glass::failure("the window is not an AppKit one"),
+        "Could not enable the translucent window: the window is not an AppKit one"
     );
 }
 

@@ -62,21 +62,21 @@ fn s3_valid_cwd_pwd_prints_its_absolute_path() {
 #[test]
 fn s3_missing_cwd_shows_the_exact_message_and_does_not_crash() {
     let mut s = spawn("/no/existe/dev/api");
-    assert_eq!(s.grid().row_text(0), "El directorio no existe: /no/existe/dev/api");
+    assert_eq!(s.grid().row_text(0), "The folder does not exist: /no/existe/dev/api");
     assert_eq!(s.grid().row_text(1), "");
     // No shell: typing, output wake-ups and resizes must not panic.
     s.input(b"pwd\r");
     let _ = s.update(Event { id: s.id(), kind: EventKind::Output });
-    assert_eq!(s.grid().row_text(0), "El directorio no existe: /no/existe/dev/api");
+    assert_eq!(s.grid().row_text(0), "The folder does not exist: /no/existe/dev/api");
     assert!(!s.grid().row_text(1).starts_with('/'), "no shell ran pwd");
 }
 
 #[test]
 fn s3_missing_cwd_under_home_shows_the_path_as_given() {
     let mut s = spawn("~/talo-terminal-no-such-dir/api");
-    assert_eq!(s.grid().row_text(0), "El directorio no existe: ~/talo-terminal-no-such-dir/api");
+    assert_eq!(s.grid().row_text(0), "The folder does not exist: ~/talo-terminal-no-such-dir/api");
     let _ = s.update(Event { id: s.id(), kind: EventKind::Output });
-    assert_eq!(s.grid().row_text(0), "El directorio no existe: ~/talo-terminal-no-such-dir/api");
+    assert_eq!(s.grid().row_text(0), "The folder does not exist: ~/talo-terminal-no-such-dir/api");
 }
 
 #[test]

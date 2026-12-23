@@ -421,13 +421,6 @@ pub fn glow_mask(x: f32, y: f32, height: f32) -> f32 {
     1.0 - layers.iter().map(|a| 1.0 - a).product::<f32>()
 }
 
-/// The welcome's accent letters with a haze: Talo clips a 165deg gradient of `foreground` 98 %
-/// (at 10 %) to 65 % (at 90 %) to each letter. iced text has no gradient fill, so each letter
-/// takes the gradient's middle.
-pub fn welcome_accent_alpha() -> f32 {
-    gradient(0.5, &[(0.1, 0.98), (0.9, 0.65)])
-}
-
 /// The opacity that, blended in linear space as iced does, darkens a light color over a dark one
 /// about as much as `a` does in CSS (sRGB): `1 − (1 − a)^2.2`.
 pub fn linear_alpha(a: f32) -> f32 {

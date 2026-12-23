@@ -48,7 +48,7 @@ async fn ca10_an_opencode_chat_stays_with_opencode_and_says_that_version_2_is_no
         .unwrap_err();
 
     assert_eq!(error.kind, "unsupported", "{error}");
-    assert!(error.message.contains("Start a new chat"), "{error}");
+    assert!(error.message.contains("Start a new thread"), "{error}");
     assert!(db.list_messages(&chat.id).unwrap().is_empty());
     assert!(!bin.path().join("claude.ran").exists());
 }

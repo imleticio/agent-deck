@@ -380,7 +380,7 @@ async fn hu45_ca4_several_lines_ask_first_and_cancel_or_esc_send_nothing() {
     pump.send(&mut app, cancel);
     assert_eq!(asks(&app, &chat), None);
 
-    // Esc, with the keyboard elsewhere (the message field maps it to `Stop` too).
+    // Esc, with the keyboard elsewhere (the message field sends it too).
     paste(&mut pump, &mut app, id, "ls\n");
     assert_eq!(asks(&app, &chat).as_deref(), Some("Paste 1 line?"));
     pump.send(
@@ -390,7 +390,7 @@ async fn hu45_ca4_several_lines_ask_first_and_cancel_or_esc_send_nothing() {
             kind: EventKind::Blur,
         }),
     );
-    pump.send(&mut app, Message::Stop);
+    pump.send(&mut app, Message::Escape);
     assert_eq!(asks(&app, &chat), None);
 
     type_into(&mut pump, &mut app, id, "end");

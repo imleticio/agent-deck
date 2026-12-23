@@ -92,7 +92,7 @@ pub struct ShellError {
 
 impl std::fmt::Display for ShellError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "No se pudo iniciar la shell: {}: {}", self.shell, self.reason)
+        write!(f, "Could not start the shell: {}: {}", self.shell, self.reason)
     }
 }
 

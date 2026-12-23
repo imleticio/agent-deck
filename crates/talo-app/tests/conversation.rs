@@ -5,7 +5,7 @@ mod common;
 use std::process::Command;
 
 use common::{boot, run};
-use talo_app::{App, Message, location, role_label, status_label};
+use talo_app::{App, Message, MessageLayout, location, message_layout, status_label};
 use talo_core::Core;
 use talo_core::models::{Conversation, Message as ChatMessage, MessageRole, MessageStatus};
 use tempfile::tempdir;
@@ -28,7 +28,7 @@ async fn open(app: &mut App, id: &str) {
     run(app, task).await;
 }
 
-fn shown(app: &App) -> Vec<(i64, &'static str, &str, Option<&'static str>)> {
+fn shown(app: &App) -> Vec<(i64, MessageLayout, &str, Option<&'static str>)> {
     app.chat()
         .expect("a conversation is open")
         .messages
@@ -36,7 +36,7 @@ fn shown(app: &App) -> Vec<(i64, &'static str, &str, Option<&'static str>)> {
         .map(|message| {
             (
                 message.sequence,
-                role_label(message.role),
+                message_layout(message.role),
                 message.content.as_str(),
                 status_label(message.status),
             )
@@ -111,17 +111,20 @@ async fn s2_opening_a_conversation_shows_its_messages_by_sequence_with_roles_and
     assert_eq!(
         shown(&app),
         vec![
-            (1, "Tú", "hola", None),
-            (2, "Asistente", "buenas", None),
-            (3, "Tú", "¿y?", None),
-            (4, "Asistente", "a medias", Some("Interrumpido")),
+            (1, MessageLayout::Bubble, "hola", None),
+            (2, MessageLayout::Prose, "buenas", None),
+            (3, MessageLayout::Bubble, "¿y?", None),
+            (4, MessageLayout::Prose, "a medias", Some("Interrupted")),
         ]
     );
     assert_eq!(app.selected(), Some(chat.id.as_str()));
 
     // Opening another conversation replaces the panel.
     open(&mut app, &other.id).await;
-    assert_eq!(shown(&app), vec![(1, "Tú", "no soy de Charla", None)]);
+    assert_eq!(
+        shown(&app),
+        vec![(1, MessageLayout::Bubble, "no soy de Charla", None)]
+    );
     assert_eq!(app.selected(), Some(other.id.as_str()));
 }
 
@@ -261,7 +264,7 @@ async fn s2_a_conversation_that_cannot_be_loaded_shows_the_error() {
         .as_deref()
         .expect("the panel shows an error");
     assert!(
-        error.starts_with("No se pudieron cargar los mensajes: "),
+        error.starts_with("Could not load the messages: "),
         "error: {error}"
     );
     assert!(open_chat.messages.is_empty());

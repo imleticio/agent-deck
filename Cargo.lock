@@ -3849,7 +3849,6 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "axum",
- "chrono",
  "iced",
  "iced_runtime",
  "iced_test",

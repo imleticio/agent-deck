@@ -54,7 +54,7 @@ impl Scope {
 impl fmt::Display for Scope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Scope::All => "Before and during conversations",
+            Scope::All => "Before and during threads",
             Scope::Empty => "Only before messages",
         })
     }

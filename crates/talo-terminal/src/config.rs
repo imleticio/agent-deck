@@ -59,7 +59,7 @@ pub struct Config {
     pub selection_foreground: Setting<Option<Rgb>>,
     /// 256 entries.
     pub palette: Vec<Setting<Rgb>>,
-    /// `Valor inválido en <archivo>:<línea>: <clave> = <valor>` per bad value.
+    /// `Invalid value in <file>:<line>: <key> = <value>` per bad value.
     pub warnings: Vec<String>,
 }
 
@@ -338,7 +338,7 @@ impl Loader {
             // A bad palette line names no entry we could reset.
             _ => {}
         }
-        c.warnings.push(format!("Valor inválido en {source}: {shown}"));
+        c.warnings.push(format!("Invalid value in {source}: {shown}"));
     }
 }
 

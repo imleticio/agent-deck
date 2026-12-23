@@ -45,7 +45,7 @@ pub const TINT: Color = Color::from_rgba8(0, 0, 0, 0.85);
 
 /// The stderr line when the glass could not be put in (the app then stays solid).
 pub fn failure(reason: &str) -> String {
-    format!("No se pudo activar el vidrio: {reason}")
+    format!("Could not enable the translucent window: {reason}")
 }
 
 /// Identifier of the effect view, as Talo's `BACKING_ID`: a second install finds it and adds
@@ -80,19 +80,19 @@ pub fn install(window: &dyn iced::window::Window) -> Result<(), String> {
     };
     use objc2_foundation::NSString;
 
-    let mtm = MainThreadMarker::new().ok_or("no corre en el hilo principal")?;
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
     let handle = window.window_handle().map_err(|error| error.to_string())?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return Err("la ventana no es de AppKit".into());
+        return Err("the window is not an AppKit one".into());
     };
     // SAFETY: an AppKit window handle's `ns_view` is a live `NSView` while the handle is borrowed.
     let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
     let content = view
         .window()
         .and_then(|window| window.contentView())
-        .ok_or("la ventana no tiene vista de contenido")?;
+        .ok_or("the window has no content view")?;
     // SAFETY: plain AppKit getter on the main thread.
-    let frame = unsafe { content.superview() }.ok_or("la ventana no tiene vista de marco")?;
+    let frame = unsafe { content.superview() }.ok_or("the window has no frame view")?;
     let identifier = NSString::from_str(BACKING_ID);
     if frame
         .subviews()
@@ -115,5 +115,5 @@ pub fn install(window: &dyn iced::window::Window) -> Result<(), String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn install(_window: &dyn iced::window::Window) -> Result<(), String> {
-    Err("solo en macOS".into())
+    Err("only on macOS".into())
 }

@@ -183,7 +183,7 @@ async fn ca8_stopping_drops_the_approval_and_the_chat_goes_on() {
     assert!(!app.is_running());
     let last = app.chat().unwrap().messages.last().unwrap().clone();
     assert_eq!(last.content, "Voy a probar.");
-    assert_eq!(status_label(last.status), Some("Interrumpido"));
+    assert_eq!(status_label(last.status), Some("Interrupted"));
     let again = start(&mut app, "hola");
     finish(&mut app, again).await;
     assert_eq!(reply(&app), "Hola mundo");

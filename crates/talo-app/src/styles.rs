@@ -272,8 +272,8 @@ pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::
     }
 }
 
-/// The round send / stop button: a 30 pt `foreground` circle with a `background` glyph
-/// (Talo's `bg-foreground text-background`), faded when disabled.
+/// The round send button: a 32 px `foreground` circle with a `background` glyph, faded when
+/// disabled.
 pub fn send(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let fade = match status {
@@ -284,7 +284,24 @@ pub fn send(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::S
         button::Style {
             background: Some(mix(composer_fill(p), p.foreground, fade).into()),
             text_color: p.background,
-            border: border::rounded(15),
+            border: border::rounded(16),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The round button that stops the reply: a red 32 px circle with a white square.
+pub fn stop(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let fade = match status {
+            button::Status::Hovered | button::Status::Pressed => 0.9,
+            button::Status::Active | button::Status::Disabled => 1.0,
+        };
+        button::Style {
+            background: Some(mix(composer_fill(p), p.destructive, fade).into()),
+            text_color: Color::WHITE,
+            border: border::rounded(16),
             shadow: Shadow::default(),
             snap: true,
         }
@@ -347,12 +364,12 @@ pub fn composer_card(
     }
 }
 
-/// My message: `secondary` at 78 %, a `foreground` 9 % border, radius `xl`.
+/// My message: `secondary` at 78 %, a `foreground` 9 % border, radius `2xl`.
 pub fn bubble(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
         background: Some(mix(p.background, p.secondary, 0.78).into()),
-        border: border::rounded(RADIUS_XL)
+        border: border::rounded(RADIUS_2XL)
             .width(1)
             .color(mix(p.background, p.foreground, 0.09)),
         shadow: Shadow {
@@ -364,12 +381,14 @@ pub fn bubble(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A code block of a reply: `foreground` at 5 %, radius 12 (Talo's `.chat-code-block`, 0.75rem).
+/// A code block of a reply: `foreground` at 5 %, a 1 px `border`, radius 8.
 pub fn code_block(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
         background: Some(mix(p.background, p.foreground, 0.05).into()),
-        border: border::rounded(12),
+        border: border::rounded(RADIUS)
+            .width(1)
+            .color(over(p.background, p.border)),
         ..container::Style::default()
     }
 }

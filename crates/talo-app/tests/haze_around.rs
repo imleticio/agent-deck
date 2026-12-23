@@ -1,5 +1,5 @@
 //! HU #20 CA6: the haze around the card. The sidebar glow (Talo's
-//! `.talo-sidebar[data-has-haze]::before`), the translucent composer and the welcome colors
+//! `.talo-sidebar[data-has-haze]::before`), and the translucent composer
 //! (`.haze-pane[data-has-haze] …`): their decisions and numbers, through `App::update` and
 //! `talo_app::haze`, without a window.
 
@@ -47,10 +47,7 @@ fn s6_the_glow_masks_are_talos_three_radial_gradients() {
 }
 
 #[test]
-fn s6_welcome_and_composer_numbers() {
-    // The 165deg gradient of 98 % (at 10 %) to 65 % (at 90 %) `foreground`, at its middle:
-    // iced text has no gradient fill, so each letter gets the gradient's middle.
-    assert!(close(haze::welcome_accent_alpha(), 0.815, 1e-6));
+fn s6_composer_numbers() {
     // An sRGB opacity as iced's linear blending needs it over a dark color: 1 − (1 − a)^2.2.
     assert!(close(haze::linear_alpha(0.18), 0.3536, 1e-3));
     assert_eq!(haze::linear_alpha(0.0), 0.0);

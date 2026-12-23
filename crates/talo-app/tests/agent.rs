@@ -174,10 +174,10 @@ fn shown(app: &App) -> Vec<(MessageRole, String, MessageStatus)> {
         .collect()
 }
 
-fn roles_and_text(app: &App) -> Vec<(&'static str, String)> {
+fn roles_and_text(app: &App) -> Vec<(talo_app::MessageLayout, String)> {
     shown(app)
         .into_iter()
-        .map(|(role, content, _)| (talo_app::role_label(role), content))
+        .map(|(role, content, _)| (talo_app::message_layout(role), content))
         .collect()
 }
 
@@ -207,7 +207,10 @@ async fn s3_sending_shows_my_message_at_once_streams_the_reply_and_keeps_both_sa
     // My message is shown before anything comes back, and the reply starts empty.
     assert_eq!(
         roles_and_text(&app),
-        vec![("Tú", "hola".into()), ("Asistente", String::new())]
+        vec![
+            (talo_app::MessageLayout::Bubble, "hola".into()),
+            (talo_app::MessageLayout::Prose, String::new())
+        ]
     );
     assert_eq!(app.composer_text(), "");
     assert!(app.is_running());
@@ -300,7 +303,7 @@ async fn s3_stop_cancels_the_run_and_leaves_the_reply_interrupted() {
     assert_eq!(app.chat().unwrap().error, None);
     let reply = app.chat().unwrap().messages.last().unwrap().clone();
     assert_eq!(reply.content, "Pensando");
-    assert_eq!(status_label(reply.status), Some("Interrumpido"));
+    assert_eq!(status_label(reply.status), Some("Interrupted"));
     let saved = core.list_messages(chat.id.clone()).await.unwrap();
     assert_eq!(saved.last().unwrap().status, MessageStatus::Interrupted);
 }
@@ -365,7 +368,7 @@ fn press(named: key::Named, modifiers: Modifiers) -> KeyPress {
 }
 
 #[test]
-fn s3_enter_sends_shift_enter_adds_a_line_and_escape_stops() {
+fn s3_enter_sends_shift_enter_adds_a_line_and_escape_is_its_own_message() {
     assert!(matches!(
         composer_binding(press(key::Named::Enter, Modifiers::empty())),
         Some(Binding::Custom(Message::Send))
@@ -376,7 +379,7 @@ fn s3_enter_sends_shift_enter_adds_a_line_and_escape_stops() {
     ));
     assert!(matches!(
         composer_binding(press(key::Named::Escape, Modifiers::empty())),
-        Some(Binding::Custom(Message::Stop))
+        Some(Binding::Custom(Message::Escape))
     ));
 }
 
@@ -399,7 +402,7 @@ async fn start_slow_run(
 }
 
 #[tokio::test]
-async fn s3_while_running_the_field_stays_enabled_esc_stops_and_enter_does_not_send() {
+async fn hu27_ca5_ca6_esc_stops_the_reply_only_with_an_empty_field() {
     let fake = fake();
     let dir = tempdir().unwrap();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();
@@ -422,7 +425,7 @@ async fn s3_while_running_the_field_stays_enabled_esc_stops_and_enter_does_not_s
     assert_eq!(shown(&app).len(), before);
     assert_eq!(app.composer_text(), "siguiente");
 
-    // Esc, in the focused field or anywhere in the window, is Stop, and Stop cancels.
+    // Esc is the same in the focused field and anywhere in the window.
     let esc = KeyPress {
         key: Key::Named(key::Named::Escape),
         modified_key: Key::Named(key::Named::Escape),
@@ -434,7 +437,7 @@ async fn s3_while_running_the_field_stays_enabled_esc_stops_and_enter_does_not_s
     let Some(Binding::Custom(in_field)) = composer_binding(esc) else {
         panic!("Esc in the field is a message");
     };
-    assert!(matches!(in_field, Message::Stop));
+    assert!(matches!(in_field, Message::Escape));
     let window_esc = iced::keyboard::Event::KeyPressed {
         key: Key::Named(key::Named::Escape),
         modified_key: Key::Named(key::Named::Escape),
@@ -444,8 +447,18 @@ async fn s3_while_running_the_field_stays_enabled_esc_stops_and_enter_does_not_s
         text: None,
         repeat: false,
     };
-    assert!(matches!(shortcut(window_esc), Some(Message::Stop)));
-    let cancel = app.update(in_field);
+    assert!(matches!(shortcut(window_esc), Some(Message::Escape)));
+
+    // CA5: with text in the field the reply goes on and the text stays.
+    let nothing = app.update(in_field);
+    assert!(iced_runtime::task::into_stream(nothing).is_none());
+    assert!(app.is_running());
+    assert_eq!(app.composer_text(), "siguiente");
+
+    // CA6: a field with only spaces is empty, so Esc stops the reply.
+    let _ = app.update(Message::Edit(text_editor::Action::SelectAll));
+    type_text(&mut app, "  \n ");
+    let cancel = app.update(Message::Escape);
     run(&mut app, cancel).await;
     while let Some(message) = sending.next().await {
         follow_up.push(app.update(message));
@@ -457,7 +470,9 @@ async fn s3_while_running_the_field_stays_enabled_esc_stops_and_enter_does_not_s
     let session = core.agents().get_session(chat.id.clone()).await.unwrap();
     assert!(fake.aborted.lock().unwrap().contains(&session.external_id));
     assert!(!app.is_running());
-    assert_eq!(app.composer_text(), "siguiente");
+    let reply = app.chat().unwrap().messages.last().unwrap();
+    assert_eq!(reply.content, "Pensando");
+    assert_eq!(status_label(reply.status), Some("Interrupted"));
 }
 
 #[tokio::test]
@@ -486,7 +501,7 @@ async fn s3_a_failed_send_gives_the_text_back_and_shows_the_error() {
         .clone()
         .expect("the error is shown");
     assert!(
-        error.starts_with("No se pudo enviar el mensaje: "),
+        error.starts_with("Could not send the message: "),
         "error: {error}"
     );
 }
@@ -508,7 +523,7 @@ async fn s3_esc_in_a_focused_terminal_goes_to_the_shell_not_to_stop() {
     let _terminal = app.update(Message::ToggleTerminal);
     let session = app.terminal(&chat.id).unwrap().id();
     assert!(app.terminal(&chat.id).unwrap().is_focused());
-    let stop = app.update(Message::Stop);
+    let stop = app.update(Message::Escape);
     assert!(iced_runtime::task::into_stream(stop).is_none());
     assert!(app.is_running());
 
@@ -517,7 +532,7 @@ async fn s3_esc_in_a_focused_terminal_goes_to_the_shell_not_to_stop() {
         id: session,
         kind: talo_terminal::EventKind::Blur,
     }));
-    let cancel = app.update(Message::Stop);
+    let cancel = app.update(Message::Escape);
     run(&mut app, cancel).await;
     while let Some(message) = sending.next().await {
         follow_up.push(app.update(message));
@@ -539,12 +554,11 @@ async fn s4_the_send_button_turns_into_stop_while_the_reply_runs() {
         .unwrap();
     let mut app = boot_with_agent_check(dir.path().to_path_buf()).await;
     open(&mut app, &chat.id).await;
+    type_text(&mut app, "algo lento");
     assert_eq!(
         app.composer_action(),
         talo_app::ComposerAction::Send { enabled: true }
     );
-
-    type_text(&mut app, "algo lento");
     let mut sending = outputs(app.update(Message::Send));
     let mut follow_up = Vec::new();
     while shown(&app).last().unwrap().1 != "Pensando" {
@@ -556,7 +570,16 @@ async fn s4_the_send_button_turns_into_stop_while_the_reply_runs() {
     }
     assert_eq!(app.composer_action(), talo_app::ComposerAction::Stop);
 
-    let cancel = app.update(Message::Stop);
+    // HU #27 CA4: the red circle takes its place, and it stops the reply with text written too.
+    type_text(&mut app, "luego corre los tests");
+    let mut screen = iced_test::simulator(app.view());
+    let action = || iced_test::selector::id("composer-action");
+    let circle = screen.find(action()).unwrap().bounds();
+    assert_eq!((circle.width, circle.height), (32.0, 32.0));
+    screen.click(action()).unwrap();
+    let mut clicked: Vec<Message> = screen.into_messages().collect();
+    assert!(matches!(clicked[..], [Message::Stop]));
+    let cancel = app.update(clicked.remove(0));
     run(&mut app, cancel).await;
     while let Some(message) = sending.next().await {
         follow_up.push(app.update(message));
@@ -568,6 +591,7 @@ async fn s4_the_send_button_turns_into_stop_while_the_reply_runs() {
         app.composer_action(),
         talo_app::ComposerAction::Send { enabled: true }
     );
+    assert_eq!(app.composer_text(), "luego corre los tests");
 }
 
 /// A git repo on branch `main` with one commit.
@@ -651,7 +675,7 @@ async fn ca4_ca5_the_first_send_of_a_draft_creates_the_conversation_and_streams_
         std::path::Path::new(&root).canonicalize().unwrap(),
         repo.path().canonicalize().unwrap()
     );
-    // Open, highlighted and first in `Recent chats`.
+    // Open, highlighted and first in `Threads`.
     assert_eq!(app.selected(), Some(chat.conversation.id.as_str()));
     let recent: Vec<&str> = app
         .sidebar()
@@ -803,7 +827,7 @@ async fn hu22_ca2_a_missing_folder_saves_and_sends_nothing_and_gives_the_text_ba
         app.chat().unwrap().error.as_deref(),
         Some(
             format!(
-                "No se pudo enviar el mensaje: la carpeta del proyecto no está disponible: {shown_path}"
+                "Could not send the message: the project folder is not available: {shown_path}"
             )
             .as_str()
         )

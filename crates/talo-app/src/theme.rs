@@ -143,7 +143,7 @@ impl Mode {
 }
 
 /// The mode for the value of `TALO_THEME`: unset → dark, `light`, `dark`; anything else → dark
-/// plus the warning to print on stderr, `Tema desconocido: <valor>. Usá light o dark`.
+/// plus the warning to print on stderr, `Unknown theme: <valor>. Use light or dark`.
 pub fn mode_from_env(value: Option<&OsStr>) -> (Mode, Option<String>) {
     let Some(value) = value else {
         return (Mode::default(), None);
@@ -154,7 +154,7 @@ pub fn mode_from_env(value: Option<&OsStr>) -> (Mode, Option<String>) {
         _ => (
             Mode::default(),
             Some(format!(
-                "Tema desconocido: {}. Usá light o dark",
+                "Unknown theme: {}. Use light or dark",
                 value.to_string_lossy()
             )),
         ),
