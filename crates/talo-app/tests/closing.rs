@@ -354,6 +354,34 @@ async fn ca7_it_does_not_close_when_the_last_agent_fails_while_it_asks() {
     assert_eq!(app.composer_text().trim(), "muere");
 }
 
+/// The text of the first is still in its field when the second ends well, so the app stays open,
+/// also if closing was asked again meanwhile.
+#[tokio::test]
+async fn ca7_it_does_not_close_when_an_agent_failed_and_the_last_one_ends_well() {
+    let _alone = alone().await;
+    let (_dir, mut app, ids) = chats(&["A", "B"]).await;
+    open(&mut app, &ids[0]).await;
+    let failing = start(&mut app, "muere");
+    open(&mut app, &ids[1]).await;
+    let ending = start(&mut app, "hola");
+    close(&mut app).await;
+    assert!(shows(&app, "2 agents are still working"));
+    finish(&mut app, failing).await;
+    assert!(shows(&app, "1 agent is still working"));
+    close(&mut app).await;
+    finish(&mut app, ending).await;
+    assert!(!app.exiting());
+    assert!(!shows(&app, "Stop and Close"));
+    open(&mut app, &ids[0]).await;
+    assert_eq!(app.composer_text().trim(), "muere");
+    // What was given back does not count for the next question.
+    open(&mut app, &ids[1]).await;
+    let sending = start(&mut app, "hola");
+    close(&mut app).await;
+    finish(&mut app, sending).await;
+    assert!(app.exiting());
+}
+
 /// Every reply ended, but what the agents left is still being stopped: quitting has to wait.
 #[tokio::test]
 async fn ca8_quitting_again_waits_until_the_agents_are_stopped() {

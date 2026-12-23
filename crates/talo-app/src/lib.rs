@@ -546,6 +546,8 @@ pub struct App {
     unsaved: bool,
     /// The question before closing with agents running, or their end.
     close: Option<close_dialog::Step>,
+    /// Since that question opened, a message was given back to its field: the app stays open.
+    given_back: bool,
     /// The window asked to close: exit once the pending write ends.
     closing: bool,
     exiting: bool,
@@ -651,6 +653,7 @@ impl App {
             sidebar_size: None,
             unsaved: false,
             close: None,
+            given_back: false,
             closing: false,
             exiting: false,
             haze_source: None,
@@ -1305,12 +1308,14 @@ impl App {
     }
 
     /// Goes on with the closing, if there is one, when an agent ended or could not begin.
-    /// `given_back`: its message is in the field again, so the app stays open with it if it can.
+    /// `given_back`: its message is in the field again, so the app stays open with it if it can,
+    /// also when others end well after it.
     fn agent_ended(&mut self, given_back: bool) -> Task<Message> {
+        self.given_back |= given_back;
         match self.close {
             Some(close_dialog::Step::Asking) if self.working() == 0 => {
                 // Nothing is left to ask about.
-                if given_back {
+                if self.given_back {
                     self.close = None;
                     return Task::none();
                 }
@@ -1339,6 +1344,10 @@ impl App {
             return self.leave();
         }
         self.closing = false;
+        // Asked again while it asks: what was given back meanwhile still counts.
+        if self.close.is_none() {
+            self.given_back = false;
+        }
         self.close = Some(close_dialog::Step::Asking);
         // Esc and the rest of the keys are for the question.
         for session in self.terminals.values_mut() {
