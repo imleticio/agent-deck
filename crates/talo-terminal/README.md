@@ -12,8 +12,9 @@ Ghostty's config, with overrides in the `[terminal]` section of `~/.config/agent
   PTY is read on its own thread, and the task wakes the session when output arrives.
 - `terminal_view(&session) -> Element<Event>` draws the session. It fills the space its container
   gives it and resizes the grid and PTY to that space, not to the window.
-- `session.update(event) -> Task<Event>` handles the events of this session (output, keys, wheel,
-  resize, focus) and ignores those of other sessions, so you can pass every event to every session.
+- `session.update(event) -> Task<Event>` handles the events of this session (output, keys, mouse,
+  wheel, paste, resize, focus) and ignores those of other sessions, so you can pass every event to
+  every session. Run the task it returns: it also reads and writes the clipboard.
 - `SessionOptions`: `shell` (default `$SHELL`), `args` (default `-l`), `cwd`, `cols`/`rows` (the grid
   until the widget is laid out) and `config`.
   - `cwd: None` starts in `$HOME`. A leading `~` is expanded to `$HOME`.
@@ -24,6 +25,10 @@ Ghostty's config, with overrides in the `[terminal]` section of `~/.config/agent
   unfocus all but one with `set_focused(false)`. A click on a widget focuses its session and blurs the
   others. An unfocused terminal draws a hollow cursor.
 - `session.is_closed()`: the shell exited and all its output was shown.
+- `session.pending_paste() -> Option<&PastedText>`: a paste that waits for the user's answer. Show
+  how many `lines()` it has and send `EventKind::ConfirmPaste` or `EventKind::CancelPaste` to the
+  session. **An app that never answers leaves the terminal without keyboard** (only Esc works, and
+  cancels).
 
 ```rust
 use iced::{Element, Task};
@@ -51,6 +56,25 @@ fn main() -> iced::Result {
 }
 ```
 
+## Mouse and clipboard
+
+- **Select**: drag, double click (word) or triple click (line); a click removes the selection, and so
+  does typing. Past the top or bottom edge the view scrolls and the selection goes on. The colors are
+  Ghostty's `selection-background` and `selection-foreground`; the one that is not set comes from
+  swapping the text's color and its background.
+- **Copy**: Cmd+C, without the blanks at the end of each line and with the lines split by the width
+  joined. Without a selection it does nothing. Ctrl+C always goes to the program.
+- **Paste**: Cmd+V, in one piece. Control characters other than tab and line breaks become spaces. A
+  program with bracketed paste (mode 2004) gets the text between `\e[200~` and `\e[201~`; for another
+  one, a text with a line break waits in `pending_paste()`.
+- **Wheel**: a program that asked for the mouse gets it, one event per notch (or per row, with a
+  trackpad); another one on the alternate screen (`less`) gets three arrows per notch; otherwise it
+  moves the scrollback.
+- **Mouse in programs**: one that asked for it (`htop`, `vim` with `:set mouse=a`) gets clicks and
+  drags of the left, middle and right buttons. With Shift, a drag selects and the program gets
+  nothing.
+- Once the shell exits, the text can still be selected and copied, whatever modes the program left on.
+
 ## Examples
 
 ```sh
@@ -65,7 +89,8 @@ measurements.
 ## Tests
 
 `cargo test -p talo-terminal` runs headless: the shell, the PTY, the emulator and the grid, without a
-window. The `--print-config` tests build the `standalone` example themselves. What the terminal looks
+window. They never touch the clipboard: the text goes in and out as events and tasks. The
+`--print-config` tests build the `standalone` example themselves. What the terminal looks
 like is checked by hand, see `spike/terminal-render/NOTAS.md`.
 
 ## Out of scope
@@ -77,4 +102,5 @@ like is checked by hand, see `spike/terminal-render/NOTAS.md`.
 - The optimizations listed under "Cambiar" in `spike/terminal-render/NOTAS.md`: sync tied to the
   display refresh, quad cache, avoiding the grid clone, an embedded font, and the `xterm-ghostty`
   terminfo.
-- Tabs, configurable splits, selection, copy and paste, search.
+- Tabs, configurable splits, search, links, rectangular selection, copy on select, and programs
+  writing the clipboard (OSC 52, ignored).

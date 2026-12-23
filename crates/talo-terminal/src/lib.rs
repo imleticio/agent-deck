@@ -8,10 +8,14 @@
 
 pub mod config;
 pub mod keys;
+pub mod paste;
+pub mod pointer;
 pub mod pty;
 pub mod render;
 pub mod session;
 pub mod term;
 pub mod widget;
 
+pub use paste::PastedText;
+pub use pointer::{MouseAction, MouseInput};
 pub use widget::{Event, EventKind, SessionId, SessionOptions, TerminalSession, terminal_view};

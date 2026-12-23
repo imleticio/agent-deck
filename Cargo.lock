@@ -3893,6 +3893,7 @@ dependencies = [
  "cryoglyph",
  "ghostty-vt",
  "iced",
+ "iced_runtime",
  "portable-pty",
 ]
 

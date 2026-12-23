@@ -20,3 +20,7 @@ portable-pty = "0.9.0"
 iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool"] }
 # cryoglyph: iced's glyphon fork on wgpu 27, the wgpu iced 0.14 uses.
 cryoglyph = "0.1.0"
+
+[dev-dependencies]
+# Reads what a session asks of the clipboard in tests (iced does not re-export it).
+iced_runtime = "0.14.0"

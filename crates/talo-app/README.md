@@ -123,7 +123,12 @@ palette (dark by default, whatever macOS's appearance); another value prints
   write running) and then exits.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
   `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
-  another one. If the shell exits, Cmd+J twice starts a new one.
+  another one. If the shell exits, Cmd+J twice starts a new one. Text is selected with the mouse and
+  copied and pasted with Cmd+C and Cmd+V
+  ([#45](https://github.com/imleticio/agent-deck/issues/45)); programs that ask for the mouse get it,
+  and Shift selects in them ([details](../talo-terminal/README.md#mouse-and-clipboard)). Pasting
+  several lines, or one with its line break, into a program without bracketed paste asks first:
+  `Paste 3 lines?`, `Each line may run as a command.`, `Cancel` (or Esc) and `Paste`.
 
 ## Shortcuts
 
@@ -135,6 +140,9 @@ palette (dark by default, whatever macOS's appearance); another value prints
 | Cmd+N | anywhere | new chat (the draft, like the `New chat` row) |
 | Cmd+J | anywhere | shows or hides the terminal |
 | Cmd+B | anywhere | hides or shows the sidebar |
+| Cmd+C | terminal | copies the selection (without one, nothing) |
+| Cmd+V | terminal | pastes |
+| Esc | `Paste 3 lines?` dialog | cancels the paste |
 
 Cmd+N, Cmd+J and Cmd+B work only without Shift, Alt or Ctrl, and not on key repeat. A click on the
 terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes it back.
@@ -156,6 +164,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - Each live terminal costs about 44 MB (its own font system and glyph atlas, see
   `odd/tasks/hu-12-talo-terminal.md` L12). Terminals live until the app exits.
 - The terminal panel is shown or hidden for every conversation at once, with a fixed height.
+- The terminal has no search, no rectangular selection and no clickable links, and programs cannot
+  write the clipboard (OSC 52).
 
 ## Tests
 
