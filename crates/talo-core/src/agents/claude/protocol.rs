@@ -24,7 +24,7 @@ pub(super) enum Output {
     /// An event of the reply; text carries the id of its block.
     Event {
         part: Option<String>,
-        event: AgentEvent,
+        event: Box<AgentEvent>,
     },
     /// Claude asks something and waits for the answer.
     Request { id: String, request: Value },
@@ -144,7 +144,7 @@ impl Translator {
         self.part = Some(part.clone());
         vec![Output::Event {
             part: Some(part),
-            event: AgentEvent::Delta { text },
+            event: Box::new(AgentEvent::Delta { text }),
         }]
     }
 
@@ -279,7 +279,8 @@ impl Translator {
         &mut self.tasks[index]
     }
 
-    /// What `subagent` does is not told, only the files that it, or one of its own, changed.
+    /// What `subagent` does is not told, only the files that it, or one of its own, changed, and how
+    /// what the user approved ended.
     fn nested(&mut self, subagent: &str, message: &Value) -> Vec<Output> {
         let shown = self.nested_agents.get(subagent).cloned();
         let subagent = shown.as_deref().unwrap_or(subagent);
@@ -305,6 +306,10 @@ impl Translator {
                     {
                         files.push(path);
                         outputs.push(event(tool.clone()));
+                    }
+                    // It has its own row since it was approved.
+                    if self.tools.contains_key(id) {
+                        outputs.extend(self.tool_result(block, &Value::Null).map(event));
                     }
                 }
                 _ => {}
@@ -343,7 +348,7 @@ impl Translator {
     ) -> Vec<AgentEvent> {
         let tool_id = string(&request["tool_use_id"]);
         let choices = match answer {
-            Answer::Approve => return Vec::new(),
+            Answer::Approve => return vec![self.approved(tool_id, request)],
             Answer::Decline => return vec![self.declined(tool_id, request)],
             Answer::Choices(choices) => Some(choices),
             Answer::Skip => None,
@@ -361,13 +366,20 @@ impl Translator {
             .collect()
     }
 
+    /// The tool of an approved request. One of a subagent has a row from now on: the user has to
+    /// find what they approved.
+    fn approved(&mut self, tool_id: String, request: &Value) -> AgentEvent {
+        let nested = requested(&tool_id, request);
+        let tool = self.tools.entry(tool_id).or_insert(nested);
+        if let AgentEvent::Tool { approved, .. } = tool {
+            *approved = true;
+        }
+        tool.clone()
+    }
+
     /// The tool of a declined request. One of a subagent had no row until now.
     fn declined(&mut self, tool_id: String, request: &Value) -> AgentEvent {
-        let mut nested = tool(&json!({
-            "id": tool_id,
-            "name": request["tool_name"],
-            "input": request["input"],
-        }));
+        let mut nested = requested(&tool_id, request);
         let tool = self.tools.get_mut(&tool_id).unwrap_or(&mut nested);
         if let AgentEvent::Tool { state, .. } = tool {
             *state = "declined".into();
@@ -567,6 +579,7 @@ pub(super) fn unsupported(id: &str) -> Value {
 }
 
 fn event(event: AgentEvent) -> Output {
+    let event = Box::new(event);
     Output::Event { part: None, event }
 }
 
@@ -613,6 +626,15 @@ fn action(block: &Value) -> &'static str {
     }
 }
 
+/// The tool that a `can_use_tool` request is for.
+fn requested(id: &str, request: &Value) -> AgentEvent {
+    tool(&json!({
+        "id": id,
+        "name": request["tool_name"],
+        "input": request["input"],
+    }))
+}
+
 fn tool(block: &Value) -> AgentEvent {
     let name = string(&block["name"]);
     let input = &block["input"];
@@ -639,6 +661,7 @@ fn tool(block: &Value) -> AgentEvent {
         output: None,
         exit_code: None,
         files: Vec::new(),
+        approved: false,
     }
 }
 

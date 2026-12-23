@@ -523,10 +523,10 @@ impl Turn {
                         shared.emit(self, None, AgentEvent::Started, model);
                     }
                     Output::Event { part, event } => {
-                        if let AgentEvent::Tasks { tasks } = &event {
+                        if let AgentEvent::Tasks { tasks } = &*event {
                             lock(&shared.tasks).insert(self.session.clone(), tasks.clone());
                         }
-                        shared.emit(self, part, event, None);
+                        shared.emit(self, part, *event, None);
                     }
                     Output::Request { id, request } => {
                         if request["subtype"] != "can_use_tool" {

@@ -283,6 +283,7 @@ fn tool(id: &str, state: &str) -> AgentEvent {
         output: None,
         exit_code: Some(0),
         files: vec!["a.txt".into()],
+        approved: false,
     }
 }
 

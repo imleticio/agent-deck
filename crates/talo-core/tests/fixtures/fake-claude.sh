@@ -134,6 +134,8 @@ case "$prompt" in
         say "{\"type\":\"control_request\",\"request_id\":\"req_$agent\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"cargo test\"},\"tool_use_id\":\"n$agent\",\"agent_id\":\"$agent\"}}"
         read -r answer
         say "$answer" >>"$here/answers"
+        case "$answer" in *'"behavior":"allow"'*) failed=false ;; *) failed=true ;; esac
+        say "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"n$agent\",\"type\":\"tool_result\",\"content\":\"interno\",\"is_error\":$failed}]},\"parent_tool_use_id\":\"a1\",\"agent_id\":\"$agent\"}"
     done
     answered a1 "done" false '{"status":"completed","content":[{"type":"text","text":"done"}]}'
     text "Lis" "to" ;;

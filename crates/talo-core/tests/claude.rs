@@ -987,10 +987,10 @@ async fn hu31_ca4_a_request_says_which_subagent_makes_it() {
         setup.service.respond(id.clone(), request, allow).await.unwrap();
     }
     run.await.unwrap().unwrap();
-    // What a subagent does has no row, but what I declined has.
+    // What a subagent does has no row, but what I declined has, and what I approved (HU #32 CA2).
     assert_eq!(
         setup.rows(&id).await,
-        ["Review the tests · Done", "Declined · cargo test"]
+        ["Review the tests · Done", "Declined · cargo test", "Ran 2 commands"]
     );
 
     // One of the agent itself says nothing.

@@ -57,6 +57,8 @@ pub enum AgentEvent {
         exit_code: Option<i64>,
         /// The files it changed.
         files: Vec<String>,
+        /// The user was asked for it, and approved it.
+        approved: bool,
     },
     /// The whole list.
     Tasks {

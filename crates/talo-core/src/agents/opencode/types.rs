@@ -265,6 +265,7 @@ fn map_tool(part: &Value) -> Option<AgentEvent> {
             .or_else(|| metadata.get("exitCode"))
             .and_then(Value::as_i64),
         files,
+        approved: false,
     })
 }
 

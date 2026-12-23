@@ -25,6 +25,9 @@ pub enum Kind {
     Question,
 }
 
+/// What an action that the user approved says when it is open.
+pub const APPROVED: &str = "Approved";
+
 /// The longest answer that a row says in its note; a longer one is cut with its question.
 const MAX_ANSWER_NOTE: usize = 40;
 
@@ -78,6 +81,8 @@ pub struct Detail<'a> {
     /// `None`: it said nothing (yet). Of a task, its state.
     pub output: Option<&'a str>,
     pub state: State,
+    /// The user was asked for it, and approved it.
+    pub approved: bool,
 }
 
 /// What `turn` shows, in order. Paths inside `folder`, the thread's, are relative to it.
@@ -261,6 +266,7 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
                 _ => "Pending",
             }),
             state: State::Done,
+            approved: false,
         };
         return tasks.iter().map(detail).collect();
     }
@@ -273,6 +279,7 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
             title: question,
             output: Some(answer.as_deref().unwrap_or("Skipped")),
             state: State::Done,
+            approved: false,
         }];
     }
     row.actions
@@ -283,6 +290,7 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
                 path,
                 command,
                 output,
+                approved,
                 ..
             } = event(turn, item)?
             else {
@@ -293,6 +301,7 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
                 title: command.as_ref().or(path.as_ref()).unwrap_or(title),
                 output: output.as_deref().filter(|text| !text.trim().is_empty()),
                 state: state(turn, item),
+                approved: *approved,
             })
         })
         .collect()
