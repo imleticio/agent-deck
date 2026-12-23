@@ -94,19 +94,14 @@ impl Thread {
         self.window.send(Message::Open(self.id.clone())).await;
         let loaded = Message::MessagesLoaded {
             conversation_id: self.id.clone(),
-            result: Ok(self.messages.clone()),
+            result: Ok(self.messages.clone().into()),
         };
         self.window.send(loaded).await;
     }
 
     async fn event(&mut self, event: AgentEvent) {
-        let conversation_id = self.id.clone();
-        self.window
-            .send(Message::Agent {
-                conversation_id,
-                event,
-            })
-            .await;
+        let next = common::next_event(&self.window.app, event);
+        self.window.send(next).await;
     }
 
     /// `count` more lines of the reply arrive and are drawn.

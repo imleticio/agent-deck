@@ -158,7 +158,8 @@ async fn s2_messages_are_shown_by_sequence_whatever_order_they_arrive_in() {
             message(3, MessageRole::User, "tres"),
             message(1, MessageRole::User, "uno"),
             message(2, MessageRole::Assistant, "dos"),
-        ]),
+        ]
+        .into()),
     });
 
     let sequences: Vec<i64> = shown(&app).iter().map(|(sequence, ..)| *sequence).collect();
@@ -183,7 +184,7 @@ async fn s2_a_late_load_of_a_conversation_no_longer_open_is_ignored() {
 
     let _ = app.update(Message::MessagesLoaded {
         conversation_id: first.id.clone(),
-        result: Ok(vec![message(1, MessageRole::User, "de la primera")]),
+        result: Ok(vec![message(1, MessageRole::User, "de la primera")].into()),
     });
 
     assert_eq!(app.chat().unwrap().conversation.id, second.id);

@@ -5,12 +5,14 @@
 //! be asked for permission and be interrupted.
 
 mod permissions;
+mod processes;
 mod protocol;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -19,6 +21,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout};
 
 use crate::agents::{
@@ -26,13 +29,11 @@ use crate::agents::{
     EventStream, PromptAttachments,
 };
 use crate::errors::{AppError, AppResult};
+use processes::Tree;
 use protocol::{Output, Translator};
 
 /// The agent as stored with each conversation.
 pub const PROVIDER: &str = "claude";
-
-/// Every update of a turn belongs to one reply.
-const REPLY: &str = "reply";
 
 /// How long `claude --version` and `claude auth status` may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -75,6 +76,12 @@ struct Shared {
 struct Run {
     input: mpsc::UnboundedSender<Input>,
     ended: watch::Receiver<bool>,
+    /// Its process now; 0 while there is none.
+    pid: Arc<AtomicU32>,
+    /// What it started.
+    tree: Tree,
+    /// What drives it; its process is killed with it.
+    task: AbortHandle,
 }
 
 enum Input {
@@ -96,9 +103,13 @@ enum Ending {
 struct Turn {
     program: OsString,
     session: String,
+    /// Every update of a turn belongs to one reply.
+    reply: String,
     content: String,
     model: Option<AgentModelChoice>,
     directory: PathBuf,
+    pid: Arc<AtomicU32>,
+    tree: Tree,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -260,20 +271,35 @@ impl AgentAdapter for ClaudeAdapter {
         };
         let (input, inputs) = mpsc::unbounded_channel();
         let (end, ended) = watch::channel(false);
-        lock(&self.shared.runs).insert(session.to_owned(), Run { input, ended });
+        let pid = Arc::new(AtomicU32::new(0));
+        let tree = Tree::default();
         let turn = Turn {
             program: self.program.clone(),
             session: session.to_owned(),
+            reply: uuid::Uuid::new_v4().to_string(),
             content: content.to_owned(),
             model: model.cloned(),
             directory,
+            pid: pid.clone(),
+            tree: tree.clone(),
         };
         let shared = self.shared.clone();
-        tokio::spawn(async move {
+        // Locked, so the run is there before it can end.
+        let mut runs = lock(&self.shared.runs);
+        let task = tokio::spawn(async move {
             turn.drive(&shared, inputs).await;
             lock(&shared.runs).remove(&turn.session);
             let _ = end.send(true);
-        });
+        })
+        .abort_handle();
+        let run = Run {
+            input,
+            ended,
+            pid,
+            tree,
+            task,
+        };
+        runs.insert(session.to_owned(), run);
         Ok(())
     }
 
@@ -300,6 +326,27 @@ impl AgentAdapter for ClaudeAdapter {
         Ok(())
     }
 
+    async fn kill(&self, session: &str) -> AppResult<()> {
+        let Some(run) = self.run(session) else {
+            return Ok(());
+        };
+        let pid = run.pid.load(Ordering::SeqCst);
+        run.tree.grow((pid != 0).then_some(pid)).await;
+        // Its number is free once it ended.
+        run.pid.store(0, Ordering::SeqCst);
+        run.task.abort();
+        run.tree.kill().await;
+        // Not before: until here, another call finds what is left.
+        let mut runs = lock(&self.shared.runs);
+        if runs
+            .get(session)
+            .is_some_and(|last| Arc::ptr_eq(&last.pid, &run.pid))
+        {
+            runs.remove(session);
+        }
+        Ok(())
+    }
+
     async fn events(&self) -> AppResult<EventStream> {
         let (sender, mut updates) = mpsc::unbounded_channel();
         lock(&self.shared.subscribers).push(sender);
@@ -318,12 +365,12 @@ impl AgentAdapter for ClaudeAdapter {
 }
 
 impl Shared {
-    fn emit(&self, session: &str, part: Option<String>, event: AgentEvent, model: Option<String>) {
+    fn emit(&self, turn: &Turn, part: Option<String>, event: AgentEvent, model: Option<String>) {
         lock(&self.subscribers).retain(|subscriber| {
             subscriber
                 .send(Ok(AgentUpdate {
-                    session_id: session.to_owned(),
-                    message_id: Some(REPLY.to_owned()),
+                    session_id: turn.session.clone(),
+                    message_id: Some(turn.reply.clone()),
                     part_id: part.clone(),
                     snapshot: false,
                     response_model: model.clone().map(|model| (PROVIDER.to_owned(), model)),
@@ -337,7 +384,7 @@ impl Shared {
 impl Turn {
     /// Runs the turn to its end, which is always reported: completed or with an error.
     async fn drive(&self, shared: &Shared, mut inputs: mpsc::UnboundedReceiver<Input>) {
-        let event = |event| shared.emit(&self.session, None, event, None);
+        let event = |event| shared.emit(self, None, event, None);
         // Before the process says anything, so what comes first is not dropped.
         event(AgentEvent::Started);
         let resume = !lock(&shared.fresh).contains(&self.session);
@@ -405,6 +452,8 @@ impl Turn {
         else {
             return Err("Could not talk to Claude Code".into());
         };
+        self.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
+        let tree = &self.tree;
         let stderr = tokio::spawn(tail(stderr));
         let mut lines = BufReader::new(stdout).lines();
         let mut translator = Translator::default();
@@ -425,6 +474,8 @@ impl Turn {
                 Some(input) = inputs.recv() => {
                     match input {
                         Input::Interrupt => {
+                            // Before it ends: a command may not end with it.
+                            tree.grow(child.id()).await;
                             write(&mut stdin, &protocol::interrupt()).await;
                             deadline = Some(Instant::now() + EXIT_TIMEOUT);
                         }
@@ -432,7 +483,7 @@ impl Turn {
                             if let Some(input) = waiting.remove(&id) {
                                 write(&mut stdin, &protocol::permission(&id, &input, allow)).await;
                                 let _ = taken.send(());
-                                shared.emit(&self.session, None, AgentEvent::AttentionResolved { id }, None);
+                                shared.emit(self, None, AgentEvent::AttentionResolved { id }, None);
                             }
                         }
                     }
@@ -444,10 +495,10 @@ impl Turn {
                 match output {
                     Output::Started { model } => {
                         lock(&shared.fresh).remove(&self.session);
-                        shared.emit(&self.session, None, AgentEvent::Started, model);
+                        shared.emit(self, None, AgentEvent::Started, model);
                     }
                     Output::Event { part, event } => {
-                        shared.emit(&self.session, part, event, None);
+                        shared.emit(self, part, event, None);
                     }
                     Output::Request { id, request } => {
                         if request["subtype"] != "can_use_tool" {
@@ -458,13 +509,13 @@ impl Turn {
                         } else {
                             let approval = protocol::approval(&id, &request);
                             waiting.insert(id, request["input"].clone());
-                            shared.emit(&self.session, None, approval, None);
+                            shared.emit(self, None, approval, None);
                         }
                     }
                     Output::RequestCancelled { id } => {
                         waiting.remove(&id);
                         shared.emit(
-                            &self.session,
+                            self,
                             None,
                             AgentEvent::AttentionResolved { id },
                             None,
@@ -472,7 +523,7 @@ impl Turn {
                     }
                     Output::SessionNotFound => ending = Some(Ok(Ending::SessionNotFound)),
                     Output::Finished(Ok(())) => {
-                        shared.emit(&self.session, None, AgentEvent::Completed, None);
+                        shared.emit(self, None, AgentEvent::Completed, None);
                         ending = Some(Ok(Ending::Finished));
                     }
                     Output::Finished(Err(message)) => ending = Some(Err(message)),
@@ -481,18 +532,31 @@ impl Turn {
         }
         // It did not listen to the interrupt: do not wait again.
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            tree.grow(child.id()).await;
             let _ = child.start_kill();
+            tree.kill().await;
         }
         // Closing its input lets it save the session and leave.
         drop(stdin);
-        // Read on, or a full pipe would keep it from ending.
+        // Read on, or a full pipe would keep it from ending; a command it left may keep the pipe
+        // open after it.
         let drain = async {
             while let Ok(Some(_)) = lines.next_line().await {}
-            child.wait().await
+            std::future::pending::<()>().await
         };
-        let status = timeout(EXIT_TIMEOUT, drain).await;
+        let status = timeout(EXIT_TIMEOUT, async {
+            tokio::select! {
+                status = child.wait() => status,
+                () = drain => unreachable!("it never ends"),
+            }
+        })
+        .await;
         if status.is_err() {
             let _ = child.kill().await;
+        }
+        self.pid.store(0, Ordering::SeqCst);
+        if deadline.is_some() {
+            tree.kill().await;
         }
         match (ending, status) {
             (Some(ending), _) => ending,

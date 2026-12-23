@@ -39,8 +39,24 @@ An `AgentEvent::Approval` waits, with no time limit, until
 conversations use Claude Code, or OpenCode with `AGENT_DECK_AGENT=opencode`;
 `AGENT_DECK_OPENCODE_ENDPOINT` points it at another OpenCode server.
 
+Each update has a `number`, 1, 2, 3, … in its thread while the app runs, and can be written to JSON
+and read back. `core.agents().thread(conversation_id)` gives the saved messages with the turn so far
+(text, tools, waiting approvals) and `last_event`, the last number they include: apply the updates
+after it and ignore the others, whichever arrives first. What a reply says after it ended is not
+delivered.
+
+When a turn cannot be followed (the connection with the agent is lost, or its reply cannot be
+saved), the agent is told to stop, the text already saved stays and the turn ends with an
+`AgentEvent::Error`.
+
 `core.agents().cancel(conversation_id, callback)` delivers its events the same
-way. Git and GitHub operations are the async functions in `talo_core::git` and
+way. `core.agents().shutdown(limit)` stops every turn before the app closes: each reply stays
+`Interrupted` with its text, and what has not stopped after `limit` is
+ended by force. A message sent meanwhile, or that its agent had not taken yet, is saved with an
+`Interrupted` reply. Stopping Claude Code also ends the commands it left running, as far as they
+descend from it; one that detached from it before (`nohup … &`) is not found.
+
+Git and GitHub operations are the async functions in `talo_core::git` and
 `talo_core::github`.
 
 ## Data folder

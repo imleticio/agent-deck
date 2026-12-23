@@ -122,6 +122,12 @@ and uses dark. The colors, the state colors
   longer exists nothing is sent and the chat shows `Could not send the message: the project
   folder is not available: <path>`. A message cannot be sent while the conversation's messages
   load.
+- **Several replies at once** ([#28](https://github.com/imleticio/agent-deck/issues/28)): each thread
+  has its own run, open or not. Coming back to one that replies shows all its text and its tool
+  lines so far, and it goes on arriving; each piece shows once, also when the saved history and the
+  live events overlap (`src/live.rs`). If it failed meanwhile, `Could not send the message:
+  <reason>` waits there until you send another message in that thread. A Claude thread that says
+  nothing, or waits for an approval, never counts as failed.
 - **Settings** ([#20](https://github.com/imleticio/agent-deck/issues/20)): `Settings` shows
   the `Appearance` page in place of the chat, highlighted in the sidebar while open; `Settings`
   again, `New thread` or a conversation go back. `Haze background` (off by default,
@@ -156,8 +162,13 @@ and uses dark. The colors, the state colors
   glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
   `min(0.42, empty × 1.25)`; over the glass it stays translucent) and the message field is translucent
   (`background` 18 % in dark, a `foreground` 16 % border, the placeholder in `foreground` 94 %).
-- **Closing**: the window's close button writes a pending preference (a slider not released, or a
-  write running) and then exits.
+- **Closing** (#28): the window's close button and Cmd+Q (also `Quit` in the menu or the Dock) ask
+  first if agents are running or wait for an approval: `2 agents are still working`,
+  `Closing agent-deck stops them. Replies so far are kept.`, `Cancel` (or Esc) and `Stop and Close`,
+  which stops them all, at most 10 seconds before it ends them by force, and leaves each reply
+  `Interrupted` with its text; a message its agent had not taken yet is kept too. If the last agent
+  ends while it asks, the app closes, unless it failed and gave its message back. A pending
+  preference (a slider not released, or a write running) is written before the exit.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
   `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
   another one. If the shell exits, Cmd+J twice starts a new one. Text is selected with the mouse and
@@ -180,6 +191,8 @@ and uses dark. The colors, the state colors
 | Cmd+C | terminal | copies the selection (without one, nothing) |
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
+| Cmd+Q | anywhere | closes the app; asks if agents are running |
+| Esc | `2 agents are still working` dialog | cancels the close |
 
 Cmd+N, Cmd+J and Cmd+B work only without Shift, Alt or Ctrl, and not on key repeat. A click on the
 terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes it back.
@@ -195,6 +208,11 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
 - The place where you were reading is not kept when you open another thread.
 - Unsent text is lost when the app closes.
+- `Stop and Close` ends each `claude` and the commands that descend from it. A command that detached
+  itself before (`nohup … &`), or that a finished reply left behind, is not found. If the app
+  crashes or is killed, nothing is stopped by it.
+- Logging out or restarting the Mac with agents running is cancelled by the question: answer it and
+  try again.
 - The agent is checked once, at startup: the banner stays until you restart the app.
 - The stop button and Esc stop the reply of the open conversation only. To stop another one, open it.
 - A message sent from a draft opens its new conversation when it is created, even if you opened
@@ -213,7 +231,7 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 

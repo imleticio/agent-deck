@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -23,6 +23,7 @@ struct Mock {
     missing: AtomicBool,
     abort_called: AtomicBool,
     silent_abort: AtomicBool,
+    replies: AtomicUsize,
     malformed: AtomicBool,
     expect_model: AtomicBool,
     response_model: Mutex<Value>,
@@ -76,21 +77,23 @@ async fn prompt(State(state): State<Arc<Mock>>, Json(body): Json<Value>) -> Stat
         assert!(body.get("model").is_none());
     }
     let model = state.response_model.lock().await.clone();
-    let mut info = json!({"id":"msg_mock","sessionID":"ses_mock","role":"assistant"});
+    // Each reply has its own id.
+    let message = format!("msg_{}", state.replies.fetch_add(1, Ordering::SeqCst));
+    let mut info = json!({"id":message,"sessionID":"ses_mock","role":"assistant"});
     if let Some(fields) = model.as_object() {
         info.as_object_mut().unwrap().extend(fields.clone());
     }
     let events = [
         json!({"type":"message.updated","properties":{"info":info}}),
         json!({"type":"todo.updated","properties":{"sessionID":"ses_mock","todos":[{"content":"Inspect chat","status":"in_progress","priority":"high"}]}}),
-        json!({"type":"message.part.updated","properties":{"part":{"id":"tool-part","sessionID":"ses_mock","messageID":"msg_mock","type":"tool","callID":"read-call","tool":"read","state":{"status":"running","input":{"filePath":"src/chat.ts"}}}}}),
-        json!({"type":"message.part.updated","properties":{"part":{"id":"tool-part","sessionID":"ses_mock","messageID":"msg_mock","type":"tool","callID":"read-call","tool":"read","state":{"status":"completed","input":{"filePath":"src/chat.ts"},"output":"file contents"}}}}),
+        json!({"type":"message.part.updated","properties":{"part":{"id":"tool-part","sessionID":"ses_mock","messageID":message,"type":"tool","callID":"read-call","tool":"read","state":{"status":"running","input":{"filePath":"src/chat.ts"}}}}}),
+        json!({"type":"message.part.updated","properties":{"part":{"id":"tool-part","sessionID":"ses_mock","messageID":message,"type":"tool","callID":"read-call","tool":"read","state":{"status":"completed","input":{"filePath":"src/chat.ts"},"output":"file contents"}}}}),
         json!({"type":"permission.asked","properties":{"sessionID":"ses_mock","id":"permission","permission":"edit"}}),
         json!({"type":"permission.replied","properties":{"sessionID":"ses_mock","requestID":"permission","reply":"once"}}),
         json!({"type":"todo.updated","properties":{"sessionID":"other_session","todos":[{"content":"Wrong task","status":"pending"}]}}),
         json!({"type":"message.part.updated","properties":{"part":{"id":"wrong-part","sessionID":"ses_mock","messageID":"user","type":"tool","tool":"read","state":{"status":"running","input":{"filePath":"wrong.ts"}}}}}),
-        json!({"type":"message.part.delta","properties":{"sessionID":"ses_mock","messageID":"msg_mock","partID":"part_1","field":"text","delta":"Hello"}}),
-        json!({"type":"message.part.updated","properties":{"part":{"id":"part_1","sessionID":"ses_mock","messageID":"msg_mock","type":"text","text":"Hello world"}}}),
+        json!({"type":"message.part.delta","properties":{"sessionID":"ses_mock","messageID":message,"partID":"part_1","field":"text","delta":"Hello"}}),
+        json!({"type":"message.part.updated","properties":{"part":{"id":"part_1","sessionID":"ses_mock","messageID":message,"type":"text","text":"Hello world"}}}),
         json!({"type":"message.updated","properties":{"info":info}}),
         json!({"type":"message.updated","properties":{"info":{"id":"unrelated","sessionID":"other_session","role":"assistant","providerID":"wrong","modelID":"wrong"}}}),
         json!({"type":"message.updated","properties":{"info":{"id":"user","sessionID":"ses_mock","role":"user","providerID":"wrong","modelID":"wrong"}}}),
@@ -148,6 +151,7 @@ async fn server() -> (String, Arc<Mock>, tokio::task::JoinHandle<()>) {
         missing: AtomicBool::new(false),
         abort_called: AtomicBool::new(false),
         silent_abort: AtomicBool::new(false),
+        replies: AtomicUsize::new(0),
         malformed: AtomicBool::new(false),
         expect_model: AtomicBool::new(false),
         response_model: Mutex::new(json!({"providerID":"opencode","modelID":"free-model"})),

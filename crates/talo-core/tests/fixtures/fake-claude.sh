@@ -3,7 +3,8 @@
 # It keeps its log and its "sessions" next to itself. What it does depends on words in the prompt.
 here=$(dirname "$0")
 case "$1" in
---version) [ -e "$here/broken" ] && exit 1; echo "2.1.352 (Claude Code)"; exit 0 ;;
+--version) [ -e "$here/slow" ] && { echo $$ >>"$here/pids"; exec sleep 600; }
+    [ -e "$here/broken" ] && exit 1; echo "2.1.352 (Claude Code)"; exit 0 ;;
 auth) if [ -e "$here/signed-out" ]; then echo '{"loggedIn": false}'; exit 1; fi
     echo '{"loggedIn": true}'; exit 0 ;;
 esac
@@ -22,6 +23,13 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+echo $$ >>"$here/pids"
+# Never reads what it is sent.
+[ -e "$here/blocked" ] && {
+    sh -c 'trap "" HUP INT TERM; exec sleep 600' &
+    echo $! >>"$here/pids"
+    wait
+}
 say() { printf '%s\n' "$1"; }
 read -r initialize
 read -r prompt
@@ -30,6 +38,12 @@ say '{"type":"control_response","response":{"subtype":"success","request_id":"in
 case "$prompt" in *muere*) echo "se rompió algo" >&2; exit 3 ;; esac
 touch "$here/session-$session"
 say '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
+
+# A command that does not listen to a polite stop, and keeps the output open.
+case "$prompt" in *terco*)
+    sh -c 'trap "" HUP INT TERM; exec sleep 600' &
+    echo $! >>"$here/pids" ;;
+esac
 
 message=0
 text() { # one streamed message per call, as two deltas

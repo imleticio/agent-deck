@@ -30,11 +30,16 @@ pub struct AgentUpdate {
     pub event: AgentEvent,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     Started,
+    /// More text at the end of the reply.
     Delta {
+        text: String,
+    },
+    /// The reply's whole text: what came before changed.
+    Rewritten {
         text: String,
     },
     Tool {
@@ -82,7 +87,7 @@ pub enum AgentEvent {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AgentTask {
     pub id: String,
     pub label: String,
@@ -183,7 +188,17 @@ pub trait AgentAdapter: Send + Sync {
             format!("{} does not take approvals here", self.name()),
         ))
     }
+    /// Stops the session's run, letting the agent save it.
     async fn cancel(&self, session: &str) -> AppResult<()>;
+    /// Ends the session's run by force, when [`AgentAdapter::cancel`] takes too long. If it is
+    /// dropped before it is done, the next call ends what is left.
+    async fn kill(&self, _session: &str) -> AppResult<()> {
+        Err(AppError::new(
+            "unsupported",
+            format!("{} cannot be stopped by force", self.name()),
+        ))
+    }
     async fn events(&self) -> AppResult<EventStream>;
+    /// Stops every run and ends what the adapter started.
     async fn shutdown(&self) -> AppResult<()>;
 }

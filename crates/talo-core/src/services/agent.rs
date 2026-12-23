@@ -1,14 +1,14 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 
-use futures_util::StreamExt;
-use serde::Serialize;
-use tokio::sync::{Mutex, Notify};
-use tokio::time::Instant;
+use futures_util::future::join_all;
+use futures_util::{FutureExt, StreamExt};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
+use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 use crate::agents::{
-    AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill,
+    AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, EventStream,
     PromptAttachments, PromptContext,
 };
 use crate::database::{Database, ExternalSession};
@@ -16,20 +16,42 @@ use crate::errors::{AppError, AppResult};
 use crate::models::{Message, MessageRole, MessageStatus};
 use crate::services::persistence;
 use crate::services::prompt_context;
+use crate::services::turns::{ThreadSnapshot, Turns};
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentNotification {
-    pub conversation_id: String,
-    pub message_id: String,
-    pub event: AgentEvent,
-}
+pub use crate::services::turns::AgentNotification;
+
+/// How long an agent may take to stop before it is ended by force.
+pub const STOP_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long ending the agents by force may take, when the app closes.
+const FORCE_LIMIT: Duration = Duration::from_secs(3);
 
 struct ActiveRun {
     message_id: String,
+    agent: Arc<dyn AgentAdapter>,
+    /// The agent's session.
+    session: String,
     cancelled: AtomicBool,
     cancel_signal: Notify,
     terminal: Mutex<()>,
+    /// Held while text is saved and told, so a cancel keeps the last text told.
+    saving: Mutex<()>,
+    /// Its reply has its last status, or could not be given it.
+    ended: AtomicBool,
+}
+
+/// What a run needs, checked.
+struct Checked {
+    agent: Arc<dyn AgentAdapter>,
+    session: String,
+    attachments: PromptAttachments,
+    events: EventStream,
+}
+
+/// How the agent itself ended a turn.
+enum Ended {
+    Completed(String),
+    Failed(AppError),
 }
 
 pub struct AgentService {
@@ -38,6 +60,16 @@ pub struct AgentService {
     adapters: Vec<Arc<dyn AgentAdapter>>,
     sessions: Mutex<()>,
     runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
+    turns: std::sync::Mutex<Turns>,
+    /// The agents' own ids of the replies that started, by session: each one starts once.
+    replies: std::sync::Mutex<HashMap<String, HashSet<String>>>,
+    /// Held while the messages of a turn are created and its first event is told, so
+    /// [`AgentService::thread`] sees both or none.
+    starting: Mutex<()>,
+    /// Held by every send, so [`AgentService::shutdown`] waits for them.
+    sending: RwLock<()>,
+    /// The app closes: nothing else is sent.
+    closing: watch::Sender<bool>,
 }
 
 impl AgentService {
@@ -58,6 +90,11 @@ impl AgentService {
             adapters: std::iter::once(default).chain(others).collect(),
             sessions: Mutex::new(()),
             runs: Mutex::new(HashMap::new()),
+            turns: std::sync::Mutex::default(),
+            replies: std::sync::Mutex::default(),
+            starting: Mutex::new(()),
+            sending: RwLock::new(()),
+            closing: watch::Sender::new(false),
         }
     }
 
@@ -69,6 +106,38 @@ impl AgentService {
         tokio::task::spawn_blocking(move || operation(db))
             .await
             .map_err(|_| AppError::new("storage", "Database task failed"))?
+    }
+
+    /// Numbers `event` and tells it. The lock is held meanwhile, so events are told in the order
+    /// of their numbers: `emit` must not wait. An event of a reply that ended is dropped.
+    fn publish(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        event: AgentEvent,
+        emit: &impl Fn(AgentNotification),
+    ) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(notification) = turns.record(conversation_id, message_id, event) {
+            emit(notification);
+        }
+    }
+
+    /// A thread's messages, its last turn and the number of the last event they include. Whoever
+    /// follows its events applies the ones after that number to it, and ignores the others.
+    pub async fn thread(&self, conversation_id: String) -> AppResult<ThreadSnapshot> {
+        let _starting = self.starting.lock().await;
+        // Before the messages: an event is told after its change is saved, so what is read next
+        // includes everything up to here.
+        let (last_event, turn) = self
+            .turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last(&conversation_id);
+        let messages = self
+            .storage(move |db| persistence::list_messages(&db, conversation_id))
+            .await?;
+        Ok(ThreadSnapshot::new(messages, last_event, turn))
     }
 
     /// The agent of new conversations.
@@ -193,7 +262,104 @@ impl AgentService {
         if content.trim().is_empty() || content.contains('\0') {
             return Err(AppError::new("validation", "Invalid message content"));
         }
-        let (session, adapter) = self.available_session(conversation_id.clone()).await?;
+        let _sending = self.sending.read().await;
+        let checked = tokio::select! {
+            biased;
+            () = self.closed() => None,
+            checked = self.check(&conversation_id, model.as_ref(), context) => Some(checked),
+        };
+        let Checked {
+            agent,
+            session,
+            attachments,
+            mut events,
+        } = match checked {
+            Some(Err(error)) if !self.is_closing() => return Err(error),
+            Some(Ok(checked)) => checked,
+            _ => return Err(self.keep(&conversation_id, content).await),
+        };
+        let run = self
+            .begin(&conversation_id, &content, agent, session, &emit)
+            .await?;
+        // The stream is subscribed before prompting so even very fast responses are observed.
+        let sent = tokio::select! {
+            sent = run.agent.send_with_attachments(
+                &run.session,
+                &content,
+                model.as_ref(),
+                &attachments,
+            ) => sent,
+            () = run.cancel_signal.notified() => Ok(()),
+        };
+        // It was told to stop before it had the message, maybe.
+        let late = run.cancelled.load(Ordering::SeqCst);
+        let accepted = sent.is_ok();
+        let followed = match sent {
+            Ok(()) => {
+                self.consume(&conversation_id, &run, &mut events, &emit)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        let _terminal = run.terminal.lock().await;
+        if run.cancelled.load(Ordering::SeqCst) {
+            // A reply that started as it was stopped is not the next one's.
+            while let Some(Some(Ok(update))) = events.next().now_or_never() {
+                if update.session_id == run.session && update.event == AgentEvent::Started {
+                    self.starts(&run.session, update.message_id.as_deref());
+                }
+            }
+            let mut runs = self.runs.lock().await;
+            if runs
+                .get(&conversation_id)
+                .is_some_and(|active| Arc::ptr_eq(active, &run))
+            {
+                runs.remove(&conversation_id);
+            }
+            // The lock keeps another run of this session from starting, and being stopped.
+            if late && !runs.contains_key(&conversation_id) {
+                let _ = self.stop(&run).await;
+            }
+            return Err(AppError::new("cancelled", "The run was cancelled"));
+        }
+        let result = self
+            .end(&conversation_id, &run, followed, accepted, &emit)
+            .await;
+        run.ended.store(true, Ordering::SeqCst);
+        self.runs.lock().await.remove(&conversation_id);
+        result
+    }
+
+    /// Whether the reply `message_id` of the agent starts now, not in this session before: an agent
+    /// may tell it again, even after its turn.
+    fn starts(&self, session: &str, message_id: Option<&str>) -> bool {
+        let Some(id) = message_id else {
+            return true;
+        };
+        let mut replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
+        let started = replies.entry(session.to_owned()).or_default();
+        started.insert(id.to_owned())
+    }
+
+    fn is_closing(&self) -> bool {
+        *self.closing.borrow()
+    }
+
+    /// Everything a run needs, with a session if the conversation had none. Nothing is lost if it
+    /// is dropped.
+    async fn check(
+        &self,
+        conversation_id: &str,
+        model: Option<&AgentModelChoice>,
+        context: Option<PromptContext>,
+    ) -> AppResult<Checked> {
+        let (session, adapter) = match self.available_session(conversation_id.to_owned()).await {
+            Err(error) if error.kind == "not_found" => {
+                self.create_session(conversation_id.to_owned()).await?;
+                self.available_session(conversation_id.to_owned()).await?
+            }
+            result => result?,
+        };
         let attachments = if let Some(mut context) = context {
             context.directory = context
                 .directory
@@ -210,7 +376,7 @@ impl AgentService {
         } else {
             PromptAttachments::default()
         };
-        if let Some(choice) = &model {
+        if let Some(choice) = model {
             let models = adapter.models().await?;
             if !models.iter().any(|available| {
                 available.provider_id == choice.provider_id
@@ -226,128 +392,175 @@ impl AgentService {
                 ));
             }
         }
-        let mut runs = self.runs.lock().await;
-        if runs.contains_key(&conversation_id) {
-            return Err(AppError::new("busy", "Thread already has an active run"));
-        }
         let events = adapter.events().await?;
-        let id = conversation_id.clone();
-        let prompt = content.clone();
+        Ok(Checked {
+            agent: adapter,
+            session: session.external_id,
+            attachments,
+            events,
+        })
+    }
+
+    /// Saves a message with its empty reply.
+    async fn create_turn(&self, conversation_id: &str, content: &str) -> AppResult<Message> {
+        let (id, content) = (conversation_id.to_owned(), content.to_owned());
         self.storage(move |db| {
             persistence::create_message(
                 &db,
-                id,
+                id.clone(),
                 MessageRole::User,
                 content,
                 MessageStatus::Completed,
+            )?;
+            persistence::create_message(
+                &db,
+                id,
+                MessageRole::Assistant,
+                String::new(),
+                MessageStatus::Streaming,
             )
         })
-        .await?;
-        let id = conversation_id.clone();
-        let draft = self
-            .storage(move |db| {
-                persistence::create_message(
+        .await
+    }
+
+    /// Keeps a message that the agent will not have because the app closes, with its reply as
+    /// interrupted. Gives the error of its run.
+    async fn keep(&self, conversation_id: &str, content: String) -> AppError {
+        let _starting = self.starting.lock().await;
+        let kept = async {
+            let reply = self.create_turn(conversation_id, &content).await?;
+            self.storage(move |db| {
+                persistence::update_message(
                     &db,
-                    id,
-                    MessageRole::Assistant,
+                    reply.id,
                     String::new(),
-                    MessageStatus::Streaming,
+                    MessageStatus::Interrupted,
                 )
             })
-            .await?;
+            .await
+        };
+        match kept.await {
+            Ok(_) => AppError::new("cancelled", "agent-deck is closing"),
+            Err(error) => error,
+        }
+    }
+
+    /// Saves the messages of a run and tells its start.
+    async fn begin(
+        &self,
+        conversation_id: &str,
+        content: &str,
+        agent: Arc<dyn AgentAdapter>,
+        session: String,
+        emit: &impl Fn(AgentNotification),
+    ) -> AppResult<Arc<ActiveRun>> {
+        let mut runs = self.runs.lock().await;
+        if runs.contains_key(conversation_id) {
+            return Err(AppError::new("busy", "Thread already has an active run"));
+        }
+        // Checked with the lock: the closing stops the runs that are there when it takes it.
+        if self.is_closing() {
+            return Err(self.keep(conversation_id, content.to_owned()).await);
+        }
+        let _starting = self.starting.lock().await;
+        let draft = self.create_turn(conversation_id, content).await?;
         let run = Arc::new(ActiveRun {
-            message_id: draft.id.clone(),
+            message_id: draft.id,
+            agent,
+            session,
             cancelled: AtomicBool::new(false),
             cancel_signal: Notify::new(),
             terminal: Mutex::new(()),
+            saving: Mutex::new(()),
+            ended: AtomicBool::new(false),
         });
-        runs.insert(conversation_id.clone(), run.clone());
-        drop(runs);
-
-        let message = draft.id.clone();
-        emit(AgentNotification {
-            conversation_id: conversation_id.clone(),
-            message_id: message.clone(),
-            event: AgentEvent::Started,
-        });
-        // The stream is subscribed before prompting so even very fast responses are observed.
-        let result = async {
-            tokio::select! {
-                result = adapter.send_with_attachments(&session.external_id, &prompt, model.as_ref(), &attachments) => result?,
-                _ = run.cancel_signal.notified() => return Err(AppError::new("cancelled", "Run cancelled")),
-            }
-            self.consume(adapter.as_ref(), events, &session, &draft, &run, &emit).await
-        }
-        .await;
-        let _terminal = run.terminal.lock().await;
-        let result: AppResult<Message> = async {
-            if run.cancelled.load(Ordering::SeqCst) {
-                Err(AppError::new("cancelled", "The run was cancelled"))
-            } else {
-                match result {
-                    Ok(text) if !text.trim().is_empty() => {
-                        let id = draft.id.clone();
-                        let finished = self
-                            .storage(move |db| {
-                                persistence::update_message(&db, id, text, MessageStatus::Completed)
-                            })
-                            .await?;
-                        emit(AgentNotification {
-                            conversation_id: session.conversation_id.clone(),
-                            message_id: message.clone(),
-                            event: AgentEvent::Completed,
-                        });
-                        Ok(finished)
-                    }
-                    outcome => {
-                        let error = outcome.err().unwrap_or_else(|| {
-                            AppError::new(
-                                "invalid_response",
-                                format!("{} returned an empty response", adapter.name()),
-                            )
-                        });
-                        let id = draft.id.clone();
-                        let conversation = session.conversation_id.clone();
-                        let text = self
-                            .storage(move |db| persistence::list_messages(&db, conversation))
-                            .await?
-                            .into_iter()
-                            .find(|item| item.id == id)
-                            .map(|item| item.content)
-                            .unwrap_or_default();
-                        let id = draft.id.clone();
-                        self.storage(move |db| {
-                            persistence::update_message(&db, id, text, MessageStatus::Failed)
-                        })
-                        .await?;
-                        emit(AgentNotification {
-                            conversation_id: session.conversation_id.clone(),
-                            message_id: message.clone(),
-                            event: AgentEvent::Error {
-                                message: error.message.clone(),
-                            },
-                        });
-                        Err(error)
-                    }
-                }
-            }
-        }
-        .await;
-        self.runs.lock().await.remove(&session.conversation_id);
-        result
+        runs.insert(conversation_id.to_owned(), run.clone());
+        self.publish(conversation_id, &run.message_id, AgentEvent::Started, emit);
+        Ok(run)
     }
 
+    /// Saves how a run that nobody cancelled ended, and tells it. When this app stops following it
+    /// (`followed` is an error, or the reply cannot be saved), the agent is told to stop too:
+    /// nobody would see what it does. `accepted`: it took the message.
+    async fn end(
+        &self,
+        conversation_id: &str,
+        run: &ActiveRun,
+        followed: AppResult<Ended>,
+        accepted: bool,
+        emit: &impl Fn(AgentNotification),
+    ) -> AppResult<Message> {
+        let id = run.message_id.clone();
+        let (mut error, abandoned) = match followed {
+            Ok(Ended::Completed(text)) if !text.trim().is_empty() => {
+                let saved = self
+                    .storage(move |db| {
+                        persistence::update_message(&db, id, text, MessageStatus::Completed)
+                    })
+                    .await;
+                match saved {
+                    Ok(message) => {
+                        self.publish(conversation_id, &message.id, AgentEvent::Completed, emit);
+                        return Ok(message);
+                    }
+                    Err(error) => (error, true),
+                }
+            }
+            Ok(Ended::Completed(_)) => (
+                AppError::new(
+                    "invalid_response",
+                    format!("{} returned an empty response", run.agent.name()),
+                ),
+                false,
+            ),
+            Ok(Ended::Failed(error)) => (error, false),
+            Err(error) => (error, true),
+        };
+        if abandoned && self.stop(run).await.is_err() && accepted {
+            error.message.push_str(". The agent could not be stopped");
+        }
+        // What was saved stays; if not even this can be, the turn says that it failed.
+        let _ = self
+            .mark(conversation_id, run, MessageStatus::Failed)
+            .await;
+        let event = AgentEvent::Error {
+            message: error.message.clone(),
+        };
+        self.publish(conversation_id, &run.message_id, event, emit);
+        Err(error)
+    }
+
+    /// Gives a run's reply its last status, with the text it has.
+    async fn mark(
+        &self,
+        conversation_id: &str,
+        run: &ActiveRun,
+        status: MessageStatus,
+    ) -> AppResult<()> {
+        let (conversation, id) = (conversation_id.to_owned(), run.message_id.clone());
+        self.storage(move |db| {
+            let content = persistence::list_messages(&db, conversation)?
+                .into_iter()
+                .find(|message| message.id == id)
+                .ok_or_else(|| AppError::new("not_found", "Message not found"))?
+                .content;
+            persistence::update_message(&db, id, content, status).map(|_| ())
+        })
+        .await
+    }
+
+    /// Follows the agent's events to the end of its turn. An error is this app's: it cannot follow
+    /// it any more.
     async fn consume(
         &self,
-        adapter: &dyn AgentAdapter,
-        mut events: crate::agents::EventStream,
-        session: &ExternalSession,
-        draft: &Message,
+        conversation_id: &str,
         run: &ActiveRun,
+        events: &mut EventStream,
         emit: &impl Fn(AgentNotification),
-    ) -> AppResult<String> {
-        let agent = adapter.name();
-        let limits = adapter.limits();
+    ) -> AppResult<Ended> {
+        let agent = run.agent.name();
+        let tell = |event| self.publish(conversation_id, &run.message_id, event, emit);
+        let limits = run.agent.limits();
         let deadline = limits.map(|limits| Instant::now() + limits.total);
         let mut text = String::new();
         let mut parts: HashMap<String, String> = HashMap::new();
@@ -370,12 +583,16 @@ impl AgentService {
                     AppError::new("unavailable", format!("{agent} event stream disconnected"))
                 })??,
             };
-            if next.session_id != session.external_id {
+            if next.session_id != run.session {
                 continue;
             }
             if let AgentEvent::Started = next.event {
+                let current = next.message_id.is_some() && next.message_id == assistant_id;
+                if !current && !self.starts(&run.session, next.message_id.as_deref()) {
+                    continue;
+                }
                 if response_model.as_ref() != Some(&next.response_model) {
-                    let id = session.conversation_id.clone();
+                    let id = conversation_id.to_owned();
                     let model = next.response_model.clone();
                     self.storage(move |db| db.set_conversation_model(&id, model.as_ref()))
                         .await?;
@@ -405,30 +622,29 @@ impl AgentService {
                         .cloned()
                         .collect::<String>();
                     if current != text {
-                        let delta = current.strip_prefix(&text).unwrap_or(&current).to_owned();
+                        let event = match current.strip_prefix(&text) {
+                            Some(added) => AgentEvent::Delta { text: added.into() },
+                            None => AgentEvent::Rewritten { text: current.clone() },
+                        };
+                        let _saving = run.saving.lock().await;
+                        if run.cancelled.load(Ordering::SeqCst) {
+                            continue;
+                        }
                         text = current;
-                        let id = draft.id.clone();
+                        let id = run.message_id.clone();
                         let updated = text.clone();
                         self.storage(move |db| {
                             persistence::update_message(&db, id, updated, MessageStatus::Streaming)
                         })
                         .await?;
-                        emit(AgentNotification {
-                            conversation_id: session.conversation_id.clone(),
-                            message_id: draft.id.clone(),
-                            event: AgentEvent::Delta { text: delta },
-                        });
+                        tell(event);
                     }
                 }
                 AgentEvent::Tool { .. } | AgentEvent::FilesChanged { .. }
                     if assistant_id.is_some()
                         && assistant_id.as_deref() == next.message_id.as_deref() =>
                 {
-                    emit(AgentNotification {
-                        conversation_id: session.conversation_id.clone(),
-                        message_id: draft.id.clone(),
-                        event: next.event,
-                    })
+                    tell(next.event);
                 }
                 AgentEvent::Tasks { .. }
                 | AgentEvent::Status { .. }
@@ -439,14 +655,15 @@ impl AgentService {
                         || (assistant_id.is_some()
                             && assistant_id.as_deref() == next.message_id.as_deref()) =>
                 {
-                    emit(AgentNotification {
-                        conversation_id: session.conversation_id.clone(),
-                        message_id: draft.id.clone(),
-                        event: next.event,
-                    })
+                    tell(next.event);
                 }
-                AgentEvent::Completed => return Ok(text),
-                AgentEvent::Error { message } => return Err(AppError::new("unavailable", message)),
+                // A late end of an earlier reply does not end this one.
+                AgentEvent::Completed | AgentEvent::Error { .. }
+                    if next.message_id.is_some() && next.message_id != assistant_id => {}
+                AgentEvent::Completed => return Ok(Ended::Completed(text)),
+                AgentEvent::Error { message } => {
+                    return Ok(Ended::Failed(AppError::new("unavailable", message)));
+                }
                 _ => {}
             }
         }
@@ -478,48 +695,81 @@ impl AgentService {
             .cloned()
             .ok_or_else(|| AppError::new("not_found", "No active run"))?;
         let _terminal = run.terminal.lock().await;
-        if !self.runs.lock().await.contains_key(&conversation_id) {
+        if run.ended.load(Ordering::SeqCst) {
             return Err(AppError::new("not_found", "No active run"));
         }
         run.cancelled.store(true, Ordering::SeqCst);
         run.cancel_signal.notify_one();
-        let conversation = conversation_id.clone();
-        let result = match self.linked(conversation).await {
-            Ok((session, adapter)) => adapter.cancel(&session.external_id).await,
-            Err(error) => Err(error),
-        };
-        let id = run.message_id.clone();
-        let conversation = conversation_id.clone();
-        let content = self
-            .storage(move |db| {
-                Ok(persistence::list_messages(&db, conversation)?
-                    .into_iter()
-                    .find(|message| message.id == id)
-                    .ok_or_else(|| AppError::new("not_found", "Message not found"))?
-                    .content)
-            })
-            .await?;
-        let id = run.message_id.clone();
-        let status = if result.is_ok() {
-            MessageStatus::Interrupted
+        let stopped = self.stop(&run).await;
+        let _saving = run.saving.lock().await;
+        // Closing ends its processes in any case.
+        let (status, event) = if stopped.is_ok() || self.is_closing() {
+            (MessageStatus::Interrupted, AgentEvent::Cancelled)
         } else {
-            MessageStatus::Failed
+            let message = "The agent could not be stopped".to_owned();
+            (MessageStatus::Failed, AgentEvent::Error { message })
         };
-        self.storage(move |db| persistence::update_message(&db, id, content, status))
-            .await?;
-        emit(AgentNotification {
-            conversation_id: conversation_id.clone(),
-            message_id: run.message_id.clone(),
-            event: if result.is_ok() {
-                AgentEvent::Cancelled
-            } else {
-                AgentEvent::Error {
-                    message: "The agent could not be stopped".to_owned(),
-                }
-            },
-        });
+        let saved = self.mark(&conversation_id, &run, status).await;
+        self.publish(&conversation_id, &run.message_id, event, &emit);
+        run.ended.store(true, Ordering::SeqCst);
         self.runs.lock().await.remove(&conversation_id);
-        result
+        stopped.and(saved)
+    }
+
+    /// Stops every run and ends what the agents started; nothing is sent to them afterwards, only
+    /// saved. Each reply is left as interrupted, with its text. What has not stopped after `limit` is ended by force,
+    /// so this always returns, a few seconds later at most.
+    pub async fn shutdown(&self, limit: Duration) {
+        self.closing.send_replace(true);
+        let deadline = Instant::now() + limit;
+        let runs: Vec<(String, Arc<ActiveRun>)> = timeout_at(deadline, self.runs.lock())
+            .await
+            .map(|runs| runs.clone().into_iter().collect())
+            .unwrap_or_default();
+        let stopping = async {
+            join_all(runs.iter().map(|(id, _)| self.cancel(id.clone(), |_| {}))).await;
+            // A message on its way to its agent, that it takes and is then stopped.
+            drop(self.sending.write().await);
+            self.shutdown_agents().await;
+        };
+        if timeout_at(deadline, stopping).await.is_ok() {
+            return;
+        }
+        let ending = async {
+            join_all(runs.iter().map(|(id, run)| async move {
+                let _ = run.agent.kill(&run.session).await;
+                if run.ended.load(Ordering::SeqCst) {
+                    return;
+                }
+                let _ = self.mark(id, run, MessageStatus::Interrupted).await;
+                self.publish(id, &run.message_id, AgentEvent::Cancelled, &|_| {});
+            }))
+            .await;
+            self.shutdown_agents().await;
+        };
+        let _ = timeout(FORCE_LIMIT, ending).await;
+    }
+
+    async fn shutdown_agents(&self) {
+        join_all(self.adapters.iter().map(|agent| agent.shutdown())).await;
+    }
+
+    /// Tells a run's agent to stop, and ends it by force if it takes too long. While the app closes
+    /// only [`AgentService::shutdown`] says how long that is.
+    async fn stop(&self, run: &ActiveRun) -> AppResult<()> {
+        let stopped = run.agent.cancel(&run.session);
+        if self.is_closing() {
+            return stopped.await;
+        }
+        match timeout(STOP_LIMIT, stopped).await {
+            Ok(stopped) => stopped,
+            Err(_) => run.agent.kill(&run.session).await,
+        }
+    }
+
+    /// Waits until the app closes.
+    async fn closed(&self) {
+        let _ = self.closing.subscribe().wait_for(|closing| *closing).await;
     }
 }
 
