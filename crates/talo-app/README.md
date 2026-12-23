@@ -240,6 +240,13 @@ and uses dark. The colors, the state colors
   does: `Settings…` also closes Settings, and with a question open they do nothing behind it. macOS
   gives their keys to the menu and not to the window, so each press acts once. While a file dialog is
   in front only `About agent-deck`, `Quit agent-deck` and macOS's own items work.
+- **Where commands are found** (#37): opened from its bundle, the app asks your login shell for its
+  `PATH` once per start, as a new terminal would, and looks there for `claude`, `opencode`, `gh` and
+  `git`; what the agent runs gets it too. The window does not wait for it, the agent's check and any
+  other command do. If the shell fails or takes more than 5 seconds it is ended, with what it
+  started, and the `PATH` is the one macOS gave plus `/opt/homebrew/bin`, `/usr/local/bin` and
+  `~/.local/bin`. Only `PATH` is taken. `cargo run` uses the `PATH` of its terminal, and the app's
+  terminals start your shell, which makes its own.
 - **Window** (#37): opens at 1100 × 700 and cannot be smaller than 848 × 560, the narrowest sidebar
   plus the least the chat needs.
 - **Closing** (#28): the window's close button and Cmd+Q (also `Quit` in the menu or the Dock) ask
@@ -312,6 +319,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - `Stop and Close` ends each `claude` and the commands that descend from it. A command that detached
   itself before (`nohup … &`), or that a finished reply left behind, is not found. If the app
   crashes or is killed, nothing is stopped by it.
+- A shell configuration that starts another shell or `tmux` (`exec fish`) does not say its `PATH`: the
+  usual folders are used.
 - Logging out or restarting the Mac with agents running is cancelled by the question: answer it and
   try again.
 - The agent is checked once, at startup: the banner stays until you restart the app.
