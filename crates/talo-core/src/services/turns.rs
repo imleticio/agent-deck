@@ -62,7 +62,8 @@ pub struct TurnSnapshot {
     /// The `Approval`s and `Question`s nobody answered yet, oldest first. In a turn that failed, or
     /// that the app left halfway, they expired: nobody waits for their answer any more.
     pub requests: Vec<AgentEvent>,
-    /// How long it took, once the service ended it. Saved, so it is the same after a restart.
+    /// How long it took, once the service ended it. Saved, so it is the same after a restart;
+    /// `None` if what is saved cannot be read.
     pub took: Option<Duration>,
     /// Why what it did could not be saved, the first time that happened: it is not all there after a
     /// restart.

@@ -149,7 +149,8 @@ and uses dark. The colors, the state colors
     for you says `Expired · Run this command? · touch a.txt`, without buttons.
   - If something cannot be saved the agent goes on, its rows are there until the app closes, and
     `This turn's activity could not be saved: <reason>` shows under the reply.
-  - A row that another version of the app saved and this one cannot read is `Unknown activity`.
+  - A row that another version of the app saved, or that is damaged, is `Unknown activity`. Without
+    a time that can be read the line is `Worked · 1 failed`.
 - **Reading** ([#35](https://github.com/imleticio/agent-deck/issues/35)): a thread opens at its end
   and follows the new text, as it does after sending. Scroll up more than 48 px and what you read
   stays still; `Jump to latest`, or scrolling back to the end, follows again. `Copy` under a message

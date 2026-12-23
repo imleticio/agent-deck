@@ -38,7 +38,7 @@ const EXPIRED: &str = "Expired";
 
 /// What a row that this version cannot read says, and why, when it is open.
 const UNKNOWN: &str = "Unknown activity";
-const UNKNOWN_DETAIL: &str = "Saved by another version of agent-deck";
+const UNKNOWN_DETAIL: &str = "Damaged, or saved by another version of agent-deck";
 
 /// The longest answer that a row says in its note; a longer one is cut with its question.
 const MAX_ANSWER_NOTE: usize = 40;
@@ -184,14 +184,19 @@ pub fn last_text(entries: &[Entry]) -> Range<usize> {
     after + first.unwrap_or_default()..last + 1
 }
 
-/// How a turn that used tools ended, after `took`: `Worked for 2m 10s · 1 failed`. `None` while it
-/// runs, or without tools.
-pub fn outcome(turn: &TurnSnapshot, took: Duration) -> Option<String> {
+/// How a turn that used tools ended, after `took`: `Worked for 2m 10s · 1 failed`, or
+/// `Worked · 1 failed` if that is not known. `None` while it runs, or without tools.
+pub fn outcome(turn: &TurnSnapshot, took: impl Into<Option<Duration>>) -> Option<String> {
     let how = match turn.status {
         MessageStatus::Streaming => return None,
-        MessageStatus::Completed => "Worked for",
-        MessageStatus::Interrupted => "Stopped after",
-        MessageStatus::Failed => "Failed after",
+        MessageStatus::Completed => "Worked",
+        MessageStatus::Interrupted => "Stopped",
+        MessageStatus::Failed => "Failed",
+    };
+    let took = match (turn.status, took.into()) {
+        (_, None) => String::new(),
+        (MessageStatus::Completed, Some(took)) => format!(" for {}", duration(took)),
+        (_, Some(took)) => format!(" after {}", duration(took)),
     };
     let mut worked = !expired(turn).is_empty();
     let mut failed = 0;
@@ -211,7 +216,7 @@ pub fn outcome(turn: &TurnSnapshot, took: Duration) -> Option<String> {
         0 => String::new(),
         failed => format!(" · {failed} failed"),
     };
-    worked.then(|| format!("{how} {}{failed}", duration(took)))
+    worked.then(|| format!("{how}{took}{failed}"))
 }
 
 /// What an ended turn asked and nobody answered.

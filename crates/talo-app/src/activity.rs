@@ -204,11 +204,11 @@ impl App {
         Some(label.color(self.palette.muted_foreground).into())
     }
 
-    /// How long `turn` of `chat` took, or has until now.
-    fn took(&self, chat: &Chat, turn: &TurnSnapshot) -> Duration {
-        turn.took
-            .or_else(|| self.elapsed(&chat.conversation.id))
-            .unwrap_or_default()
+    /// How long `turn` of `chat` took, if it is known: until the history says it, what its run has.
+    fn took(&self, chat: &Chat, turn: &TurnSnapshot) -> Option<Duration> {
+        let id = &chat.conversation.id;
+        let run = self.running.get(id)?;
+        (run.reply.as_ref() == Some(&turn.message_id)).then(|| self.elapsed(id))?
     }
 
     /// The reply of `turn`, message `message` of `chat`: its texts with the rows between them.
@@ -223,7 +223,7 @@ impl App {
         let mut entries = activity::entries(turn, folder);
         let mut reply = column![].spacing(10).width(Fill);
         let held = chat.work.held.as_ref() == Some(&turn.message_id);
-        let outcome = activity::outcome(turn, self.took(chat, turn));
+        let outcome = activity::outcome(turn, turn.took.or_else(|| self.took(chat, turn)));
         if let Some(outcome) = outcome.filter(|_| !held) {
             let key = key(turn, None);
             let open = chat.work.open.contains(&key);

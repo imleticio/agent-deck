@@ -166,6 +166,7 @@ impl Thread {
     /// The turn ends, as the history says it.
     async fn end(&mut self, status: MessageStatus) {
         self.turn.end(status);
+        self.turn.took = Some(Duration::ZERO);
         let last = self.window.app.chat().unwrap().last_event();
         self.load(last + 1).await;
     }
@@ -652,7 +653,8 @@ async fn hu28_the_history_of_an_ended_turn_shows_what_its_events_did() {
     thread.change("1", "/c.rs", false).await;
     thread.say("b", "\n\nDone.").await;
     thread.event(None, AgentEvent::Completed).await;
-    let line = "Worked for 0s";
+    // Nobody said how long it took.
+    let line = "Worked";
     let places =
         |thread: &mut Thread| [thread.y(line), thread.text_y(3), thread.y("Changed 1 file")];
     let live = places(&mut thread);
@@ -941,4 +943,24 @@ async fn hu32_ca7_a_thread_deleted_in_the_app_leaves_no_row() {
     run.window.wait(Duration::from_millis(500)).await;
     assert_eq!(run.window.app.chat().map(|chat| &chat.conversation.id), None);
     assert_eq!(rows(&run), 0);
+}
+
+#[tokio::test]
+async fn hu32_a_saved_time_that_cannot_be_read_is_not_the_one_of_another_run() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    run.sqlite().execute_batch("UPDATE turns SET ended_at = x'ff00'").unwrap();
+    let mut window = run.reopened().await;
+    assert!(window.visible("Worked · 1 failed").is_some());
+
+    let mut sending = start(&mut window.app, "corre");
+    let now = SystemTime::now() + Duration::from_secs(45);
+    for message in pull_until(&mut sending, |text| text.contains("Tool")).await {
+        window.send(message).await;
+    }
+    window.send(Message::Tick(now)).await;
+    assert!(window.visible("Working for 45s").is_some());
+    assert_eq!(window.count("Worked · 1 failed"), 1);
+    window.send(Message::Stop).await;
+    window.finish(sending).await;
 }

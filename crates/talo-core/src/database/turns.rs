@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::DateTime;
+use rusqlite::types::ValueRef;
 use rusqlite::{Row, Transaction, TransactionBehavior, params};
 
 use super::{Database, change_message, sql_error, stored, timestamp};
@@ -111,10 +112,10 @@ impl Database {
                 .map_err(sql_error)?;
             statement
                 .query_map([conversation_id], |row| {
-                    let (started, ended): (String, Option<String>) = (row.get(1)?, row.get(2)?);
+                    let took = text(row, 1)?.zip(text(row, 2)?);
                     Ok((
                         row.get::<_, String>(0)?,
-                        ended.and_then(|ended| between(&started, &ended)),
+                        took.and_then(|(started, ended)| between(&started, &ended)),
                     ))
                 })
                 .map_err(sql_error)?
@@ -221,20 +222,47 @@ pub(super) fn recover(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     )
 }
 
+/// The rows of a turn in order. One with a value that cannot be read keeps what can be and has
+/// version 0, which no format has.
 fn rows(transaction: &Transaction<'_>, query: &str, message_id: &str) -> AppResult<Vec<TurnRow>> {
     let read = |row: &Row<'_>| {
-        Ok(TurnRow {
-            position: row.get(0)?,
-            kind: row.get(1)?,
-            state: row.get(2)?,
-            version: row.get(3)?,
-            content: row.get(4)?,
+        let position = number(row, 0)?.and_then(|position| usize::try_from(position).ok());
+        let (kind, state) = (text(row, 1)?, text(row, 2)?);
+        let state_is_read = state.is_some() || row.get_ref(2)? == ValueRef::Null;
+        let (version, content) = (number(row, 3)?, text(row, 4)?);
+        Ok(match (position, kind, version, content) {
+            (Some(position), Some(kind), Some(version), Some(content)) if state_is_read => {
+                TurnRow {
+                    position,
+                    kind,
+                    state,
+                    version,
+                    content,
+                }
+            }
+            (position, kind, ..) => TurnRow {
+                position: position.unwrap_or_default(),
+                kind: kind.unwrap_or_else(|| "unknown".into()),
+                state,
+                version: 0,
+                content: String::new(),
+            },
         })
     };
     transaction
         .prepare(query)
         .and_then(|mut statement| statement.query_map([message_id], read)?.collect())
         .map_err(sql_error)
+}
+
+/// The text in a column; `None` if there is anything else.
+fn text(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
+    Ok(row.get_ref(column)?.as_str().ok().map(str::to_owned))
+}
+
+/// The same with a whole number.
+fn number(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<i64>> {
+    Ok(row.get_ref(column)?.as_i64().ok())
 }
 
 /// The time from one stored time to another; `None` if one cannot be read or they are backwards.

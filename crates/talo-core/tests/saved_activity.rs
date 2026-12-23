@@ -185,6 +185,23 @@ impl Setup {
             .unwrap_or_else(|_| panic!("{query} never counts {count}"));
     }
 
+    /// Notes the turns as they are saved, for [`Setup::undo`].
+    fn keep(&self) {
+        for table in TABLES {
+            let copy = format!("CREATE TABLE kept_{table} AS SELECT * FROM {table}");
+            self.sqlite().execute_batch(&copy).unwrap();
+        }
+    }
+
+    fn undo(&self) {
+        let sqlite = self.sqlite();
+        sqlite.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        for table in TABLES {
+            let undo = format!("DELETE FROM {table}; INSERT INTO {table} SELECT * FROM kept_{table}");
+            sqlite.execute_batch(&undo).unwrap();
+        }
+    }
+
     /// Nobody else can write until this is dropped.
     fn lock(&self) -> Connection {
         let connection = self.sqlite();
@@ -263,6 +280,7 @@ impl Run {
     }
 }
 
+const TABLES: [&str; 3] = ["turns", "turn_items", "turn_requests"];
 const ITEMS: &str = "SELECT COUNT(*) FROM turn_items";
 const REQUESTS: &str = "SELECT COUNT(*) FROM turn_requests";
 
@@ -1072,7 +1090,7 @@ async fn something_from_another_version_is_a_generic_row_and_the_thread_opens() 
     );
     assert_eq!(
         details(turn)[1],
-        "hologram | Saved by another version of agent-deck"
+        "hologram | Damaged, or saved by another version of agent-deck"
     );
     assert!(outcome(turn).unwrap().ends_with(" · 1 failed"));
 }
@@ -1263,4 +1281,94 @@ async fn an_end_waits_for_a_locked_database_only_as_its_reply_does() {
     result.unwrap_err();
     assert_eq!(locked(&told), 1, "{told:?}");
     assert!(matches!(told.last(), Some(AgentEvent::Error { .. })));
+}
+
+#[tokio::test]
+async fn a_damaged_value_is_a_generic_row_and_the_thread_opens() {
+    let app = setup();
+    let id = app.thread("A").await;
+    let mut run = app.start(&id).await;
+    run.does(command("ls", "completed", Some("a.rs"))).await;
+    run.says("a", "Do").await;
+    run.does(action("r", "read", "a.rs", "completed", None)).await;
+    run.does(approval("p", "make")).await;
+    run.says("a", "ne").await;
+    run.tell(None, AgentEvent::Error { message: "no".into() });
+    run.end().await.0.unwrap_err();
+    let good = app.turn(&id).await;
+
+    // Bytes that are no text, as a blob and as a text; and what is not a number.
+    let texts = ["x'ff00'", "CAST(x'ff' AS TEXT)"];
+    let numbers = ["x'ff00'", "'many'", "1.5", "-1", "9223372036854775807"];
+    let mut damages = Vec::new();
+    for table in ["turn_items", "turn_requests"] {
+        for (columns, values) in [
+            (&["kind", "content"][..], &texts[..]),
+            // The largest one is a place as good as any other.
+            (&["position"], &numbers[..4]),
+            (&["version"], &numbers),
+        ] {
+            for column in columns {
+                damages.extend(values.iter().map(|value| (table, *column, *value)));
+            }
+        }
+    }
+    app.keep();
+    let mut app = app;
+    for (table, column, value) in damages {
+        // The first of its table.
+        let place = if table == "turn_items" { "WHERE position = 0" } else { "" };
+        let damage = format!("UPDATE {table} SET {column} = {value} {place}");
+        app.sqlite().execute_batch(&damage).unwrap();
+        app = app.restart();
+        let thread = app.read(&id).await;
+        let turn = &thread.turns[0];
+        assert_eq!(thread.messages[1].content, "Done", "{damage}");
+        assert_eq!(turn.text(), "Done", "{damage}");
+        assert_eq!(turn.took, good.took, "{damage}");
+        let mut expected = if table == "turn_items" {
+            ["Unknown activity", "Read a.rs", "Expired · Run this command? · make"]
+        } else {
+            ["Ran ls", "Read a.rs", "Unknown activity"]
+        };
+        let mut found = rows(turn);
+        // Where a row without its place goes is not important.
+        expected.sort_unstable();
+        found.sort_unstable();
+        assert_eq!(found, expected, "{damage}");
+        app.undo();
+    }
+
+    // The state of an action.
+    for value in texts {
+        let damage = format!("UPDATE turn_items SET state = {value} WHERE position = 0");
+        app.sqlite().execute_batch(&damage).unwrap();
+        app = app.restart();
+        assert_eq!(rows(&app.turn(&id).await)[0], "Unknown activity", "{damage}");
+        app.undo();
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_time_leaves_the_line_without_it() {
+    let app = setup();
+    let id = app.thread("A").await;
+    let mut run = app.start(&id).await;
+    run.does(command("ls", "error", None)).await;
+    run.says("a", "Done").await;
+    run.completes().await;
+    app.keep();
+    let mut app = app;
+    for column in ["started_at", "ended_at"] {
+        for value in ["x'ff00'", "CAST(x'ff' AS TEXT)", "'yesterday'", "''", "7"] {
+            let damage = format!("UPDATE turns SET {column} = {value}, updated_at = {value}");
+            app.sqlite().execute_batch(&damage).unwrap();
+            app = app.restart();
+            let turn = app.turn(&id).await;
+            assert_eq!(turn.took, None, "{damage}");
+            assert_eq!(rows(&turn), ["Ran ls · failed"], "{damage}");
+            assert_eq!(activity::outcome(&turn, turn.took).unwrap(), "Worked · 1 failed");
+            app.undo();
+        }
+    }
 }
