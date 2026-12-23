@@ -23,6 +23,8 @@ async-trait = "0.1"
 percent-encoding = "2"
 async-stream = "0.3"
 dirs = "6"
+# Ends the shell asked for its PATH with all it started (HU #37): its session and its signals.
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::errors::{AppError, AppResult};
 use crate::git::{git, recent_commits};
+use crate::search_path;
 
 const PR_FIELDS: &str = "number,title,body,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,isCrossRepository";
 const ACTIVITY_PR_FIELDS: &str = "number,title,isDraft,headRefName,baseRefName,reviewDecision,state,createdAt,closedAt,mergedAt,mergeCommit,author,mergedBy";
@@ -89,7 +89,7 @@ async fn run_gh_output(
     args: &[&str],
     path: Option<&str>,
 ) -> AppResult<Vec<u8>> {
-    let mut command = Command::new(executable);
+    let mut command = search_path::command(executable).await;
     if let Some(path) = path {
         command.current_dir(path);
     }

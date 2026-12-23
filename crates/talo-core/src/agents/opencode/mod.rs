@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::Mutex;
 
 use crate::agents::{
@@ -17,6 +17,7 @@ use crate::agents::{
     EventStream, PromptAttachments, RunLimits,
 };
 use crate::errors::{AppError, AppResult};
+use crate::search_path;
 
 /// The agent as stored with each conversation.
 pub const PROVIDER: &str = "opencode";
@@ -68,9 +69,10 @@ impl OpenCodeAdapter {
     }
 
     async fn binary_version() -> Option<String> {
+        let mut command = search_path::command("opencode").await;
         let output = tokio::time::timeout(
             Duration::from_secs(3),
-            Command::new("opencode").arg("--version").output(),
+            command.arg("--version").output(),
         )
         .await
         .ok()?
@@ -174,7 +176,8 @@ impl AgentAdapter for OpenCodeAdapter {
                 .to_str()
                 .ok_or_else(|| AppError::new("validation", "Invalid workspace path"))?,
         )?;
-        let process = Command::new("opencode")
+        let process = search_path::command("opencode")
+            .await
             .args([
                 "serve",
                 "--hostname",

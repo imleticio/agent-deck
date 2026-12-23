@@ -29,6 +29,7 @@ use crate::agents::{
     AgentUpdate, Answer, EventStream, PromptAttachments,
 };
 use crate::errors::{AppError, AppResult};
+use crate::search_path;
 use processes::Tree;
 use protocol::{Output, Translator};
 
@@ -140,6 +141,7 @@ impl ClaudeAdapter {
     /// The output of a short `claude` command; `None` if it could not run or took too long.
     async fn check(&self, args: &[&str]) -> Option<std::process::Output> {
         let output = command(&self.program)
+            .await
             .args(args)
             .stdin(Stdio::null())
             .kill_on_drop(true)
@@ -167,8 +169,8 @@ impl ClaudeAdapter {
     }
 }
 
-fn command(program: &OsString) -> Command {
-    let mut command = Command::new(program);
+async fn command(program: &OsString) -> Command {
+    let mut command = search_path::command(program).await;
     for name in INHERITED_ENV {
         command.env_remove(name);
     }
@@ -412,8 +414,8 @@ impl Turn {
         }
     }
 
-    fn command(&self, resume: bool) -> Command {
-        let mut command = command(&self.program);
+    async fn command(&self, resume: bool) -> Command {
+        let mut command = command(&self.program).await;
         command
             .args(["--print", "--verbose", "--include-partial-messages"])
             .args(["--input-format", "stream-json"])
@@ -451,6 +453,7 @@ impl Turn {
     ) -> Result<Ending, String> {
         let mut child = self
             .command(resume)
+            .await
             .spawn()
             .map_err(|error| format!("Could not start Claude Code: {error}"))?;
         let (Some(mut stdin), Some(stdout), Some(stderr)) =
