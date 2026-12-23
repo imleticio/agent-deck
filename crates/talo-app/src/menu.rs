@@ -153,7 +153,7 @@ mod macos {
     use objc2_app_kit::{
         NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion,
         NSAboutPanelOptionVersion, NSApplication, NSEventModifierFlags, NSEventType, NSMenu,
-        NSMenuItem, NSPanel,
+        NSMenuItem, NSSavePanel, NSWindow,
     };
     use objc2_foundation::{NSDictionary, NSObjectProtocol, NSString};
 
@@ -184,10 +184,10 @@ mod macos {
             #[unsafe(method(validateMenuItem:))]
             fn validate(&self, item: &NSMenuItem) -> bool {
                 // While a file dialog has the keyboard, the window's shortcuts are not for it.
-                let panel = NSApplication::sharedApplication(self.mtm())
+                let dialog = NSApplication::sharedApplication(self.mtm())
                     .keyWindow()
-                    .is_some_and(|window| window.isKindOfClass(NSPanel::class()));
-                !panel || matches!(item_of(item), Some(Item::About | Item::Quit))
+                    .is_some_and(|window| is_file_dialog(&window));
+                !dialog || matches!(item_of(item), Some(Item::About | Item::Quit))
             }
         }
 
@@ -209,6 +209,16 @@ mod macos {
             .flat_map(|(_, items)| *items)
             .flatten()
             .copied()
+    }
+
+    /// To open or to save, or what it asks over itself (`Go to Folder`). Other panels, as the one of
+    /// `About agent-deck`, are not.
+    fn is_file_dialog(window: &NSWindow) -> bool {
+        // The one to open is a kind of the one to save.
+        window.isKindOfClass(NSSavePanel::class())
+            || window
+                .sheetParent()
+                .is_some_and(|parent| is_file_dialog(&parent))
     }
 
     /// The item with the tag that [`entry`] gave it.
