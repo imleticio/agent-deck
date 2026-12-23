@@ -15,6 +15,15 @@ use tempfile::{TempDir, tempdir};
 
 use super::{boot, run};
 
+const SUBAGENT: &str = r#"*delega*)
+    use toolu_task Agent '{"description":"Run the tests"}'
+    say '{"type":"assistant","parent_tool_use_id":"toolu_task","message":{"id":"msg_s","content":[{"type":"tool_use","id":"toolu_s","name":"Bash","input":{"command":"npm test"}}]}}'
+    say '{"type":"control_request","request_id":"req_s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"toolu_s","agent_id":"agent-1"}}'
+    read -r answer
+    result toolu_task false
+    text "Lis" "to" ;;
+"#;
+
 /// The folder of the fake `claude`, its log and its sessions; put on `PATH` once per binary, with
 /// an empty `HOME`.
 pub fn fake() -> &'static Path {
@@ -24,7 +33,12 @@ pub fn fake() -> &'static Path {
         let fake = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../talo-core/tests/fixtures/fake-claude.sh");
         let program = bin.path().join("claude");
-        std::fs::copy(fake, &program).unwrap();
+        // Also a request made by a subagent: `agent_id`, and its messages have a parent.
+        let script = std::fs::read_to_string(fake).unwrap();
+        let known = "*permiso*)\n";
+        assert_eq!(script.matches(known).count(), 1);
+        let script = script.replace(known, &format!("{SUBAGENT}{known}"));
+        std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: set once, inside the OnceLock, before any test of the binary creates a Core.
         unsafe {

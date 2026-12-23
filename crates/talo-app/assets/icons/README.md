@@ -1,8 +1,8 @@
 # Icons
 
 The app's icons, embedded in the binary with `include_bytes!` (`src/icons.rs`) and drawn with
-iced's `svg` widget. They are the ones the Tauri Talo draws (commit `ab2ebb1`), and those of `Copy` and `Jump to
-latest`.
+iced's `svg` widget. They are the ones the Tauri Talo draws (commit `ab2ebb1`), and those of `Copy`, `Jump to
+latest` and the threads' states.
 
 | File | Source | Used for |
 | --- | --- | --- |
@@ -13,6 +13,8 @@ latest`.
 | `arrow-up.svg` | Lucide | send |
 | `copy.svg`, `check.svg` | Lucide | `Copy`, `Copied` |
 | `arrow-down.svg` | Lucide | `Jump to latest` |
+| `circle-alert.svg`, `circle-question-mark.svg`, `circle-x.svg`, `loader-circle.svg`, `circle-check.svg` | Lucide | a thread's `Approval`, `Question`, `Failed`, `Working`, `Done` |
+| `chevron-down.svg`, `chevron-right.svg` | Lucide | `Working` open / folded |
 | `square.svg` | Lucide | stop (drawn filled) |
 | `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
 | `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |

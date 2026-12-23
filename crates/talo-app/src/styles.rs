@@ -125,7 +125,7 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A state tag on `surface` (`Needs approval`): `color`'s text on a faint fill of the same color.
+/// A state tag on `surface` (`Approval`): `color`'s text on a faint fill of the same color.
 pub fn tag(
     p: &'static Palette,
     surface: Surface,

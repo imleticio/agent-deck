@@ -57,14 +57,35 @@ and uses dark. The colors, the state colors
 
 - **Sidebar** ([#26](https://github.com/imleticio/agent-deck/issues/26)): `Projects` (or `No
   projects yet`) and `Threads`: a `New thread` row, then every conversation, with or without a
-  project, last updated first, its title cut with `…`, a `Needs approval` tag while its agent waits
-  for an answer, and its branch below. At the bottom, `Claude · checking|ready|error` (its dot: the
+  project ([below](#threads-in-the-sidebar)). At the bottom, `Claude · checking|ready|error` (its dot: the
   `done` color when ready, `failed` on an error, `approval` when any thread needs one) and `Settings`.
   A click on a conversation opens it (highlighted); a click on a project selects it for new threads,
   a second click selects no project. It is 256 px wide at first; drag its edge from 208 px to the
   window's width minus 640. A smaller window takes from it down to 208, and gives it back. `Cmd+B`,
   the button at its top or releasing the edge under 208 px hides it entirely; `Cmd+B` or the top
   bar's button brings it back with its last width. Width and visibility survive a restart.
+- <a id="threads-in-the-sidebar"></a>**Threads in the sidebar**
+  ([#6](https://github.com/imleticio/agent-deck/issues/6)): each row has the repo's folder and branch
+  (`api · fix-auth`) or `No repository`, the title, and one state on the right, the first that applies:
+
+  | State | Means | Until |
+  | --- | --- | --- |
+  | `Approval` | its agent waits to be allowed to do something | you answer or the run ends |
+  | `Question` | its agent waits for an answer | it is answered or the run ends |
+  | `Failed` | its last message failed | you see it |
+  | `Working 2m` | it replies, since that long ago | the run ends |
+  | `Done` | its last reply ended | you see it |
+  | `now`, `2m`, `3h`, `5d` | nothing new; its last activity | |
+
+  `Approval`, `Question` and `Failed` add the first line of the request or the error, cut with `…`; the
+  tooltip has the whole line. A request of a subagent marks the thread that launched it.
+  `Working` lists the threads that reply and wait for nothing from you, the last one started first (a
+  click on its heading folds it; without any, it is not there); `Active`, all the others: who waits for
+  you, then the failed ones, then the rest, the latest activity first. Activity is a message you sent, a
+  request, or the end of a reply. A result is seen when its thread is on screen and the window has the
+  focus; until then it stays, also after a restart. A reply that you or the close interrupted is
+  neither `Done` nor `Failed`, and the threads from before this version count as seen. Without threads:
+  `No threads yet. Press Cmd+N to start one.`
 - **Layout** (#26): flat. The chat (or Settings) fills everything right of the sidebar, after a 1 px
   line. The 52 px top bar has the chat's title, repo and branch, shares its row with the macOS
   window buttons, and moves the window (a double click zooms it).
@@ -208,6 +229,13 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
 - The place where you were reading is not kept when you open another thread.
 - Unsent text is lost when the app closes.
+- While no agent works nothing is redrawn periodically: the times of the threads (`2m`) are updated when
+  something happens in the app or its window gets the focus.
+- After a restart a `Failed` thread does not say why: the error is not stored. If it cannot be stored
+  that a result was seen, it may be back after a restart.
+- `Question` comes only from OpenCode for now, also for its permissions: Claude's questions are turned
+  off ([#31](https://github.com/imleticio/agent-deck/issues/31)).
+- Whether `Working` is folded is not kept after a restart.
 - `Stop and Close` ends each `claude` and the commands that descend from it. A command that detached
   itself before (`nohup … &`), or that a finished reply left behind, is not found. If the app
   crashes or is killed, nothing is stopped by it.
@@ -231,7 +259,7 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 

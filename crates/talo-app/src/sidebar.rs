@@ -1,0 +1,440 @@
+//! The threads in the sidebar (HU #6): what each one says, in `Active` or `Working`, and which
+//! results were seen. The rules (state, section, order, times) are talo-core's
+//! (`services::thread_state`); this gathers what happens in each thread and draws it.
+
+use std::collections::HashMap;
+use std::time::SystemTime;
+
+use iced::widget::{button, column, container, row, text, tooltip};
+use iced::{Center, Element, Fill, Padding, Task};
+use talo_core::agents::AgentEvent;
+use talo_core::models::{Conversation, RunResult};
+use talo_core::services::agent::AgentNotification;
+use talo_core::services::thread_state::{Activity, State, arrange, first_line, timestamp};
+
+use crate::icons::{Icon, icon};
+use crate::{App, Message, Screen, Sidebar, folder_name, medium, styles, theme, truncate};
+
+/// What the list says without threads.
+pub const NO_THREADS: &str = "No threads yet. Press Cmd+N to start one.";
+
+/// The place of a thread without a repo.
+pub const NO_REPOSITORY: &str = "No repository";
+
+/// Where the lines of a row start: after the agent's icon.
+const INDENT: f32 = 22.0;
+
+/// The size of the tooltip with a whole request or error; what does not fit is in the thread.
+const TOOLTIP: iced::Size = iced::Size::new(480.0, 400.0);
+
+/// What the list knows of each thread that is not in its [`Conversation`].
+#[derive(Debug, Default)]
+pub(crate) struct Attention {
+    /// The threads were loaded once. From then on `unseen` is what counts: a later load could have
+    /// been read before the last result was seen.
+    loaded: bool,
+    window_focused: bool,
+    /// The results nobody saw yet, by thread.
+    unseen: HashMap<String, Unseen>,
+    /// What the run of each thread waits to be answered, oldest first.
+    questions: HashMap<String, Vec<Question>>,
+    /// When something last happened in a thread, since the app started.
+    active: HashMap<String, SystemTime>,
+    working_folded: bool,
+    /// Results seen that are being stored.
+    storing: usize,
+}
+
+#[derive(Debug)]
+struct Unseen {
+    result: RunResult,
+    /// Why it failed; not known after a restart.
+    error: Option<String>,
+}
+
+#[derive(Debug)]
+struct Question {
+    id: String,
+    text: String,
+}
+
+/// A thread as its row shows it.
+#[derive(Debug, Clone)]
+pub struct ThreadRow<'a> {
+    pub conversation: &'a Conversation,
+    pub state: State,
+    /// `Approval`, `Question`, `Failed`, `Working 2m`, `Done`, or the time since its last activity.
+    pub label: String,
+    /// `api · fix-auth`, or [`NO_REPOSITORY`].
+    pub place: String,
+    /// The first line of the request or the error, whole.
+    pub detail: Option<String>,
+}
+
+/// The rows of each section, in order.
+#[derive(Debug, Clone)]
+pub struct Threads<'a> {
+    pub active: Vec<ThreadRow<'a>>,
+    pub working: Vec<ThreadRow<'a>>,
+}
+
+impl Attention {
+    pub(crate) fn load(&mut self, sidebar: &Sidebar) {
+        if std::mem::replace(&mut self.loaded, true) {
+            return;
+        }
+        for thread in sidebar.recent_chats() {
+            if let Some(result) = thread.unseen {
+                let unseen = Unseen {
+                    result,
+                    error: None,
+                };
+                self.unseen.entry(thread.id.clone()).or_insert(unseen);
+            }
+        }
+    }
+
+    pub(crate) fn focus(&mut self, focused: bool) {
+        self.window_focused = focused;
+    }
+
+    pub(crate) fn toggle_working(&mut self) {
+        self.working_folded = !self.working_folded;
+    }
+
+    /// Whether a result that was seen is still being stored.
+    pub(crate) fn is_storing(&self) -> bool {
+        self.storing > 0
+    }
+
+    pub(crate) fn stored(&mut self) {
+        self.storing = self.storing.saturating_sub(1);
+    }
+
+    /// A message was sent in `id`.
+    pub(crate) fn started(&mut self, id: &str) {
+        self.unseen.remove(id);
+        self.questions.remove(id);
+        self.touch(id);
+    }
+
+    /// Notes what the run of a thread asks for and how it ends.
+    pub(crate) fn follow(&mut self, notification: &AgentNotification) {
+        let id = notification.conversation_id.as_str();
+        match &notification.event {
+            AgentEvent::Attention {
+                id: question,
+                title,
+                detail,
+            } => {
+                let questions = self.questions.entry(id.to_owned()).or_default();
+                if !questions.iter().any(|asked| asked.id == *question) {
+                    questions.push(Question {
+                        id: question.clone(),
+                        text: request_line(title, detail.as_deref().unwrap_or_default()),
+                    });
+                }
+                self.touch(id);
+            }
+            AgentEvent::AttentionResolved { id: question } => {
+                if let Some(questions) = self.questions.get_mut(id) {
+                    questions.retain(|asked| asked.id != *question);
+                }
+            }
+            AgentEvent::Approval { .. } => self.touch(id),
+            AgentEvent::Completed => {
+                let result = RunResult::Completed;
+                let unseen = Unseen {
+                    result,
+                    error: None,
+                };
+                self.unseen.insert(id.to_owned(), unseen);
+            }
+            _ => {}
+        }
+    }
+
+    /// The run of `id` ended: nothing waits for an answer any more.
+    pub(crate) fn ended(&mut self, id: &str, error: Option<&str>) {
+        self.questions.remove(id);
+        if let Some(error) = error {
+            self.unseen.insert(id.to_owned(), Unseen::failed(error));
+        }
+        self.touch(id);
+    }
+
+    /// The agent of `id` could not be stopped: its reply is stored as failed, unless it ended by
+    /// itself.
+    pub(crate) fn not_stopped(&mut self, id: &str, error: &str) {
+        self.unseen
+            .entry(id.to_owned())
+            .or_insert_with(|| Unseen::failed(error));
+    }
+
+    fn touch(&mut self, id: &str) {
+        self.active.insert(id.to_owned(), SystemTime::now());
+    }
+
+    fn question(&self, id: &str) -> Option<&str> {
+        let question = self.questions.get(id)?.first()?;
+        Some(&question.text)
+    }
+}
+
+impl Unseen {
+    fn failed(error: &str) -> Self {
+        Self {
+            result: RunResult::Failed,
+            error: Some(error.to_owned()),
+        }
+    }
+}
+
+/// The first line of what is asked, or its title if that says nothing.
+fn request_line(title: &str, detail: &str) -> String {
+    first_line(detail).unwrap_or(title).to_owned()
+}
+
+impl App {
+    /// The threads as the sidebar lists them.
+    pub fn threads(&self) -> Threads<'_> {
+        let chats = self.sidebar.recent_chats();
+        let sections = arrange(chats.into_iter().map(|chat| (chat, self.activity(chat))));
+        let row = |(conversation, activity)| self.thread_row(conversation, &activity);
+        Threads {
+            active: sections.active.into_iter().map(row).collect(),
+            working: sections.working.into_iter().map(row).collect(),
+        }
+    }
+
+    fn activity(&self, conversation: &Conversation) -> Activity {
+        let id = conversation.id.as_str();
+        let stored = timestamp(&conversation.updated_at);
+        Activity {
+            approval: !self.approvals(id).is_empty(),
+            question: self.attention.question(id).is_some(),
+            unseen: self.attention.unseen.get(id).map(|unseen| unseen.result),
+            running: self.elapsed(id),
+            last: self.attention.active.get(id).map_or(stored, |live| stored.max(*live)),
+        }
+    }
+
+    fn thread_row<'a>(
+        &'a self,
+        conversation: &'a Conversation,
+        activity: &Activity,
+    ) -> ThreadRow<'a> {
+        let id = conversation.id.as_str();
+        let state = activity.state();
+        let detail = match state {
+            State::Approval => self
+                .approvals(id)
+                .first()
+                .map(|approval| request_line(&approval.title, &approval.detail)),
+            State::Question => self.attention.question(id).map(str::to_owned),
+            State::Failed => self
+                .attention
+                .unseen
+                .get(id)
+                .and_then(|unseen| first_line(unseen.error.as_deref()?))
+                .map(str::to_owned),
+            State::Working | State::Done | State::Idle => None,
+        };
+        ThreadRow {
+            conversation,
+            state,
+            label: state.label(activity, self.now),
+            place: place(conversation),
+            detail,
+        }
+    }
+
+    /// Whether `Working` shows only its heading.
+    pub fn working_folded(&self) -> bool {
+        self.attention.working_folded
+    }
+
+    /// The thread on screen, if the window has the focus: its result counts as seen.
+    fn watched(&self) -> Option<&str> {
+        let shown = self.screen == Screen::Chat
+            && self.error.is_none()
+            && self.failed_copy.is_none()
+            && self.attention.window_focused;
+        self.selected().filter(|_| shown)
+    }
+
+    /// Takes the result of the watched thread as seen, and stores it. If it cannot be stored, the
+    /// row changes the same and the result may come back after a restart.
+    pub(crate) fn see(&mut self) -> Option<Task<Message>> {
+        let id = self.watched()?.to_owned();
+        self.attention.unseen.remove(&id)?;
+        let core = self.core.clone()?;
+        self.attention.storing += 1;
+        Some(Task::perform(
+            async move {
+                if let Err(error) = core.mark_seen(id).await {
+                    eprintln!("Could not store that a result was seen: {error}");
+                }
+            },
+            |()| Message::SeenStored,
+        ))
+    }
+
+    /// `Active` and `Working` with their rows, or [`NO_THREADS`]; nothing until they are loaded.
+    pub(crate) fn threads_view(&self, title_chars: usize) -> Element<'_, Message> {
+        let p = self.palette;
+        let Threads { active, working } = self.threads();
+        if active.is_empty() && working.is_empty() {
+            let empty = self.attention.loaded.then_some(NO_THREADS);
+            return container(text(empty.unwrap_or_default()).size(12).color(p.muted_foreground))
+                .padding([6, 8])
+                .into();
+        }
+        let heading = |name: &str, count: usize| {
+            text(format!("{name} {count}"))
+                .size(12)
+                .font(medium())
+                .color(p.muted_foreground)
+        };
+        let view = |row| self.thread_view(row, title_chars);
+        let mut sections = column![
+            container(heading("Active", active.len())).padding([6, 8]),
+            column(active.into_iter().map(view)).spacing(2)
+        ]
+        .spacing(2);
+        if !working.is_empty() {
+            let folded = self.working_folded();
+            let arrow = if folded {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            };
+            let toggle = button(
+                row![
+                    heading("Working", working.len()),
+                    icon(arrow, 12.0, p.muted_foreground)
+                ]
+                .spacing(4)
+                .align_y(Center),
+            )
+            .width(Fill)
+            .padding([6, 8])
+            .style(styles::list_item(p, self.sidebar_surface(), false))
+            .on_press(Message::ToggleWorking);
+            sections = sections.push(toggle);
+            if !folded {
+                sections = sections.push(column(working.into_iter().map(view)).spacing(2));
+            }
+        }
+        sections.into()
+    }
+
+    /// A row: the agent's icon, the place and the state; the title; the request or the error. A
+    /// click opens the thread.
+    fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
+        let p = self.palette;
+        let surface = self.sidebar_surface();
+        let conversation = thread.conversation;
+        let active = self.selected() == Some(conversation.id.as_str());
+        let line = |content: &str, max_chars| {
+            text(truncate(content, max_chars))
+                .size(12)
+                .wrapping(text::Wrapping::None)
+        };
+        // Talo's `ChatAgentMark`: OpenCode's mark once the chat has an OpenCode session, 12 pt in a
+        // 14 pt box, `muted-foreground` at 65 %.
+        let mark = if conversation.agent_id.as_deref() == Some("opencode") {
+            Icon::OpenCode
+        } else {
+            Icon::Chat
+        };
+        let mark = container(icon(mark, 12.0, surface.text(p.muted_foreground, 0.65))).center(14);
+        // The state's icon and its paddings take the place of some characters.
+        let around = if thread.state == State::Idle { 2 } else { 6 };
+        let place_chars = title_chars.saturating_sub(thread.label.chars().count() + around);
+        let place = line(&thread.place, place_chars).color(surface.text(p.muted_foreground, 0.75));
+        let title = line(&conversation.title, title_chars);
+        let title = if active { title.font(medium()) } else { title };
+        let mut content = column![
+            row![
+                mark,
+                container(place).width(Fill).clip(true),
+                state_view(p, surface, thread.state, thread.label)
+            ]
+            .spacing(8)
+            .align_y(Center),
+            indented(title),
+        ]
+        .spacing(2);
+        if let Some(detail) = thread.detail {
+            let cut = line(&detail, title_chars).color(p.muted_foreground);
+            let whole = container(
+                container(
+                    text(detail)
+                        .size(12)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                )
+                .clip(true),
+            )
+            .padding([6, 10])
+            .max_width(TOOLTIP.width)
+            .max_height(TOOLTIP.height)
+            .style(styles::settings_card(p));
+            content = content.push(indented(tooltip(cut, whole, tooltip::Position::Right).gap(8)));
+        }
+        button(content)
+            .width(Fill)
+            .padding(8)
+            .style(styles::list_item(p, surface, active))
+            .on_press(Message::Open(conversation.id.clone()))
+            .into()
+    }
+}
+
+/// `api · fix-auth`: the repo's folder and the branch, or [`NO_REPOSITORY`].
+fn place(conversation: &Conversation) -> String {
+    match (&conversation.repository_path, &conversation.branch) {
+        (Some(path), Some(branch)) => format!("{} · {branch}", folder_name(path)),
+        (Some(path), None) => folder_name(path).to_owned(),
+        (None, _) => NO_REPOSITORY.to_owned(),
+    }
+}
+
+/// The icon and the color of a state; `Idle` has none: it shows a time.
+pub fn state_mark(p: &theme::Palette, state: State) -> Option<(Icon, iced::Color)> {
+    match state {
+        State::Approval => Some((Icon::Approval, p.approval)),
+        State::Question => Some((Icon::Question, p.question)),
+        State::Failed => Some((Icon::Failed, p.failed)),
+        State::Working => Some((Icon::Working, p.working)),
+        State::Done => Some((Icon::Done, p.done)),
+        State::Idle => None,
+    }
+}
+
+fn state_view<'a>(
+    p: &'static theme::Palette,
+    surface: styles::Surface,
+    state: State,
+    label: String,
+) -> Element<'a, Message> {
+    let label = text(label).size(11).wrapping(text::Wrapping::None);
+    match state_mark(p, state) {
+        Some((mark, color)) => {
+            container(row![icon(mark, 11.0, color), label].spacing(4).align_y(Center))
+                .padding([1, 6])
+                .style(styles::tag(p, surface, color))
+                .into()
+        }
+        None => label.color(surface.text(p.muted_foreground, 0.75)).into(),
+    }
+}
+
+fn indented<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .padding(Padding {
+            left: INDENT,
+            ..Padding::ZERO
+        })
+        .into()
+}

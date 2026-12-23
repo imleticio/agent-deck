@@ -44,6 +44,7 @@ pub mod paste_dialog;
 pub mod reading;
 pub mod startup;
 mod quit;
+pub mod sidebar;
 pub mod styles;
 pub mod title_bar;
 
@@ -76,7 +77,7 @@ pub struct ProjectEntry {
 }
 
 impl Sidebar {
-    /// `Threads`: every conversation, with a project or not, last updated first
+    /// Every conversation, with a project or not, last updated first
     /// (`updated_at` descending; ties keep the load order, projects first).
     pub fn recent_chats(&self) -> Vec<&Conversation> {
         let mut chats: Vec<&Conversation> = self
@@ -240,11 +241,16 @@ pub struct DraftRepository {
 impl DraftRepository {
     /// Its folder's name.
     fn name(&self) -> &str {
-        Path::new(&self.path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(&self.path)
+        folder_name(&self.path)
     }
+}
+
+/// The last part of `path`.
+fn folder_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
 }
 
 impl From<talo_core::git::Repository> for DraftRepository {
@@ -402,6 +408,12 @@ pub enum Message {
     StopAndClose,
     /// A second passed while agents run ([`App::ticks`]).
     Tick(SystemTime),
+    /// The window got the focus, or lost it.
+    WindowFocused(bool),
+    /// The `Working` heading: fold or unfold it.
+    ToggleWorking,
+    /// A result that was seen is stored (or could not be).
+    SeenStored,
     /// No agent is left running.
     AgentsStopped,
     /// The end of some reply was not heard of in [`LAST_WORDS`]: exit without it.
@@ -489,7 +501,8 @@ pub struct App {
     loading: HashMap<String, usize>,
     /// Conversations with a run in progress.
     running: HashMap<String, Run>,
-    /// The time of the last [`Message::Tick`] or start of a run, for the times on screen.
+    /// The time of the last [`Message::Tick`] or start of a run, for the times on screen. Without
+    /// runs, that of the last message.
     now: SystemTime,
     /// When the last approval was answered (see [`ANSWER_PAUSE`]).
     answered: Option<Instant>,
@@ -575,6 +588,8 @@ pub struct App {
     haze_renders: usize,
     /// Following, copying from and opening the links of the open thread (HU #35).
     reading: reading::Reading,
+    /// What the threads' rows say, and the results not seen yet (HU #6).
+    attention: sidebar::Attention,
 }
 
 /// After an answer, another one is ignored this long: the next approval takes the place of the
@@ -676,6 +691,7 @@ impl App {
             haze_rendering: HashSet::new(),
             haze_renders: 0,
             reading: reading::Reading::default(),
+            attention: sidebar::Attention::default(),
         }
     }
 
@@ -715,8 +731,15 @@ impl App {
 
     /// Handles `message`, then starts what the haze needs for the new state ([`App::haze_key`]).
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Nothing ticks then: the times of the threads are right whenever something happens.
+        if !self.ticks() {
+            self.now = SystemTime::now();
+        }
         let place = self.thread_place();
         let mut task = self.handle(message);
+        if let Some(seen) = self.see() {
+            task = Task::batch([task, seen]);
+        }
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
         }
@@ -735,6 +758,7 @@ impl App {
             Message::NewConversation | Message::ToggleTerminal | Message::ToggleSidebar
                 if self.close.is_some() => {}
             Message::SidebarLoaded(Ok(sidebar)) => {
+                self.attention.load(&sidebar);
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
                 if self
@@ -810,6 +834,7 @@ impl App {
                 );
             }
             Message::Agent(notification) => {
+                self.attention.follow(&notification);
                 let id = notification.conversation_id.clone();
                 let open = self.selected() == Some(id.as_str());
                 let Some(chat) = self.chat_mut(&id) else {
@@ -828,6 +853,9 @@ impl App {
                 error,
             } => {
                 let sent = self.running.remove(&conversation_id);
+                self.attention.ended(&conversation_id, error.as_deref());
+                // Before closing, if it was the last one: it waits until this is stored.
+                let seen = self.see().unwrap_or_else(Task::none);
                 let close = self.agent_ended(error.is_some());
                 if let (Some(_), Some(sent)) = (&error, sent) {
                     self.give_back(Some(&conversation_id), &sent.sent);
@@ -839,17 +867,18 @@ impl App {
                 }
                 if self.selected() == Some(conversation_id.as_str()) {
                     // Show what was saved, not what was streamed.
-                    return Task::batch([self.load_messages(conversation_id), close]);
+                    return Task::batch([self.load_messages(conversation_id), seen, close]);
                 }
                 if let Some(chat) = self.background.remove(&conversation_id) {
                     self.keep_chat(chat);
                 }
-                return close;
+                return Task::batch([seen, close]);
             }
             Message::Cancelled {
                 conversation_id,
                 error: Some(error),
             } => {
+                self.attention.not_stopped(&conversation_id, &error);
                 if let Some(chat) = self.chat_mut(&conversation_id) {
                     // It may have failed meanwhile: that error says more.
                     chat.add_error(format!("Could not stop: {error}"));
@@ -1192,6 +1221,14 @@ impl App {
                 );
             }
             Message::Tick(now) => self.now = now,
+            Message::WindowFocused(focused) => self.attention.focus(focused),
+            Message::ToggleWorking => self.attention.toggle_working(),
+            Message::SeenStored => {
+                self.attention.stored();
+                if self.closing {
+                    return self.request_close();
+                }
+            }
             Message::AgentsStopped => {
                 if let Some(close_dialog::Step::Stopping(agents)) = self.close {
                     self.close = Some(close_dialog::Step::Stopped(agents));
@@ -1312,7 +1349,11 @@ impl App {
 
     /// Whether ending the process now would cut something: it closes by [`App::update`] instead.
     pub fn is_busy(&self) -> bool {
-        self.working() > 0 || self.close.is_some() || self.unsaved || self.saving
+        self.working() > 0
+            || self.close.is_some()
+            || self.unsaved
+            || self.saving
+            || self.attention.is_storing()
     }
 
     /// The agents at work, with the one whose thread is being created.
@@ -1375,13 +1416,13 @@ impl App {
         Task::batch([unfocus, show])
     }
 
-    /// Exits once the pending write ends.
+    /// Exits once the pending writes end.
     fn leave(&mut self) -> Task<Message> {
         self.closing = true;
         if self.unsaved && !self.saving {
             return self.save_preference();
         }
-        if self.saving {
+        if self.saving || self.attention.is_storing() {
             return Task::none();
         }
         self.exit()
@@ -1710,6 +1751,7 @@ impl App {
             started: self.now,
         };
         self.running.insert(id.clone(), run);
+        self.attention.started(&id);
         Task::batch([end, Task::stream(run_agent(core, id, content, directory))])
     }
 
@@ -1733,6 +1775,8 @@ impl App {
         subscriptions.push(Subscription::run(quit::requests).map(|()| Message::QuitRequested));
         subscriptions.push(iced::window::events().filter_map(|(_, event)| match event {
             iced::window::Event::Rescaled(scale) => Some(Message::ScaleFactor(scale)),
+            iced::window::Event::Focused => Some(Message::WindowFocused(true)),
+            iced::window::Event::Unfocused => Some(Message::WindowFocused(false)),
             _ => None,
         }));
         subscriptions.push(iced::window::events().filter_map(|(id, event)| match event {
@@ -2019,23 +2063,13 @@ impl App {
         .padding([0, 8])
         .style(styles::list_item(p, surface, false))
         .on_press(Message::NewConversation);
-        let mut recent = column![heading("Threads"), space().height(6), new_chat].spacing(2);
-        recent = recent.extend(
-            self.sidebar
-                .recent_chats()
-                .into_iter()
-                .map(|conversation| {
-                    let waiting = !self.approvals(&conversation.id).is_empty();
-                    chat_row(
-                        p,
-                        surface,
-                        conversation,
-                        self.selected(),
-                        waiting,
-                        title_chars,
-                    )
-                }),
-        );
+        let recent = column![
+            heading("Threads"),
+            space().height(6),
+            new_chat,
+            self.threads_view(title_chars)
+        ]
+        .spacing(2);
         column![projects, space().height(24), recent]
             .padding(Padding {
                 top: 8.0,
@@ -3243,9 +3277,6 @@ const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") { 80.0 } else { 12.0 };
 /// Settings' note on `Translucent window`.
 pub const TRANSLUCENT_HINT: &str = "Applies after restarting agent-deck";
 
-/// The sidebar's mark on a conversation whose agent waits for an answer.
-const NEEDS_APPROVAL: &str = "Needs approval";
-
 /// Characters of a sidebar title (project, conversation, branch) before it is cut with `…`: what
 /// fits in a sidebar of `width`.
 pub fn sidebar_title_chars(width: f32) -> usize {
@@ -3306,63 +3337,6 @@ fn nav_button<'a>(
         .padding([0, 9])
         .style(styles::nav_item(p, surface, active))
         .on_press_maybe(on_press)
-        .into()
-}
-
-/// A `Threads` row: icon and title, below, `Needs approval` while its agent
-/// waits for an answer, and the branch when it has one; a click opens it.
-fn chat_row<'a>(
-    p: &'static theme::Palette,
-    surface: styles::Surface,
-    conversation: &'a Conversation,
-    selected: Option<&str>,
-    needs_approval: bool,
-    title_chars: usize,
-) -> Element<'a, Message> {
-    let active = selected == Some(conversation.id.as_str());
-    let title = text(truncate(&conversation.title, title_chars)).size(12).wrapping(text::Wrapping::None);
-    let title = if active { title.font(medium()) } else { title };
-    // Talo's `ChatAgentMark`: OpenCode's mark once the chat has an OpenCode session, 12 pt in a
-    // 14 pt box, `muted-foreground` at 65 %.
-    let mark = if conversation.agent_id.as_deref() == Some("opencode") {
-        Icon::OpenCode
-    } else {
-        Icon::Chat
-    };
-    let mark = container(icon(mark, 12.0, surface.text(p.muted_foreground, 0.65))).center(14);
-    let branch_color = surface.text(p.muted_foreground, 0.75);
-    let mut content = column![row![mark, title].spacing(8).align_y(Center)].spacing(2);
-    if needs_approval {
-        content = content.push(
-            container(
-                container(text(NEEDS_APPROVAL).size(11))
-                    .padding([1, 6])
-                    .style(styles::tag(p, surface, p.approval)),
-            )
-            .padding(Padding {
-                left: 22.0,
-                ..Padding::ZERO
-            }),
-        );
-    }
-    if let Some(branch) = &conversation.branch {
-        content = content.push(
-            container(
-                row![
-                    icon(Icon::Branch, 14.0, branch_color),
-                    text(truncate(branch, title_chars)).size(11).wrapping(text::Wrapping::None)
-                ]
-                .spacing(8)
-                .align_y(Center),
-            )
-            .style(styles::tinted(branch_color)),
-        );
-    }
-    button(content)
-        .width(Fill)
-        .padding(8)
-        .style(styles::list_item(p, surface, active))
-        .on_press(Message::Open(conversation.id.clone()))
         .into()
 }
 
