@@ -33,11 +33,11 @@ url = "2"
 # Native folder picker of the draft's repository control (async, in a Task).
 rfd = "0.18.0"
 
-# The macOS glass (HU #15 CA6) and bringing the window to the front (HU #29): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
+# The macOS glass (HU #15 CA6), the menu bar (HU #37) and bringing the window to the front (HU #29): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSGraphics", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSSavePanel", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString"] }
 
 [dev-dependencies]
 # Leaves a database as Talo writes it; the same rusqlite as talo-core.
@@ -53,3 +53,13 @@ iced_runtime = "0.14.0"
 iced_test = "0.14.0"
 # Decodes the embedded icons in tests; the same resvg as iced_wgpu's "svg".
 resvg = { version = "0.45", default-features = false }
+
+# Makes key presses for the menu bar's test (HU #37).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSGraphicsContext", "NSOpenPanel"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSDate", "NSGeometry", "NSRunLoop"] }
+
+# AppKit needs the main thread (HU #37).
+[[test]]
+name = "menu_bar"
+harness = false

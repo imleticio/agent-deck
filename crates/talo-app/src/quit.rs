@@ -1,7 +1,10 @@
-//! Cmd+Q, `Quit` in the menu and in the Dock, and logging out (HU #28 CA7). On macOS they end the
-//! process at once, without a close request to the window: winit's app delegate does not implement
-//! `applicationShouldTerminate:`. This adds it, so the app closes as with the window's button when
-//! it has something to ask or to finish.
+//! `Quit` in the Dock and logging out (HU #28 CA7; Cmd+Q and `Quit` in the menu are in
+//! [`menu`](crate::menu)). On macOS they end the process at once, without a close request to the
+//! window: winit's app delegate does not implement `applicationShouldTerminate:`. This adds it, so
+//! the app closes as with the window's button when it has something to ask or to finish.
+//!
+//! macOS takes that as a no: the logout stops there, and has to be started again. Its own way to
+//! wait for the answer keeps winit from running, so nothing could be asked nor saved meanwhile.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -28,13 +31,19 @@ pub(crate) fn requests() -> impl Stream<Item = ()> {
 /// Whether the process may end now; if not, the app was told.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn may_quit() -> bool {
-    if !BUSY.load(Ordering::SeqCst) {
-        return true;
+    if BUSY.load(Ordering::SeqCst) {
+        let ask = ASK.lock().unwrap_or_else(PoisonError::into_inner);
+        if ask
+            .as_ref()
+            .is_some_and(|ask| ask.unbounded_send(()).is_ok())
+        {
+            return false;
+        }
+        // Nobody listens: better to quit than to be impossible to quit.
     }
-    let ask = ASK.lock().unwrap_or_else(PoisonError::into_inner);
-    // Nobody listens: better to quit than to be impossible to quit.
-    ask.as_ref()
-        .is_none_or(|ask| ask.unbounded_send(()).is_err())
+    // The process ends without going back to `main`.
+    talo_core::search_path::stop();
+    true
 }
 
 /// Makes quitting ask the app first, or says why it could not. Runs on the main thread (iced's

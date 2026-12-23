@@ -3877,6 +3877,7 @@ dependencies = [
  "chrono",
  "dirs",
  "futures-util",
+ "libc",
  "percent-encoding",
  "reqwest",
  "rusqlite",

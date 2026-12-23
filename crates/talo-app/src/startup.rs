@@ -45,6 +45,16 @@ impl Folders {
     }
 }
 
+/// Whether `program` is the one inside an app bundle (HU #37): opened from Finder, it does not get
+/// the `PATH` of a terminal.
+pub fn is_bundled(program: &Path) -> bool {
+    let mut folders = program.ancestors().skip(1);
+    let mut next = || folders.next().and_then(Path::file_name);
+    next().is_some_and(|name| name == "MacOS")
+        && next().is_some_and(|name| name == "Contents")
+        && next().is_some_and(|name| Path::new(name).extension().is_some_and(|it| it == "app"))
+}
+
 #[derive(Debug)]
 pub enum Start {
     Open(Startup),

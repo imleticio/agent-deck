@@ -1,5 +1,6 @@
 use talo_app::startup::{self, Folders, Start};
-use talo_app::{App, background, glass, instance, theme, title_bar};
+use talo_app::{App, background, glass, instance, theme};
+use talo_core::search_path;
 
 fn main() -> iced::Result {
     let folders = Folders::from_env(
@@ -20,6 +21,10 @@ fn main() -> iced::Result {
             return Ok(());
         }
     };
+    // Before the app, which checks the agent. Not in a second process: that one ends here.
+    if std::env::current_exe().is_ok_and(|program| startup::is_bundled(&program)) {
+        search_path::look_up();
+    }
     // Held until the process ends, whatever iced does with the closure that owns `startup`.
     let _lock = startup.instance.as_ref().map(|it| it.lock().clone());
     let (mode, warning) = theme::mode_from_env(std::env::var_os("AGENT_DECK_THEME").as_deref());
@@ -36,7 +41,7 @@ fn main() -> iced::Result {
         mode,
         glass::reduce_transparency(),
     );
-    iced::application(
+    let result = iced::application(
         move || {
             let (app, task) = App::from_startup(&startup, true);
             (app.with_theme(mode).with_backdrop(backdrop), task)
@@ -48,13 +53,9 @@ fn main() -> iced::Result {
     .theme(App::theme)
     .style(|app, _| app.window_style())
     .title(talo_app::TITLE)
-    .window(iced::window::Settings {
-        size: talo_app::WINDOW_SIZE,
-        transparent: backdrop == glass::Backdrop::Glass,
-        // Closing waits for a pending preference write (`Message::CloseRequested`).
-        exit_on_close_request: false,
-        platform_specific: title_bar::settings(),
-        ..iced::window::Settings::default()
-    })
-    .run()
+    .window(talo_app::window_settings(backdrop))
+    .run();
+    // The app already did it, unless it ended in another way.
+    search_path::stop();
+    result
 }

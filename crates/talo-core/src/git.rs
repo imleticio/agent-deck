@@ -1,6 +1,6 @@
 use crate::errors::{AppError, AppResult};
+use crate::search_path;
 use std::path::Path;
-use std::process::Command;
 
 /// A resolved git repository.
 ///
@@ -20,7 +20,7 @@ pub(crate) fn git(path: &str, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_raw(path: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = search_path::blocking_command("git")
         .arg("-C")
         .arg(path)
         .args(args)
