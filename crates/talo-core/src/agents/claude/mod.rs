@@ -5,12 +5,14 @@
 //! be asked for permission and be interrupted.
 
 mod permissions;
+mod processes;
 mod protocol;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -19,6 +21,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout};
 
 use crate::agents::{
@@ -26,6 +29,7 @@ use crate::agents::{
     EventStream, PromptAttachments,
 };
 use crate::errors::{AppError, AppResult};
+use processes::Tree;
 use protocol::{Output, Translator};
 
 /// The agent as stored with each conversation.
@@ -72,6 +76,10 @@ struct Shared {
 struct Run {
     input: mpsc::UnboundedSender<Input>,
     ended: watch::Receiver<bool>,
+    /// Its process now; 0 while there is none.
+    pid: Arc<AtomicU32>,
+    /// What drives it; its process is killed with it.
+    task: AbortHandle,
 }
 
 enum Input {
@@ -98,6 +106,7 @@ struct Turn {
     content: String,
     model: Option<AgentModelChoice>,
     directory: PathBuf,
+    pid: Arc<AtomicU32>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -259,7 +268,7 @@ impl AgentAdapter for ClaudeAdapter {
         };
         let (input, inputs) = mpsc::unbounded_channel();
         let (end, ended) = watch::channel(false);
-        lock(&self.shared.runs).insert(session.to_owned(), Run { input, ended });
+        let pid = Arc::new(AtomicU32::new(0));
         let turn = Turn {
             program: self.program.clone(),
             session: session.to_owned(),
@@ -267,13 +276,24 @@ impl AgentAdapter for ClaudeAdapter {
             content: content.to_owned(),
             model: model.cloned(),
             directory,
+            pid: pid.clone(),
         };
         let shared = self.shared.clone();
-        tokio::spawn(async move {
+        // Locked, so the run is there before it can end.
+        let mut runs = lock(&self.shared.runs);
+        let task = tokio::spawn(async move {
             turn.drive(&shared, inputs).await;
             lock(&shared.runs).remove(&turn.session);
             let _ = end.send(true);
-        });
+        })
+        .abort_handle();
+        let run = Run {
+            input,
+            ended,
+            pid,
+            task,
+        };
+        runs.insert(session.to_owned(), run);
         Ok(())
     }
 
@@ -296,6 +316,18 @@ impl AgentAdapter for ClaudeAdapter {
         if let Some(mut run) = self.run(session) {
             let _ = run.input.send(Input::Interrupt);
             let _ = run.ended.wait_for(|ended| *ended).await;
+        }
+        Ok(())
+    }
+
+    async fn kill(&self, session: &str) -> AppResult<()> {
+        let run = lock(&self.shared.runs).remove(session);
+        if let Some(run) = run {
+            let mut tree = Tree::default();
+            let pid = run.pid.load(Ordering::SeqCst);
+            tree.grow((pid != 0).then_some(pid)).await;
+            run.task.abort();
+            tree.kill().await;
         }
         Ok(())
     }
@@ -405,6 +437,8 @@ impl Turn {
         else {
             return Err("Could not talk to Claude Code".into());
         };
+        self.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
+        let mut tree = Tree::default();
         let stderr = tokio::spawn(tail(stderr));
         let mut lines = BufReader::new(stdout).lines();
         let mut translator = Translator::default();
@@ -425,6 +459,8 @@ impl Turn {
                 Some(input) = inputs.recv() => {
                     match input {
                         Input::Interrupt => {
+                            // Before it ends: a command may not end with it.
+                            tree.grow(child.id()).await;
                             write(&mut stdin, &protocol::interrupt()).await;
                             deadline = Some(Instant::now() + EXIT_TIMEOUT);
                         }
@@ -481,18 +517,31 @@ impl Turn {
         }
         // It did not listen to the interrupt: do not wait again.
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            tree.grow(child.id()).await;
             let _ = child.start_kill();
+            tree.kill().await;
         }
         // Closing its input lets it save the session and leave.
         drop(stdin);
-        // Read on, or a full pipe would keep it from ending.
+        // Read on, or a full pipe would keep it from ending; a command it left may keep the pipe
+        // open after it.
         let drain = async {
             while let Ok(Some(_)) = lines.next_line().await {}
-            child.wait().await
+            std::future::pending::<()>().await
         };
-        let status = timeout(EXIT_TIMEOUT, drain).await;
+        let status = timeout(EXIT_TIMEOUT, async {
+            tokio::select! {
+                status = child.wait() => status,
+                () = drain => unreachable!("it never ends"),
+            }
+        })
+        .await;
         if status.is_err() {
             let _ = child.kill().await;
+        }
+        self.pid.store(0, Ordering::SeqCst);
+        if deadline.is_some() {
+            tree.kill().await;
         }
         match (ending, status) {
             (Some(ending), _) => ending,

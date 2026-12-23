@@ -188,7 +188,16 @@ pub trait AgentAdapter: Send + Sync {
             format!("{} does not take approvals here", self.name()),
         ))
     }
+    /// Stops the session's run, letting the agent save it.
     async fn cancel(&self, session: &str) -> AppResult<()>;
+    /// Ends the session's run by force, when [`AgentAdapter::cancel`] takes too long.
+    async fn kill(&self, _session: &str) -> AppResult<()> {
+        Err(AppError::new(
+            "unsupported",
+            format!("{} cannot be stopped by force", self.name()),
+        ))
+    }
     async fn events(&self) -> AppResult<EventStream>;
+    /// Stops every run and ends what the adapter started.
     async fn shutdown(&self) -> AppResult<()>;
 }

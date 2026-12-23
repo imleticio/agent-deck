@@ -45,8 +45,17 @@ and read back. `core.agents().thread(conversation_id)` gives the saved messages 
 after it and ignore the others, whichever arrives first. What a reply says after it ended is not
 delivered.
 
+When a turn cannot be followed (the connection with the agent is lost, or its reply cannot be
+saved), the agent is told to stop, the text already saved stays and the turn ends with an
+`AgentEvent::Error`.
+
 `core.agents().cancel(conversation_id, callback)` delivers its events the same
-way. Git and GitHub operations are the async functions in `talo_core::git` and
+way. `core.agents().shutdown(limit)` stops every turn before the app closes: each reply stays
+`Interrupted` with its text, nothing else can be sent, and what has not stopped after `limit` is
+ended by force. Stopping Claude Code also ends the commands it left running, as far as they
+descend from it; one that detached from it before (`nohup … &`) is not found.
+
+Git and GitHub operations are the async functions in `talo_core::git` and
 `talo_core::github`.
 
 ## Data folder

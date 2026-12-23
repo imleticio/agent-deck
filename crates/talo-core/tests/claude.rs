@@ -108,6 +108,27 @@ impl Setup {
         std::fs::read_to_string(self.bin.path().join(file)).unwrap_or_default()
     }
 
+    /// Waits until every process the turns started is gone: the fake `claude` and its commands.
+    async fn no_process_left(&self, expected: usize) {
+        let pids = self.read("pids");
+        assert_eq!(pids.lines().count(), expected, "{pids}");
+        for pid in pids.lines() {
+            for attempt in 0.. {
+                // Killed and not collected yet by its parent is gone too.
+                let state = std::process::Command::new("/bin/ps")
+                    .args(["-o", "stat=", "-p", pid])
+                    .output()
+                    .unwrap();
+                let state = String::from_utf8(state.stdout).unwrap();
+                if state.trim().is_empty() || state.starts_with('Z') {
+                    break;
+                }
+                assert!(attempt < 100, "{pid} is still there: {state}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
     fn last_message(&self, id: &str) -> Message {
         self.db.list_messages(id).unwrap().pop().unwrap()
     }
@@ -501,6 +522,104 @@ async fn two_chats_at_once_do_not_mix() {
         run.await.unwrap().unwrap().content,
         "Voy a probar.\n\npermitido"
     );
+}
+
+/// HU #28 CA8: a command that ignores a polite stop goes with the turn that started it, whether
+/// Claude obeys the interrupt or not.
+#[tokio::test]
+async fn hu28_stopping_leaves_no_process_behind() {
+    for text in ["terco lento", "terco sordo", "terco permiso"] {
+        let setup = setup();
+        let id = setup.conversation().await;
+        let (run, mut events) = setup.start(&id, text);
+        if text.contains("permiso") {
+            approval(&mut events).await;
+        } else {
+            delta(&mut events).await;
+        }
+
+        setup.service.cancel(id.clone(), |_| {}).await.unwrap();
+
+        setup.no_process_left(2).await;
+        assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
+        assert_eq!(setup.last_message(&id).status, MessageStatus::Interrupted);
+    }
+}
+
+/// HU #28 CA8: closing stops every thread, one that writes, one that waits for an approval and one
+/// that listens to nothing.
+#[tokio::test]
+async fn hu28_ca8_closing_stops_every_thread_and_leaves_no_process() {
+    let setup = setup();
+    let mut runs = Vec::new();
+    for text in ["terco lento", "terco permiso", "terco sordo"] {
+        let id = setup.conversation().await;
+        let (run, mut events) = setup.start(&id, text);
+        if text.contains("permiso") {
+            approval(&mut events).await;
+        } else {
+            delta(&mut events).await;
+        }
+        runs.push((id, run));
+    }
+
+    setup.service.shutdown(Duration::from_secs(10)).await;
+
+    setup.no_process_left(6).await;
+    for ((id, run), text) in runs.into_iter().zip(["Pensando", "Voy a probar.", "Pensando"]) {
+        assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
+        let reply = setup.last_message(&id);
+        assert_eq!(reply.status, MessageStatus::Interrupted);
+        assert_eq!(reply.content, text);
+    }
+}
+
+/// HU #28 CA8: a process that does not even read what it is sent is ended by force, with its
+/// command, when the time to stop is over.
+#[tokio::test]
+async fn hu28_ca8_a_process_that_does_not_read_is_killed_when_the_time_is_over() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    std::fs::write(setup.bin.path().join("blocked"), "").unwrap();
+    // More than a pipe holds, so writing it never ends.
+    let (run, _events) = setup.start(&id, &"x".repeat(1 << 20));
+    let started = async {
+        while setup.read("pids").lines().count() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), started)
+        .await
+        .expect("it starts");
+
+    let closed = setup.service.shutdown(Duration::from_millis(100));
+    tokio::time::timeout(Duration::from_secs(20), closed)
+        .await
+        .expect("closing ends");
+
+    setup.no_process_left(2).await;
+    assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
+    assert_eq!(setup.last_message(&id).status, MessageStatus::Interrupted);
+}
+
+/// HU #28 CA6 with a real process: the reply cannot be saved, so Claude does not go on alone.
+#[tokio::test]
+async fn hu28_ca6_a_reply_that_cannot_be_saved_ends_its_process() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    rusqlite::Connection::open(setup.data.path().join("talo.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON messages WHEN NEW.content != ''
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+
+    let (reply, _) = setup.send(&id, "terco lento").await;
+
+    assert!(reply.unwrap_err().message.contains("constraint failed"));
+    setup.no_process_left(2).await;
+    assert_eq!(setup.last_message(&id).status, MessageStatus::Failed);
 }
 
 /// `cargo test -p talo-core --test claude -- --ignored`: uses the real `claude` and your account.

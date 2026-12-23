@@ -25,6 +25,12 @@ type Updates = mpsc::UnboundedSender<AppResult<AgentUpdate>>;
 struct Scripted {
     updates: Mutex<Vec<Updates>>,
     limits: Option<RunLimits>,
+    /// The sessions it was told to stop.
+    stopped: Mutex<Vec<String>>,
+    /// The sessions ended by force.
+    killed: Mutex<Vec<String>>,
+    /// It never stops when it is told to.
+    deaf: std::sync::atomic::AtomicBool,
 }
 
 impl Scripted {
@@ -92,7 +98,15 @@ impl AgentAdapter for Scripted {
     ) -> AppResult<()> {
         Ok(())
     }
-    async fn cancel(&self, _: &str) -> AppResult<()> {
+    async fn cancel(&self, session: &str) -> AppResult<()> {
+        self.stopped.lock().unwrap().push(session.into());
+        if self.deaf.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+    async fn kill(&self, session: &str) -> AppResult<()> {
+        self.killed.lock().unwrap().push(session.into());
         Ok(())
     }
     async fn events(&self) -> AppResult<EventStream> {
@@ -105,12 +119,15 @@ impl AgentAdapter for Scripted {
         }))
     }
     async fn shutdown(&self) -> AppResult<()> {
+        if self.deaf.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 }
 
 struct Setup {
-    _data: TempDir,
+    data: TempDir,
     agent: Arc<Scripted>,
     service: Arc<AgentService>,
     id: String,
@@ -136,7 +153,7 @@ async fn setup_with(limits: Option<RunLimits>) -> Setup {
     let chat = persistence::create_conversation(&db, None, "Thread".into()).unwrap();
     service.create_session(chat.id.clone()).await.unwrap();
     Setup {
-        _data: data,
+        data,
         agent,
         service,
         id: chat.id,
@@ -159,6 +176,19 @@ impl Setup {
         let started = run.next().await;
         assert_eq!(started.event, AgentEvent::Started);
         (run, started.message_id)
+    }
+
+    fn sqlite(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.data.path().join("talo.db")).unwrap()
+    }
+
+    /// From now on, a reply whose text contains `text` cannot be saved.
+    fn refuse(&self, text: &str) {
+        let trigger = format!(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON messages WHEN NEW.content LIKE '%{text}%'
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        );
+        self.sqlite().execute_batch(&trigger).unwrap();
     }
 
     async fn thread(&self) -> ThreadSnapshot {
@@ -220,6 +250,13 @@ async fn ca2_a_snapshot_says_which_events_it_includes() {
     assert_eq!((third.number, third.message_id.as_str()), (3, &*reply));
     assert_eq!(third.event, AgentEvent::Delta { text: "la".into() });
 
+    // The text is saved before it is told: a history read in between does not get ahead.
+    let db = setup.sqlite();
+    db.execute(
+        "UPDATE messages SET content = 'Hola mundo' WHERE id = ?1",
+        [&reply],
+    )
+    .unwrap();
     let loaded = setup.thread().await;
 
     assert_eq!(loaded.last_event, 3);
@@ -443,4 +480,124 @@ fn numbered_events_and_turns_can_be_written_and_read_back() {
         serde_json::from_str::<TurnSnapshot>(&written).unwrap(),
         turn
     );
+}
+
+#[tokio::test]
+async fn ca6_a_lost_connection_stops_the_agent_and_keeps_the_text() {
+    let setup = setup().await;
+    let (mut run, reply) = setup.start("hello").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.text("r1", "Hola");
+    run.next().await;
+
+    setup.agent.updates.lock().unwrap().clear();
+
+    let (result, rest) = run.end().await;
+    let error = result.unwrap_err();
+    assert_eq!(error.message, "Scripted event stream disconnected");
+    assert_eq!(*setup.agent.stopped.lock().unwrap(), ["session"]);
+    let message = error.message;
+    assert_eq!(rest.last().unwrap().event, AgentEvent::Error { message });
+    let thread = setup.thread().await;
+    assert_eq!(thread.messages[1].id, reply);
+    assert_eq!(thread.messages[1].content, "Hola");
+    assert_eq!(thread.messages[1].status, MessageStatus::Failed);
+}
+
+#[tokio::test]
+async fn ca6_a_reply_that_cannot_be_saved_stops_the_agent_and_keeps_what_was() {
+    // The second one cannot even be marked as failed.
+    for refused in ["mundo", "Hola"] {
+        let setup = setup().await;
+        let (mut run, _) = setup.start("hello").await;
+        setup.agent.say("r1", AgentEvent::Started);
+        setup.agent.text("r1", "Hola");
+        run.next().await;
+        setup.refuse(refused);
+
+        setup.agent.text("r1", " mundo");
+
+        let (result, rest) = run.end().await;
+        let error = result.unwrap_err();
+        assert!(error.message.contains("constraint failed"), "{error}");
+        assert_eq!(*setup.agent.stopped.lock().unwrap(), ["session"]);
+        let message = error.message;
+        assert_eq!(rest.last().unwrap().event, AgentEvent::Error { message });
+        let thread = setup.thread().await;
+        assert_eq!(thread.messages[1].content, "Hola");
+        assert_eq!(thread.messages[1].status, MessageStatus::Failed);
+        // The thread takes another message.
+        setup.sqlite().execute_batch("DROP TRIGGER refuse").unwrap();
+        let (run, _) = setup.start("again").await;
+        run.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn ca6_an_agent_that_ended_by_itself_is_not_told_to_stop() {
+    let setup = setup().await;
+    let (run, _) = setup.start("hello").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.say(
+        "r1",
+        AgentEvent::Error {
+            message: "no credit".into(),
+        },
+    );
+    assert_eq!(run.end().await.0.unwrap_err().message, "no credit");
+    assert!(setup.agent.stopped.lock().unwrap().is_empty());
+}
+
+/// A stop that could not be saved does not leave the thread busy.
+#[tokio::test]
+async fn ca6_a_stop_that_cannot_be_saved_ends_the_run() {
+    let setup = setup().await;
+    let (mut run, _) = setup.start("hello").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.text("r1", "Hola");
+    run.next().await;
+    setup.refuse("Hola");
+
+    let stopped = setup.service.cancel(setup.id.clone(), |_| {}).await;
+
+    assert!(stopped.unwrap_err().message.contains("constraint failed"));
+    assert_eq!(run.end().await.0.unwrap_err().kind, "cancelled");
+    setup.sqlite().execute_batch("DROP TRIGGER refuse").unwrap();
+    let (run, _) = setup.start("again").await;
+    run.task.abort();
+}
+
+#[tokio::test]
+async fn ca8_an_agent_that_does_not_stop_is_ended_by_force() {
+    let setup = setup().await;
+    let (mut run, _) = setup.start("hello").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.text("r1", "Hola");
+    run.next().await;
+    setup
+        .agent
+        .deaf
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let closed = setup.service.shutdown(Duration::from_millis(50));
+    tokio::time::timeout(Duration::from_secs(20), closed)
+        .await
+        .expect("closing does not wait for it for ever");
+
+    assert_eq!(*setup.agent.killed.lock().unwrap(), ["session"]);
+    let thread = setup.thread().await;
+    assert_eq!(thread.messages[1].content, "Hola");
+    assert_eq!(thread.messages[1].status, MessageStatus::Interrupted);
+    assert_eq!(run.end().await.0.unwrap_err().kind, "cancelled");
+}
+
+#[tokio::test]
+async fn ca8_nothing_is_sent_once_the_app_closes() {
+    let setup = setup().await;
+    setup.service.shutdown(Duration::from_secs(5)).await;
+    let sent = setup
+        .service
+        .send(setup.id.clone(), "hello".into(), None, |_| {});
+    assert_eq!(sent.await.unwrap_err().kind, "closing");
+    assert!(setup.thread().await.messages.is_empty());
 }
