@@ -43,6 +43,7 @@ pub mod haze;
 pub mod icons;
 pub mod instance;
 mod live;
+pub mod menu;
 pub mod organize;
 pub mod paste_dialog;
 pub mod reading;
@@ -372,6 +373,8 @@ pub enum Message {
     OpenSettings,
     /// `Settings` again: back to the open chat (or draft).
     CloseSettings,
+    /// Cmd+, or `Settings…` in the menu: what the sidebar's `Settings` does now.
+    ToggleSettings,
     /// Settings' `Choose image`: open the file picker (images only).
     PickBackground,
     /// The file picker closed: the chosen image, or `None` if cancelled.
@@ -408,7 +411,7 @@ pub enum Message {
     /// The window's close button: asks if agents are running, else writes what is pending and
     /// exits.
     CloseRequested(iced::window::Id),
-    /// Cmd+Q or another way to quit: like the close button.
+    /// Cmd+Q, `Quit` or another way to quit: like the close button.
     QuitRequested,
     /// `Cancel` in the question before closing.
     CancelClose,
@@ -796,8 +799,13 @@ impl App {
         match message {
             message if self.deletion.ignores(&message) => {}
             // Shortcuts of what is behind the question.
-            Message::NewConversation | Message::ToggleTerminal | Message::ToggleSidebar
+            Message::NewConversation
+            | Message::ToggleTerminal
+            | Message::ToggleSidebar
+            | Message::ToggleSettings
                 if self.has_dialog() => {}
+            // That screen has no Settings, and they would be open after it.
+            Message::ToggleSettings if self.failed_copy.is_some() => {}
             Message::SidebarLoaded(Ok(mut sidebar)) => {
                 self.renaming.apply(&mut sidebar);
                 self.deletion.apply(&mut sidebar);
@@ -1119,6 +1127,9 @@ impl App {
                     if let Err(reason) = quit::install() {
                         eprintln!("Quitting will not ask about running agents: {reason}");
                     }
+                    if let Err(reason) = menu::install() {
+                        eprintln!("Could not put the menu bar in: {reason}");
+                    }
                 });
                 let scale = Task::batch([
                     iced::window::scale_factor(id).map(Message::ScaleFactor),
@@ -1139,6 +1150,7 @@ impl App {
             }
             Message::OpenSettings => self.screen = Screen::Settings,
             Message::CloseSettings => self.screen = Screen::Chat,
+            Message::ToggleSettings => return self.handle(self.settings_button()),
             Message::PickBackground => {
                 if self.core.is_some() && !self.background_busy {
                     self.background_busy = true;
@@ -1472,6 +1484,8 @@ impl App {
     /// Exits the app (iced's `exit`), once nothing is left to write.
     fn exit(&mut self) -> Task<Message> {
         self.exiting = true;
+        // iced waits for what waits for it, before `run` returns.
+        talo_core::search_path::stop();
         iced::exit()
     }
 
@@ -1833,6 +1847,7 @@ impl App {
         // `main` turns off exit-on-close, so a pending preference write ends first.
         subscriptions.push(iced::window::close_requests().map(Message::CloseRequested));
         subscriptions.push(Subscription::run(quit::requests).map(|()| Message::QuitRequested));
+        subscriptions.push(Subscription::run(menu::chosen));
         subscriptions.push(iced::window::events().filter_map(|(_, event)| match event {
             iced::window::Event::Rescaled(scale) => Some(Message::ScaleFactor(scale)),
             iced::window::Event::Focused => Some(Message::WindowFocused(true)),
@@ -2028,11 +2043,7 @@ impl App {
                 Icon::Settings,
                 Some("Settings"),
                 in_settings,
-                Some(if in_settings {
-                    Message::CloseSettings
-                } else {
-                    Message::OpenSettings
-                }),
+                Some(self.settings_button()),
             )
         ];
         let sidebar = column![
@@ -2061,6 +2072,14 @@ impl App {
             .width(width)
             .height(Fill)
             .into()
+    }
+
+    /// What a click on `Settings` does.
+    fn settings_button(&self) -> Message {
+        match self.screen {
+            Screen::Settings => Message::CloseSettings,
+            Screen::Chat => Message::OpenSettings,
+        }
     }
 
     /// `Projects` and `Threads`, their titles cut to `title_chars`.
@@ -3016,8 +3035,8 @@ pub fn drag_event(
     }
 }
 
-/// Window shortcuts: Cmd+N opens a new draft, Cmd+J shows or hides the terminal, Cmd+B the
-/// sidebar, Cmd+Shift+S settles the open thread and Cmd+Shift+P pins it (not on key repeat); Esc is [`Message::Escape`].
+/// Window shortcuts, for the keys that the [`menu`] did not take: Cmd+N opens a new draft, Cmd+J
+/// shows or hides the terminal, Cmd+B the sidebar, Cmd+, Settings, Cmd+Shift+S settles the open thread and Cmd+Shift+P pins it (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -3037,7 +3056,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     (escape && !repeat).then_some(Message::Escape)
 }
 
-/// Cmd+N, Cmd+J and Cmd+B, and with Shift Cmd+S and Cmd+P (no Alt or Ctrl), by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J, Cmd+B and Cmd+, and with Shift Cmd+S and Cmd+P (no Alt or Ctrl), by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
@@ -3052,6 +3071,7 @@ fn command_shortcut(
             'n' => Some(Message::NewConversation),
             'j' => Some(Message::ToggleTerminal),
             'b' => Some(Message::ToggleSidebar),
+            ',' => Some(Message::ToggleSettings),
             _ => None,
         }
     } else if modifiers == Modifiers::COMMAND | Modifiers::SHIFT {
@@ -3261,8 +3281,25 @@ pub fn status_label(status: MessageStatus) -> Option<&'static str> {
     }
 }
 
-/// The window's size at the first start.
+/// The window's size when it opens.
 pub const WINDOW_SIZE: iced::Size = iced::Size::new(1100.0, 700.0);
+
+/// The smallest it can be made: the narrowest sidebar and the least the chat keeps.
+pub const WINDOW_MIN: iced::Size =
+    iced::Size::new(background::SIDEBAR_MIN as f32 + MAIN_MIN, 560.0);
+
+/// How the window opens, over `backdrop`.
+pub fn window_settings(backdrop: glass::Backdrop) -> iced::window::Settings {
+    iced::window::Settings {
+        size: WINDOW_SIZE,
+        min_size: Some(WINDOW_MIN),
+        transparent: backdrop == glass::Backdrop::Glass,
+        // Closing waits for a pending preference write (`Message::CloseRequested`).
+        exit_on_close_request: false,
+        platform_specific: title_bar::settings(),
+        ..iced::window::Settings::default()
+    }
+}
 
 /// The least the chat keeps when the sidebar grows.
 const MAIN_MIN: f32 = 640.0;

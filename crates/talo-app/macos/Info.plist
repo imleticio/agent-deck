@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- scripts/bundle-macos.sh adds the versions: CFBundleShortVersionString and CFBundleVersion, from
+     Cargo.toml, and LSMinimumSystemVersion, from the program. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>agent-deck</string>
+	<key>CFBundleExecutable</key>
+	<string>agent-deck</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
+	<!-- Never change it: macOS ties to it the permissions the user gave. -->
+	<key>CFBundleIdentifier</key>
+	<string>app.agent-deck.desktop</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>agent-deck</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>
