@@ -433,22 +433,17 @@ fn ca8_two_folders_can_be_used_at_the_same_time() {
     first.wait().unwrap();
 }
 
-/// The socket's path is too long for the system, but the lock still keeps the second process out.
+/// A socket's path has a system limit (104 bytes on macOS) that the folder's may pass.
 #[test]
-fn ca8_a_very_long_folder_name_keeps_the_second_process_out_too() {
+fn ca8_the_first_process_is_told_in_a_folder_with_a_long_path_too() {
     let home = tempdir().unwrap();
     let long = home.path().join("long".repeat(40));
-    let _first = Instance::claim(&long).unwrap().unwrap();
+    let first = Instance::claim(&long).unwrap().unwrap();
+    let mut requests = Box::pin(first.requests());
 
-    let output = app(home.path(), &[("AGENT_DECK_DATA_DIR", &long)]);
+    assert_already_running(&app(home.path(), &[("AGENT_DECK_DATA_DIR", &long)]));
 
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"agent-deck is already running.\n");
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        error.starts_with("Could not bring its window to the front: "),
-        "{error}"
-    );
+    assert!(iced::futures::executor::block_on(requests.next()).is_some());
 }
 
 #[tokio::test]

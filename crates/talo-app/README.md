@@ -35,7 +35,6 @@ Your data is in `~/Library/Application Support/agent-deck` on macOS
   not go on with the same thread in both.
 - **One process per folder.** A second one brings the first one's window to the front, prints
   `agent-deck is already running.` and ends with code 0. With another `AGENT_DECK_DATA_DIR` both run.
-  If the folder's path has more than about 90 characters, the window stays where it is.
 
 ### Variables
 

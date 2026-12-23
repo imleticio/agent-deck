@@ -5,6 +5,7 @@
 use std::io::{self, ErrorKind};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -73,7 +74,7 @@ fn listen(directory: &Path) -> io::Result<UnboundedReceiver<()>> {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let listener = UnixListener::bind(&socket)?;
+    let listener = at_socket(directory, |socket| UnixListener::bind(socket))?;
     let (sender, receiver) = mpsc::unbounded();
     std::thread::spawn(move || {
         for connection in listener.incoming() {
@@ -88,11 +89,30 @@ fn listen(directory: &Path) -> io::Result<UnboundedReceiver<()>> {
     Ok(receiver)
 }
 
+/// Runs `action` on the socket's path in `directory`. When that is longer than the system takes
+/// (104 bytes on macOS), through a short link to the folder that is there only meanwhile.
+fn at_socket<T>(directory: &Path, action: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
+    static LINKS: AtomicUsize = AtomicUsize::new(0);
+    match action(&directory.join(SOCKET)) {
+        Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+        result => return result,
+    }
+    let link = std::env::temp_dir().join(format!(
+        "agent-deck-{}-{}",
+        std::process::id(),
+        LINKS.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::os::unix::fs::symlink(directory.canonicalize()?, &link)?;
+    let result = action(&link.join(SOCKET));
+    let _ = std::fs::remove_file(&link);
+    result
+}
+
 /// Connects to the process that has `directory`; the connection is the whole request.
 fn reach(directory: &Path) -> io::Result<()> {
     let limit = Instant::now() + REACH;
     loop {
-        match UnixStream::connect(directory.join(SOCKET)) {
+        match at_socket(directory, |socket| UnixStream::connect(socket)) {
             Ok(_) => return Ok(()),
             Err(error)
                 if Instant::now() < limit
