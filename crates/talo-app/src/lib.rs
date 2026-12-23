@@ -20,7 +20,8 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Length, Padding, Pixels, Subscription, Task, border, font};
 use talo_core::Core;
-use talo_core::agents::AgentEvent;
+use talo_core::agents::{AgentEvent, PromptContext};
+use talo_core::errors::AppError;
 use talo_core::models::{
     Conversation, Message as ChatMessage, MessageRole, MessageStatus, Project,
 };
@@ -176,10 +177,13 @@ impl Chat {
 
 /// A chat not saved yet (HU #18): the welcome screen over the message field. Nothing is stored
 /// until its first message is sent, which creates the conversation ([`conversation_title`]).
+/// There is one, kept with its unsent text while a conversation is open.
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
-    /// The repo picked in its repository control; `None`: `No repository`.
+    /// The repo picked in its repository control, or suggested; `None`: `No repository`.
     pub repository: Option<DraftRepository>,
+    /// The user picked or removed the repo, so it is not suggested any more.
+    chosen: bool,
 }
 
 /// A git repo as talo-core resolves it: its root and its branch (or short revision, detached).
@@ -187,6 +191,15 @@ pub struct Draft {
 pub struct DraftRepository {
     pub path: String,
     pub branch: String,
+}
+
+impl From<talo_core::git::Repository> for DraftRepository {
+    fn from(repository: talo_core::git::Repository) -> Self {
+        Self {
+            path: repository.path,
+            branch: repository.branch.unwrap_or(repository.revision),
+        }
+    }
 }
 
 fn parse_markdown(message: &ChatMessage) -> Parsed {
@@ -234,14 +247,18 @@ pub enum Message {
     },
     /// A click on a project header (`None`: on `Sin proyecto`).
     SelectProject(Option<String>),
-    /// The `New chat` row, Cmd+N or the folded sidebar's chat icon: open a new [`Draft`].
+    /// The `New chat` row, Cmd+N or the folded sidebar's chat icon: open the [`Draft`].
     NewConversation,
     /// A click on the draft's repository control: open the folder picker.
     PickRepository,
+    /// The `×` next to the draft's repository: no repo.
+    ClearRepository,
     /// The folder picker closed: the chosen folder, or `None` if cancelled.
     FolderPicked(Option<PathBuf>),
     /// talo-core resolved the picked folder: the repo, or why it is not one.
     RepositoryResolved(Result<DraftRepository, String>),
+    /// The last used repo still is one, with its branch now: suggest it in an untouched draft.
+    RepositorySuggested(DraftRepository),
     /// The draft's first send created its conversation (or failed to).
     ConversationCreated(Result<Conversation, String>),
     /// Cmd+J: show or hide the terminal panel.
@@ -362,13 +379,20 @@ pub struct App {
     core: Option<Core>,
     sidebar: Sidebar,
     chat: Option<Chat>,
-    /// The draft shown when no conversation is open (at startup and after `New chat`).
+    /// The draft, shown when no conversation is open (at startup and after `New chat`).
     draft: Option<Draft>,
     /// The draft's first message while its conversation is created (given back if it fails).
     creating: Option<String>,
     /// The local hour, for the greeting; injected by tests ([`App::with_clock`]).
     clock: fn() -> u32,
+    /// The message field of what is open: a conversation or the draft.
     composer: text_editor::Content,
+    /// The unsent text of what is not open, by conversation id (`None`: the draft). No entry:
+    /// nothing typed. Kept while the app runs.
+    unsent: HashMap<Option<String>, text_editor::Content>,
+    /// How many loads of its messages each conversation has in flight; none is sent meanwhile,
+    /// since a late load would replace the message and its streaming reply.
+    loading: HashMap<String, usize>,
     /// Conversations with a run in progress, with the text sent (given back if the send fails).
     running: HashMap<String, String>,
     agent_error: Option<String>,
@@ -476,6 +500,8 @@ impl App {
             creating: None,
             clock: local_hour,
             composer: text_editor::Content::new(),
+            unsent: HashMap::new(),
+            loading: HashMap::new(),
             running: HashMap::new(),
             agent_error: None,
             sidebar_error: None,
@@ -571,6 +597,12 @@ impl App {
             Message::SidebarLoaded(Ok(sidebar)) => {
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
+                if self
+                    .draft()
+                    .is_some_and(|draft| !draft.chosen && draft.repository.is_none())
+                {
+                    return self.suggest_repository();
+                }
             }
             // Not fatal: keep the previous sidebar and the open chat.
             Message::SidebarLoaded(Err(error)) => self.sidebar_error = Some(error),
@@ -590,6 +622,12 @@ impl App {
                 conversation_id,
                 result,
             } => {
+                if let Some(loads) = self.loading.get_mut(&conversation_id) {
+                    *loads -= 1;
+                    if *loads == 0 {
+                        self.loading.remove(&conversation_id);
+                    }
+                }
                 if let Some(chat) = self.open_chat(&conversation_id) {
                     match result {
                         Ok(mut messages) => {
@@ -652,18 +690,13 @@ impl App {
                 error,
             } => {
                 let sent = self.running.remove(&conversation_id);
+                if let (Some(_), Some(sent)) = (&error, sent) {
+                    self.give_back(Some(&conversation_id), &sent);
+                }
                 let Some(chat) = self.open_chat(&conversation_id) else {
                     return Task::none();
                 };
-                chat.error = error
-                    .as_ref()
-                    .map(|error| format!("No se pudo enviar el mensaje: {error}"));
-                // A failed send gives the text back, unless something else was typed meanwhile.
-                if let (Some(_), Some(sent)) = (error, sent)
-                    && self.composer.text().trim().is_empty()
-                {
-                    self.composer = text_editor::Content::with_text(&sent);
-                }
+                chat.error = error.map(|error| format!("No se pudo enviar el mensaje: {error}"));
                 // Show what was saved, not what was streamed.
                 return self.load_messages(conversation_id);
             }
@@ -677,18 +710,24 @@ impl App {
             }
             Message::Cancelled { error: None, .. } => {}
             Message::SelectProject(project_id) => self.selected_project = project_id,
-            // A new draft replaces the open one (or the open conversation): no repo, empty field.
+            // Back to the draft, with its text and its repo. An untouched one starts again, to
+            // suggest the repo used last now.
             Message::NewConversation => {
                 if self.core.is_some() {
                     self.screen = Screen::Chat;
+                    self.keep_unsent();
                     self.chat = None;
-                    self.draft = Some(Draft::default());
-                    self.composer = text_editor::Content::new();
+                    self.composer = self.unsent.remove(&None).unwrap_or_default();
                     self.notice = None;
+                    let draft = self.draft.get_or_insert_default();
+                    if !draft.chosen && self.composer.text().trim().is_empty() {
+                        *draft = Draft::default();
+                        return self.suggest_repository();
+                    }
                 }
             }
             Message::PickRepository => {
-                if self.draft.is_some() && !self.picking_folder {
+                if self.draft().is_some() && !self.picking_folder {
                     self.picking_folder = true;
                     return Task::perform(
                         async {
@@ -701,6 +740,17 @@ impl App {
                     );
                 }
             }
+            Message::ClearRepository => {
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.repository = None;
+                    draft.chosen = true;
+                }
+            }
+            Message::RepositorySuggested(repository) => {
+                if let Some(draft) = self.draft.as_mut().filter(|draft| !draft.chosen) {
+                    draft.repository = Some(repository);
+                }
+            }
             Message::FolderPicked(None) => self.picking_folder = false,
             Message::FolderPicked(Some(folder)) => {
                 self.picking_folder = false;
@@ -710,16 +760,12 @@ impl App {
                 // talo-core's own resolution, the one `create_conversation` runs.
                 return Task::perform(
                     talo_core::git::git_repository(folder.to_string_lossy().into_owned()),
-                    |result| {
-                        Message::RepositoryResolved(result.map(|repository| DraftRepository {
-                            path: repository.path,
-                            branch: repository.branch.unwrap_or(repository.revision),
-                        }))
-                    },
+                    |result| Message::RepositoryResolved(result.map(DraftRepository::from)),
                 );
             }
             Message::RepositoryResolved(result) => {
                 if let Some(draft) = self.draft.as_mut() {
+                    draft.chosen = true;
                     match result {
                         Ok(repository) => {
                             draft.repository = Some(repository);
@@ -727,7 +773,10 @@ impl App {
                         }
                         Err(error) => {
                             draft.repository = None;
-                            self.notice = Some(error);
+                            // Another chat may be open by now: it is not its error.
+                            if self.chat.is_none() {
+                                self.notice = Some(error);
+                            }
                         }
                     }
                 }
@@ -736,8 +785,17 @@ impl App {
                 let (Some(core), Some(content)) = (self.core.clone(), self.creating.take()) else {
                     return Task::none();
                 };
-                // The message was sent from the draft, so its conversation opens and runs it.
-                self.draft = None;
+                // The message was sent from the draft, so its conversation opens and runs it,
+                // with anything typed in the draft meanwhile.
+                let typed = if self.chat.is_none() {
+                    Some(std::mem::take(&mut self.composer))
+                } else {
+                    self.unsent.remove(&None)
+                };
+                if let Some(typed) = typed {
+                    self.unsent.insert(Some(conversation.id.clone()), typed);
+                }
+                self.draft = Some(Draft::default());
                 self.notice = None;
                 let terminal = self.show_conversation(conversation);
                 let run = self.run_in_chat(content);
@@ -749,10 +807,8 @@ impl App {
             }
             Message::ConversationCreated(Err(error)) => {
                 self.notice = Some(format!("No se pudo crear la conversación: {error}"));
-                if let Some(sent) = self.creating.take()
-                    && self.composer.text().trim().is_empty()
-                {
-                    self.composer = text_editor::Content::with_text(&sent);
+                if let Some(sent) = self.creating.take() {
+                    self.give_back(None, &sent);
                 }
             }
             Message::ToggleTerminal => {
@@ -1063,11 +1119,59 @@ impl App {
             .is_none_or(|chat| chat.messages.is_empty() && !self.is_running())
     }
 
-    /// Opens `conversation` in the central panel, leaving the draft; its project receives the
+    /// Keeps what is typed in the message field for when its conversation or the draft is shown
+    /// again; the field is left empty.
+    fn keep_unsent(&mut self) {
+        let typed = std::mem::take(&mut self.composer);
+        if !typed.text().trim().is_empty() {
+            self.unsent
+                .insert(self.selected().map(str::to_owned), typed);
+        }
+    }
+
+    /// Gives a text that could not be sent back to the message field it came from (`None`: the
+    /// draft's), open or not, unless something else was typed there meanwhile.
+    fn give_back(&mut self, conversation_id: Option<&str>, sent: &str) {
+        let field = if self.selected() == conversation_id {
+            &mut self.composer
+        } else {
+            self.unsent
+                .entry(conversation_id.map(str::to_owned))
+                .or_default()
+        };
+        if field.text().trim().is_empty() {
+            *field = text_editor::Content::with_text(sent);
+        }
+    }
+
+    /// Looks up the repo of the most recently updated conversation that has one, to suggest it in
+    /// the draft ([`Message::RepositorySuggested`]); nothing if it is not a repo any more.
+    fn suggest_repository(&self) -> Task<Message> {
+        let last = self
+            .sidebar
+            .recent_chats()
+            .into_iter()
+            .find_map(|conversation| conversation.repository_path.clone());
+        match last {
+            Some(path) => {
+                Task::future(talo_core::git::git_repository(path)).then(|result| match result {
+                    Ok(repository) => Task::done(Message::RepositorySuggested(repository.into())),
+                    Err(_) => Task::none(),
+                })
+            }
+            None => Task::none(),
+        }
+    }
+
+    /// Opens `conversation` in the central panel, with its unsent text; its project receives the
     /// next new conversation. With the panel shown, its terminal is shown too, not focused.
     fn show_conversation(&mut self, conversation: Conversation) -> Task<Message> {
         self.selected_project = conversation.project_id.clone();
-        self.draft = None;
+        self.keep_unsent();
+        self.composer = self
+            .unsent
+            .remove(&Some(conversation.id.clone()))
+            .unwrap_or_default();
         self.chat = Some(Chat {
             conversation,
             messages: Vec::new(),
@@ -1136,10 +1240,11 @@ impl App {
             .filter(|chat| chat.conversation.id == conversation_id)
     }
 
-    fn load_messages(&self, id: String) -> Task<Message> {
+    fn load_messages(&mut self, id: String) -> Task<Message> {
         let Some(core) = self.core.clone() else {
             return Task::none();
         };
+        *self.loading.entry(id.clone()).or_default() += 1;
         Task::perform(
             async move {
                 let result = core
@@ -1161,7 +1266,7 @@ impl App {
             return Task::none();
         }
         self.composer = text_editor::Content::new();
-        if let (Some(core), Some(draft)) = (self.core.clone(), &self.draft) {
+        if let (Some(core), Some(draft)) = (self.core.clone(), self.draft()) {
             // The draft's first message creates its conversation, then runs in it.
             let project_id = self.selected_project.clone();
             let repository = draft.repository.as_ref().map(|repo| repo.path.clone());
@@ -1185,6 +1290,7 @@ impl App {
             return Task::none();
         };
         let id = chat.conversation.id.clone();
+        let directory = chat.conversation.repository_path.clone();
         // My message and the empty reply show at once; storage replaces them when the run ends.
         let next = chat
             .messages
@@ -1219,7 +1325,7 @@ impl App {
         chat.activity.clear();
         chat.error = None;
         self.running.insert(id.clone(), content.clone());
-        Task::stream(run_agent(core, id, content))
+        Task::stream(run_agent(core, id, content, directory))
     }
 
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
@@ -1680,6 +1786,17 @@ impl App {
         .padding(0)
         .style(styles::ghost(p))
         .on_press(Message::PickRepository);
+        let mut repository = row![repository].spacing(8);
+        if self.draft().is_some_and(|draft| draft.repository.is_some()) {
+            repository = repository.push(
+                button(container(text("×").size(16)).center(Fill))
+                    .width(32)
+                    .height(32)
+                    .padding(0)
+                    .style(styles::ghost(p))
+                    .on_press(Message::ClearRepository),
+            );
+        }
         let mut content = column![
             welcome,
             space().height(24),
@@ -1918,19 +2035,19 @@ impl App {
         }
     }
 
-    /// The draft shown instead of a conversation, if any.
+    /// The draft, if it is shown (no conversation is open).
     pub fn draft(&self) -> Option<&Draft> {
-        self.draft.as_ref()
+        self.draft.as_ref().filter(|_| self.chat.is_none())
     }
 
     /// The draft's greeting at the local hour ([`App::with_clock`]); `None` without a draft.
     pub fn greeting(&self) -> Option<&'static str> {
-        self.draft.as_ref().map(|_| greeting((self.clock)()))
+        self.draft().map(|_| greeting((self.clock)()))
     }
 
     /// The draft's repository control: [`NO_REPOSITORY`], or the repo as `~/path · branch`.
     pub fn repository_label(&self) -> Option<String> {
-        self.draft.as_ref().map(|draft| match &draft.repository {
+        self.draft().map(|draft| match &draft.repository {
             Some(repo) => repository_label(&repo.path, Some(&repo.branch)),
             None => NO_REPOSITORY.to_owned(),
         })
@@ -1997,13 +2114,16 @@ impl App {
             .is_some_and(|id| self.running.contains_key(id))
     }
 
-    /// Whether a message can be sent now: OpenCode is available, and a conversation is open and
-    /// not running, or a draft is open and its conversation is not being created.
+    /// Whether a message can be sent now: OpenCode is available, and a conversation is open,
+    /// not running and with its messages loaded, or a draft is open and its conversation is not
+    /// being created.
     pub fn can_send(&self) -> bool {
         self.core.is_some()
             && self.agent_error.is_none()
             && match (&self.chat, &self.draft) {
-                (Some(_), _) => !self.is_running(),
+                (Some(chat), _) => {
+                    !self.is_running() && !self.loading.contains_key(&chat.conversation.id)
+                }
                 (None, Some(_)) => self.creating.is_none(),
                 (None, None) => false,
             }
@@ -2249,18 +2369,36 @@ fn run_agent(
     core: Core,
     conversation_id: String,
     content: String,
+    directory: Option<String>,
 ) -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(100, async move |mut output: mpsc::Sender<Message>| {
         let (events, mut received) = mpsc::unbounded();
         let id = conversation_id.clone();
         let send = async move {
+            if let Some(path) = directory
+                .as_deref()
+                .filter(|path| !Path::new(path).is_dir())
+            {
+                return Err(AppError::new(
+                    "validation",
+                    format!(
+                        "la carpeta del proyecto no está disponible: {}",
+                        repository_label(path, None)
+                    ),
+                ));
+            }
+            let context = directory.map(|directory| PromptContext {
+                directory: Some(directory),
+                files: Vec::new(),
+                skills: Vec::new(),
+            });
             // The first message of a conversation needs an OpenCode session.
             match core.agents().create_session(id.clone()).await {
                 Err(error) if error.kind != "constraint" => return Err(error),
                 _ => {}
             }
             core.agents()
-                .send_with_context(id, content, None, None, move |update| {
+                .send_with_context(id, content, None, context, move |update| {
                     let _ = events.unbounded_send(Message::Agent {
                         conversation_id: update.conversation_id,
                         event: update.event,
