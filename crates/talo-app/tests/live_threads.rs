@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::{Duration, SystemTime};
+
 use common::claude::{chats, finish, open, outputs, pull_until, send, start};
 use common::run;
 use talo_app::{App, Message};
@@ -443,4 +445,25 @@ async fn ca4_an_answer_that_fails_late_does_not_replace_the_error_of_the_reply()
         app.chat().unwrap().error.as_deref(),
         Some("Could not send the message: boom")
     );
+}
+
+/// The time of a run counts from when it was sent, open or not, and stops with it.
+#[tokio::test]
+async fn a_run_has_its_time_until_it_ends_and_then_nothing_ticks() {
+    let (_dir, mut app, ids) = chats(&["A", "B"]).await;
+    assert!(!app.ticks());
+    open(&mut app, &ids[0]).await;
+    let sending = start(&mut app, "hola");
+    assert!(app.ticks());
+    assert_eq!(app.elapsed(&ids[0]), Some(Duration::ZERO));
+    open(&mut app, &ids[1]).await;
+    let _ = app.update(Message::Tick(SystemTime::now() + Duration::from_secs(130)));
+    assert!(app.elapsed(&ids[0]).unwrap() >= Duration::from_secs(130));
+    assert_eq!(app.elapsed(&ids[1]), None);
+    // A clock set back gives no time, not an error.
+    let _ = app.update(Message::Tick(SystemTime::UNIX_EPOCH));
+    assert_eq!(app.elapsed(&ids[0]), Some(Duration::ZERO));
+    finish(&mut app, sending).await;
+    assert_eq!(app.elapsed(&ids[0]), None);
+    assert!(!app.ticks());
 }

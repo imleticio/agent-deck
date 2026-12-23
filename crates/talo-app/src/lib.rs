@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
@@ -400,6 +400,8 @@ pub enum Message {
     CancelClose,
     /// `Stop and Close` in it.
     StopAndClose,
+    /// A second passed while agents run ([`App::ticks`]).
+    Tick(SystemTime),
     /// No agent is left running.
     AgentsStopped,
     /// The end of some reply was not heard of in [`LAST_WORDS`]: exit without it.
@@ -460,6 +462,13 @@ pub fn conversation_title(text: &str) -> String {
     }
 }
 
+/// A run in progress.
+struct Run {
+    /// The text sent, given back if the send fails.
+    sent: String,
+    started: SystemTime,
+}
+
 pub struct App {
     core: Option<Core>,
     sidebar: Sidebar,
@@ -478,8 +487,10 @@ pub struct App {
     /// How many loads of its messages each conversation has in flight; none is sent meanwhile,
     /// since a late load would replace the message and its streaming reply.
     loading: HashMap<String, usize>,
-    /// Conversations with a run in progress, with the text sent (given back if the send fails).
-    running: HashMap<String, String>,
+    /// Conversations with a run in progress.
+    running: HashMap<String, Run>,
+    /// The time of the last [`Message::Tick`] or start of a run, for the times on screen.
+    now: SystemTime,
     /// When the last approval was answered (see [`ANSWER_PAUSE`]).
     answered: Option<Instant>,
     agent_error: Option<String>,
@@ -618,6 +629,7 @@ impl App {
             unsent: HashMap::new(),
             loading: HashMap::new(),
             running: HashMap::new(),
+            now: SystemTime::now(),
             answered: None,
             agent_error: None,
             sidebar_error: None,
@@ -818,7 +830,7 @@ impl App {
                 let sent = self.running.remove(&conversation_id);
                 let close = self.agent_ended(error.is_some());
                 if let (Some(_), Some(sent)) = (&error, sent) {
-                    self.give_back(Some(&conversation_id), &sent);
+                    self.give_back(Some(&conversation_id), &sent.sent);
                 }
                 let error = error.map(|error| format!("Could not send the message: {error}"));
                 if let Some(chat) = self.chat_mut(&conversation_id) {
@@ -1179,6 +1191,7 @@ impl App {
                     |()| Message::AgentsStopped,
                 );
             }
+            Message::Tick(now) => self.now = now,
             Message::AgentsStopped => {
                 if let Some(close_dialog::Step::Stopping(agents)) = self.close {
                     self.close = Some(close_dialog::Step::Stopped(agents));
@@ -1691,7 +1704,12 @@ impl App {
         chat.parse_markdown();
         chat.sent();
         let end = self.reading.go_to_end();
-        self.running.insert(id.clone(), content.clone());
+        self.now = SystemTime::now();
+        let run = Run {
+            sent: content.clone(),
+            started: self.now,
+        };
+        self.running.insert(id.clone(), run);
         Task::batch([end, Task::stream(run_agent(core, id, content, directory))])
     }
 
@@ -1702,6 +1720,10 @@ impl App {
         let mut subscriptions = vec![keyboard::listen().filter_map(shortcut)];
         if self.markdown_pending() {
             subscriptions.push(iced::time::every(MARKDOWN_FLUSH).map(|_| Message::FlushMarkdown));
+        }
+        if self.ticks() {
+            let second = iced::time::every(Duration::from_secs(1));
+            subscriptions.push(second.map(|_| Message::Tick(SystemTime::now())));
         }
         // The window's opening puts the glass in and asks the scale factor; a later change of the
         // scale factor (another screen) comes as `Rescaled`.
@@ -2674,6 +2696,17 @@ impl App {
     /// Whether the message field has something to send: only spaces count as empty.
     fn has_text(&self) -> bool {
         !self.composer.text().trim().is_empty()
+    }
+
+    /// Whether a time on screen advances every second: only while agents run.
+    pub fn ticks(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    /// How long the run of a conversation has taken; `None` without one.
+    pub fn elapsed(&self, conversation_id: &str) -> Option<Duration> {
+        let run = self.running.get(conversation_id)?;
+        Some(self.now.duration_since(run.started).unwrap_or_default())
     }
 
     /// Whether the open conversation has a run in progress.
