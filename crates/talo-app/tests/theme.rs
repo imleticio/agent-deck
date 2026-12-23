@@ -142,7 +142,7 @@ fn s2_an_invalid_talo_theme_warns_and_falls_back_to_dark() {
         theme::mode_from_env(Some(OsStr::new("sepia"))),
         (
             Mode::Dark,
-            Some("Tema desconocido: sepia. Usá light o dark".to_string())
+            Some("Unknown theme: sepia. Use light or dark".to_string())
         )
     );
 }

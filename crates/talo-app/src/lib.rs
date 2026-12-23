@@ -40,10 +40,6 @@ pub mod title_bar;
 use icons::{Icon, icon};
 pub mod theme;
 
-/// Name of the group of conversations without a project ([`Sidebar::unassigned`]). Since HU #15
-/// they are listed under `Recent chats` with the others, without a heading.
-pub const UNASSIGNED: &str = "Sin proyecto";
-
 /// Data directory: `TALO_DATA_DIR` when set (pass `std::env::var_os("TALO_DATA_DIR")`), else
 /// talo-core's [`default_data_dir`](talo_core::default_data_dir), the one the Tauri Talo uses.
 pub fn data_dir(override_dir: Option<OsString>) -> Option<PathBuf> {
@@ -66,7 +62,7 @@ pub struct ProjectEntry {
 }
 
 impl Sidebar {
-    /// `Recent chats`: every conversation, with a project or not, last updated first
+    /// `Threads`: every conversation, with a project or not, last updated first
     /// (`updated_at` descending; ties keep the load order, projects first).
     pub fn recent_chats(&self) -> Vec<&Conversation> {
         let mut chats: Vec<&Conversation> = self
@@ -204,12 +200,12 @@ pub struct Approval {
     pub detail: String,
 }
 
-/// A chat not saved yet (HU #18): the welcome screen over the message field. Nothing is stored
+/// A chat not saved yet (HU #18): a question over the message field. Nothing is stored
 /// until its first message is sent, which creates the conversation ([`conversation_title`]).
 /// There is one, kept with its unsent text while a conversation is open.
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
-    /// The repo picked in its repository control, or suggested; `None`: `No repository`.
+    /// The repo picked in its repository control, or suggested; `None`: `Choose repository`.
     pub repository: Option<DraftRepository>,
     /// The user picked or removed the repo, so it is not suggested any more.
     chosen: bool,
@@ -220,6 +216,16 @@ pub struct Draft {
 pub struct DraftRepository {
     pub path: String,
     pub branch: String,
+}
+
+impl DraftRepository {
+    /// Its folder's name.
+    fn name(&self) -> &str {
+        Path::new(&self.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&self.path)
+    }
 }
 
 impl From<talo_core::git::Repository> for DraftRepository {
@@ -255,10 +261,13 @@ pub enum Message {
     },
     /// An action in the message field.
     Edit(text_editor::Action),
-    /// Enter or the `Enviar` button.
+    /// Enter or the send button.
     Send,
-    /// Esc or the `Detener` button.
+    /// The stop button: stops the reply of the open conversation.
     Stop,
+    /// Esc, unless a focused terminal takes it: cancels a paste that asks, else stops the reply if
+    /// the message field is empty.
+    Escape,
     /// An event from the `send_with_context` callback.
     Agent {
         conversation_id: String,
@@ -285,9 +294,9 @@ pub enum Message {
         conversation_id: String,
         error: Option<String>,
     },
-    /// A click on a project header (`None`: on `Sin proyecto`).
+    /// A click on a project header (`None`: without a project).
     SelectProject(Option<String>),
-    /// The `New chat` row, or Cmd+N: open the [`Draft`].
+    /// The `New thread` row, or Cmd+N: open the [`Draft`].
     NewConversation,
     /// A click on the draft's repository control: open the folder picker.
     PickRepository,
@@ -344,9 +353,9 @@ pub enum Message {
     HazeBackground(bool),
     /// Settings' `Translucent window` switch: saved for the next start.
     TranslucentWindow(bool),
-    /// Settings' `Show in chat` select.
+    /// Settings' `Show in thread` select.
     BackgroundScope(background::Scope),
-    /// Settings' `Empty chat intensity` slider (an opacity, 0 to [`background::MAX_OPACITY`]).
+    /// Settings' `Empty thread intensity` slider (an opacity, 0 to [`background::MAX_OPACITY`]).
     EmptyOpacity(u8),
     /// Settings' `Conversation intensity` slider.
     SessionOpacity(u8),
@@ -388,28 +397,19 @@ pub enum Screen {
 }
 
 /// The sidebar row that opens a draft, and the title of a draft whose first line is empty.
-pub const NEW_CHAT: &str = "New chat";
+pub const NEW_THREAD: &str = "New thread";
 
 /// The draft's repository control without a repo.
-pub const NO_REPOSITORY: &str = "No repository";
+pub const CHOOSE_REPOSITORY: &str = "Choose repository";
 
-/// The welcome screen's two big lines (Talo's `chat-welcome.tsx`).
-pub const WELCOME: [&str; 2] = ["Make room for", "what\u{2019}s next."];
+/// What an empty thread asks; with a repo, `… in <its folder>?`.
+const QUESTION: &str = "What do you want to work on";
 
 /// Characters of a title taken from the first message (Talo's `conversationTitle`).
 pub const TITLE_CHARS: usize = 72;
 
-/// The welcome greeting at local `hour` (0–23): morning before 12, afternoon until 17:59.
-pub fn greeting(hour: u32) -> &'static str {
-    match hour {
-        0..12 => "Good morning",
-        12..18 => "Good afternoon",
-        _ => "Good evening",
-    }
-}
-
 /// The title of a conversation created by its first message: the first line, trimmed, cut to
-/// [`TITLE_CHARS`] characters; [`NEW_CHAT`] if that is empty.
+/// [`TITLE_CHARS`] characters; [`NEW_THREAD`] if that is empty.
 pub fn conversation_title(text: &str) -> String {
     let title: String = text
         .split('\n')
@@ -420,27 +420,20 @@ pub fn conversation_title(text: &str) -> String {
         .take(TITLE_CHARS)
         .collect();
     if title.is_empty() {
-        NEW_CHAT.to_owned()
+        NEW_THREAD.to_owned()
     } else {
         title
     }
-}
-
-/// The machine's local hour, for [`greeting`].
-fn local_hour() -> u32 {
-    chrono::Timelike::hour(&chrono::Local::now())
 }
 
 pub struct App {
     core: Option<Core>,
     sidebar: Sidebar,
     chat: Option<Chat>,
-    /// The draft, shown when no conversation is open (at startup and after `New chat`).
+    /// The draft, shown when no conversation is open (at startup and after `New thread`).
     draft: Option<Draft>,
     /// The draft's first message while its conversation is created (given back if it fails).
     creating: Option<String>,
-    /// The local hour, for the greeting; injected by tests ([`App::with_clock`]).
-    clock: fn() -> u32,
     /// The message field of what is open: a conversation or the draft.
     composer: text_editor::Content,
     /// The unsent text of what is not open, by conversation id (`None`: the draft). No entry:
@@ -565,7 +558,6 @@ impl App {
             chat: None,
             draft: None,
             creating: None,
-            clock: local_hour,
             composer: text_editor::Content::new(),
             unsent: HashMap::new(),
             loading: HashMap::new(),
@@ -614,7 +606,7 @@ impl App {
             haze_renders: 0,
         };
         let Some(data_dir) = data_dir else {
-            app.error = Some("No se encontró la carpeta de datos del usuario".into());
+            app.error = Some("The user data folder was not found".into());
             return (app, Task::none());
         };
         match Core::initialize(data_dir.clone()) {
@@ -644,7 +636,7 @@ impl App {
             }
             Err(error) => {
                 app.error = Some(format!(
-                    "No se pudieron abrir los datos de Talo en {}: {error}",
+                    "Could not open agent-deck's data in {}: {error}",
                     data_dir.display()
                 ));
                 (app, Task::none())
@@ -712,14 +704,18 @@ impl App {
             }
             Message::Edit(action) => self.composer.perform(action),
             Message::Send => return self.send(),
-            Message::Stop => {
+            Message::Escape => {
                 if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
                     return self.handle(cancel);
                 }
-                // Esc in a focused terminal belongs to its shell (vim, less, …).
-                if self.terminal_focused() {
+                // Esc in a focused terminal belongs to its shell (vim, less, …), and with text in
+                // the field it must not stop a long reply by accident.
+                if self.terminal_focused() || self.has_text() {
                     return Task::none();
                 }
+                return self.handle(Message::Stop);
+            }
+            Message::Stop => {
                 let (Some(core), Some(id)) = (&self.core, self.selected()) else {
                     return Task::none();
                 };
@@ -790,7 +786,7 @@ impl App {
                 let Some(chat) = self.open_chat(&conversation_id) else {
                     return Task::none();
                 };
-                chat.error = error.map(|error| format!("No se pudo enviar el mensaje: {error}"));
+                chat.error = error.map(|error| format!("Could not send the message: {error}"));
                 // Show what was saved, not what was streamed.
                 return self.load_messages(conversation_id);
             }
@@ -799,7 +795,7 @@ impl App {
                 error: Some(error),
             } => {
                 if let Some(chat) = self.open_chat(&conversation_id) {
-                    chat.error = Some(format!("No se pudo detener: {error}"));
+                    chat.error = Some(format!("Could not stop: {error}"));
                 }
             }
             Message::Cancelled { error: None, .. } => {}
@@ -941,7 +937,7 @@ impl App {
                 ]);
             }
             Message::ConversationCreated(Err(error)) => {
-                self.notice = Some(format!("No se pudo crear la conversación: {error}"));
+                self.notice = Some(format!("Could not create the thread: {error}"));
                 if let Some(sent) = self.creating.take() {
                     self.give_back(None, &sent);
                 }
@@ -1451,7 +1447,7 @@ impl App {
                 let result = core
                     .list_messages(id.clone())
                     .await
-                    .map_err(|error| format!("No se pudieron cargar los mensajes: {error}"));
+                    .map_err(|error| format!("Could not load the messages: {error}"));
                 (id, result)
             },
             |(conversation_id, result)| Message::MessagesLoaded {
@@ -1569,12 +1565,6 @@ impl App {
         self.mode = mode;
         self.theme = mode.theme();
         self.palette = mode.palette();
-        self
-    }
-
-    /// The app with `clock` as the local hour (0–23) of the greeting, instead of the machine's.
-    pub fn with_clock(mut self, clock: fn() -> u32) -> Self {
-        self.clock = clock;
         self
     }
 
@@ -1703,7 +1693,7 @@ impl App {
     }
 
     /// The top bar's share of the window's buttons and the button that hides the sidebar, then
-    /// `Projects` and `Recent chats`, and at the bottom the agent's status line and `Settings`.
+    /// `Projects` and `Threads`, and at the bottom the agent's status line and `Settings`.
     fn sidebar_view(&self, width: f32) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
@@ -1765,7 +1755,7 @@ impl App {
             .into()
     }
 
-    /// `Projects` and `Recent chats`, their titles cut to `title_chars`.
+    /// `Projects` and `Threads`, their titles cut to `title_chars`.
     fn sidebar_details(&self, title_chars: usize) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
@@ -1814,11 +1804,11 @@ impl App {
                 .on_press(project_click(id, selected_project)),
             );
         }
-        // Talo's `New chat` button: `h-9 px-2 text-xs text-muted-foreground`, `MessageSquare`.
+        // Talo's `New thread` button: `h-9 px-2 text-xs text-muted-foreground`, `MessageSquare`.
         let new_chat = button(
             row![
                 icon(Icon::Chat, 16.0, p.muted_foreground),
-                text(NEW_CHAT).size(12)
+                text(NEW_THREAD).size(12)
             ]
             .spacing(8)
             .height(Fill)
@@ -1829,7 +1819,7 @@ impl App {
         .padding([0, 8])
         .style(styles::list_item(p, surface, false))
         .on_press(Message::NewConversation);
-        let mut recent = column![heading("Recent chats"), space().height(6), new_chat].spacing(2);
+        let mut recent = column![heading("Threads"), space().height(6), new_chat].spacing(2);
         recent = recent.extend(
             self.sidebar
                 .recent_chats()
@@ -1971,7 +1961,7 @@ impl App {
         bottom = bottom.extend(self.approval_view(&chat.conversation.id));
         bottom = bottom.push(self.composer_view());
         column![
-            scrollable(centered(messages.padding(Padding {
+            scrollable(centered(container(messages).id("messages").padding(Padding {
                 top: 12.0,
                 right: 0.0,
                 bottom: 24.0,
@@ -1985,83 +1975,71 @@ impl App {
         .into()
     }
 
-    /// Talo's `chat-welcome` over the composer, centered in the card: the greeting, the two big
-    /// lines, the repository control, the banners and the message field.
+    /// The empty thread, centered: the question, whose repo name opens the folder picker, the repo's
+    /// path and branch (or `Choose repository`), the banners and the message field.
     fn draft_view<'a>(&'a self, banners: Vec<&'a str>) -> Element<'a, Message> {
         let p = self.palette;
-        let haze = self.has_haze();
-        let light = font::Font {
-            weight: font::Weight::Light,
-            ..font::Font::DEFAULT
+        let repository = self.draft().and_then(|draft| draft.repository.as_ref());
+        let question: Vec<text::Span<'a, Message>> = match repository {
+            Some(repo) => vec![
+                text::Span::new(format!("{QUESTION} in ")),
+                text::Span::new(repo.name())
+                    .color(p.primary)
+                    .link(Message::PickRepository),
+                text::Span::new("?"),
+            ],
+            None => vec![text::Span::new(format!("{QUESTION}?"))],
         };
-        let welcome = column![
-            text(greeting((self.clock)()))
-                .size(12)
-                .color(if haze {
-                    // `.haze-pane[data-has-haze] .chat-welcome-greeting`: `foreground` 80 %.
-                    styles::mix(p.background, p.foreground, 0.8)
-                } else {
-                    p.muted_foreground
-                }),
-            space().height(16),
-            text(WELCOME[0])
-                .size(WELCOME_SIZE)
-                .font(light)
-                .line_height(LineHeight::Relative(1.12))
-                .color(styles::mix(p.background, p.foreground, 0.78)),
-            text(WELCOME[1])
-                .size(WELCOME_SIZE)
-                .line_height(LineHeight::Relative(1.12))
-                .color(if haze {
-                    styles::mix(p.background, p.foreground, haze::welcome_accent_alpha())
-                } else {
-                    p.foreground
-                }),
-        ]
-        .padding([0, 16]);
-        // Talo's `chat-repository-toolbar` / `branch-picker-trigger`.
-        let repository = button(
-            row![
+        let question = rich_text(question)
+            .on_link_click(|message| message)
+            .size(24)
+            .font(medium())
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .align_x(Center);
+        let label = self.repository_label().unwrap_or_default();
+        let repository: Element<'a, Message> = match repository {
+            Some(_) => row![
                 icon(Icon::Branch, 16.0, p.muted_foreground),
-                text(self.repository_label().unwrap_or_default()).size(14)
-            ]
-            .spacing(8)
-            .height(Fill)
-            .align_y(Center),
-        )
-        .height(32)
-        .padding(0)
-        .style(styles::ghost(p))
-        .on_press(Message::PickRepository);
-        let mut repository = row![repository].spacing(8);
-        if self.draft().is_some_and(|draft| draft.repository.is_some()) {
-            repository = repository.push(
+                // As wide as it needs, up to what the `×` leaves.
+                container(
+                    text(label)
+                        .size(14)
+                        .color(p.muted_foreground)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                )
+                .max_width(CHAT_WIDTH - 64.0),
                 button(container(text("×").size(16)).center(Fill))
                     .width(32)
                     .height(32)
                     .padding(0)
                     .style(styles::ghost(p))
                     .on_press(Message::ClearRepository),
-            );
-        }
+            ]
+            .spacing(8)
+            .align_y(Center)
+            .into(),
+            None => button(text(label).size(14))
+                .padding([6, 12])
+                .style(styles::outline(p))
+                .on_press(Message::PickRepository)
+                .into(),
+        };
         let mut content = column![
-            welcome,
-            space().height(24),
-            container(repository).padding([0, 16])
+            container(question).id("question"),
+            repository,
+            space().height(8),
         ]
-        .spacing(8);
+        .align_x(Center)
+        .spacing(12);
         for banner in banners {
             content = content.push(banner_view(p, banner));
         }
         content = content.push(self.composer_view());
-        container(container(content).width(Fill).max_width(DRAFT_WIDTH))
-            .center_x(Fill)
-            .center_y(Fill)
-            .into()
+        centered(content).center_y(Fill).into()
     }
 
     /// Talo's `settings-page.tsx`: `Appearance` and its `Haze background` section
-    /// (choose / remove the image; with one, `Show in chat`, the two intensities and the preview),
+    /// (choose / remove the image; with one, `Show in thread`, the two intensities and the preview),
     /// then Settings' message. Talo's `Translucent window` and `About Talo` are omitted.
     fn settings_view(&self) -> Element<'_, Message> {
         let p = self.palette;
@@ -2114,7 +2092,7 @@ impl App {
         let mut section = column![
             switch(
                 "Haze background",
-                "Dissolve an image behind the chat while keeping content sharp.",
+                "Dissolve an image behind the thread while keeping content sharp.",
                 preference.haze,
                 Message::HazeBackground,
             ),
@@ -2146,9 +2124,9 @@ impl App {
             .style(styles::select(p))
             .menu_style(styles::select_menu(p));
             let (label, toggle) = if self.preview_conversation {
-                ("Conversation preview", "Show empty chat")
+                ("Thread preview", "Show empty thread")
             } else {
-                ("Empty chat preview", "Show conversation")
+                ("Empty thread preview", "Show thread")
             };
             // The same haze as the card's, at the preview's size and with its numbers.
             let mut preview = iced::widget::stack![haze_layer(
@@ -2164,15 +2142,15 @@ impl App {
             );
             section = section.extend([
                 space().height(20).into(),
-                small("Show in chat").into(),
+                small("Show in thread").into(),
                 space().height(8).into(),
                 select.into(),
                 space().height(20).into(),
-                intensity("Empty chat intensity", preference.empty_opacity).into(),
+                intensity("Empty thread intensity", preference.empty_opacity).into(),
                 space().height(8).into(),
                 slider(preference.empty_opacity, Message::EmptyOpacity).into(),
                 space().height(16).into(),
-                intensity("Conversation intensity", preference.session_opacity).into(),
+                intensity("Thread intensity", preference.session_opacity).into(),
                 space().height(8).into(),
                 slider(preference.session_opacity, Message::SessionOpacity).into(),
                 space().height(20).into(),
@@ -2227,7 +2205,7 @@ impl App {
     }
 
     /// One message: my bubble on the right, or a reply as markdown on the left, with
-    /// `Interrumpido` below it when it applies.
+    /// `Interrupted` below it when it applies.
     fn message_view<'a>(
         &'a self,
         chat: &'a Chat,
@@ -2239,14 +2217,20 @@ impl App {
             Body::Bubble(content) => row![
                 space::horizontal(),
                 container(text(content).size(14).line_height(BODY_LINE_HEIGHT))
-                    .padding([8, 12])
+                    .id("bubble")
+                    .padding(12)
                     .max_width(CHAT_WIDTH * 0.8)
                     .style(styles::bubble(p)),
             ]
             .into(),
-            Body::Markdown(items) => {
-                markdown::view_with(items, markdown_settings(p), &Prose { palette: p })
-            }
+            Body::Markdown(items) => container(markdown::view_with(
+                items,
+                markdown_settings(p),
+                &Prose { palette: p },
+            ))
+            .id("reply")
+            .width(Fill)
+            .into(),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         };
         match status_label(message.status) {
@@ -2319,8 +2303,8 @@ impl App {
         )
     }
 
-    /// Talo's composer: a card with the field on top and, below on the right, the round send
-    /// button, which is a stop button while the reply runs.
+    /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below on the
+    /// right, the round send button, which is a red stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
         let p = self.palette;
         // `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
@@ -2332,29 +2316,37 @@ impl App {
             0.72
         };
         let mut field = iced::widget::text_editor(&self.composer)
-            .placeholder("Escribe un mensaje…")
+            .placeholder("Ask anything…")
             .size(14)
             .line_height(BODY_LINE_HEIGHT)
             .padding(0)
-            .min_height(32)
-            .max_height(200)
+            .min_height(2.0 * 14.0 * BODY_LINE)
+            .max_height(208)
             .style(styles::composer(p, haze))
             .key_binding(composer_binding);
         if self.composer_enabled() {
             field = field.on_action(Message::Edit);
         }
-        // Talo's send button: `ArrowUp` size-4, or a filled `Square` size-3 while running.
-        let (glyph, size, on_press) = match self.composer_action() {
-            ComposerAction::Stop => (Icon::Stop, 12.0, Some(Message::Stop)),
-            ComposerAction::Send { enabled } => {
-                (Icon::ArrowUp, 16.0, enabled.then_some(Message::Send))
-            }
+        // The stop glyph fills 20 of its icon's 24 units: a square of 8 px.
+        let (glyph, size, color, on_press) = match self.composer_action() {
+            ComposerAction::Stop => (Icon::Stop, 9.6, iced::Color::WHITE, Some(Message::Stop)),
+            ComposerAction::Send { enabled } => (
+                Icon::ArrowUp,
+                16.0,
+                p.background,
+                enabled.then_some(Message::Send),
+            ),
         };
-        let action = button(container(icon(glyph, size, p.background)).center(30))
-            .padding(0)
-            .style(styles::send(p))
-            .on_press_maybe(on_press);
+        let circle = container(icon(glyph, size, color)).center(32);
+        let action = if self.composer_action() == ComposerAction::Stop {
+            button(circle).style(styles::stop(p))
+        } else {
+            button(circle).style(styles::send(p))
+        };
+        let action = container(action.padding(0).on_press_maybe(on_press)).id("composer-action");
+        let field = container(field).id("composer-field");
         container(column![field, row![space::horizontal(), action].align_y(Center)].spacing(8))
+            .id("composer")
             .padding(12)
             .width(Fill)
             .style(styles::composer_card(p, haze.then_some(composer_haze_fill)))
@@ -2369,13 +2361,13 @@ impl App {
     }
 
     /// What the round button of the message field does now: stop the running reply, or send
-    /// (enabled when [`can_send`](Self::can_send)).
+    /// (enabled with text, when [`can_send`](Self::can_send)).
     pub fn composer_action(&self) -> ComposerAction {
         if self.is_running() {
             ComposerAction::Stop
         } else {
             ComposerAction::Send {
-                enabled: self.can_send(),
+                enabled: self.can_send() && self.has_text(),
             }
         }
     }
@@ -2385,16 +2377,19 @@ impl App {
         self.draft.as_ref().filter(|_| self.chat.is_none())
     }
 
-    /// The draft's greeting at the local hour ([`App::with_clock`]); `None` without a draft.
-    pub fn greeting(&self) -> Option<&'static str> {
-        self.draft().map(|_| greeting((self.clock)()))
+    /// What the empty thread asks: `What do you want to work on in <repo>?`; `None` without a draft.
+    pub fn question(&self) -> Option<String> {
+        self.draft().map(|draft| match &draft.repository {
+            Some(repo) => format!("{QUESTION} in {}?", repo.name()),
+            None => format!("{QUESTION}?"),
+        })
     }
 
-    /// The draft's repository control: [`NO_REPOSITORY`], or the repo as `~/path · branch`.
+    /// The draft's repository control: [`CHOOSE_REPOSITORY`], or the repo as `~/path · branch`.
     pub fn repository_label(&self) -> Option<String> {
         self.draft().map(|draft| match &draft.repository {
             Some(repo) => repository_label(&repo.path, Some(&repo.branch)),
-            None => NO_REPOSITORY.to_owned(),
+            None => CHOOSE_REPOSITORY.to_owned(),
         })
     }
 
@@ -2404,7 +2399,7 @@ impl App {
     }
 
     /// Banner for a folder that is not a repo (talo-core's error) or a conversation that could
-    /// not be created (`No se pudo crear la conversación: <error>`).
+    /// not be created (`Could not create the thread: <error>`).
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -2451,6 +2446,11 @@ impl App {
     /// Text of the message field.
     pub fn composer_text(&self) -> String {
         self.composer.text()
+    }
+
+    /// Whether the message field has something to send: only spaces count as empty.
+    fn has_text(&self) -> bool {
+        !self.composer.text().trim().is_empty()
     }
 
     /// Whether the open conversation has a run in progress.
@@ -2640,7 +2640,7 @@ impl App {
     }
 
     /// The haze is on and there is a background image (whatever the scope and the chat).
-    /// It turns on the sidebar glow, the translucent composer and the welcome colors.
+    /// It turns on the sidebar glow and the translucent composer.
     pub fn has_haze(&self) -> bool {
         self.haze_path().is_some()
     }
@@ -2689,7 +2689,7 @@ impl App {
 }
 
 /// Shown above a terminal whose shell exited.
-pub const TERMINAL_CLOSED: &str = "La terminal terminó. Cmd+J dos veces abre otra.";
+pub const TERMINAL_CLOSED: &str = "The terminal ended. Press Cmd+J twice to open another.";
 
 /// While the sidebar's edge is grabbed: the mouse's moves and its release, wherever it is.
 pub fn drag_event(
@@ -2709,7 +2709,7 @@ pub fn drag_event(
 }
 
 /// Window shortcuts: Cmd+N opens a new draft, Cmd+J shows or hides the terminal and Cmd+B the
-/// sidebar (not on key repeat); Esc stops the run.
+/// sidebar (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -2724,7 +2724,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     if !repeat && let Some(message) = command_shortcut(&key, physical_key, modifiers) {
         return Some(message);
     }
-    matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Stop)
+    matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Escape)
 }
 
 /// Plain Cmd+N, Cmd+J and Cmd+B (no Shift, Alt or Ctrl), by the key's latin letter so they work on any
@@ -2746,7 +2746,7 @@ fn command_shortcut(
 }
 
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
-/// binding), Esc stops the run, Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar.
+/// binding), Esc is [`Message::Escape`], Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar.
 pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
         if let Some(message) = command_shortcut(&press.key, press.physical_key, press.modifiers) {
@@ -2757,7 +2757,7 @@ pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
                 return Some(Binding::Custom(Message::Send));
             }
             keyboard::Key::Named(key::Named::Escape) => {
-                return Some(Binding::Custom(Message::Stop));
+                return Some(Binding::Custom(Message::Escape));
             }
             _ => {}
         }
@@ -2787,7 +2787,7 @@ fn run_agent(
                 return Err(AppError::new(
                     "validation",
                     format!(
-                        "la carpeta del proyecto no está disponible: {}",
+                        "the project folder is not available: {}",
                         repository_label(path, None)
                     ),
                 ));
@@ -2844,7 +2844,7 @@ fn activity_line(event: &AgentEvent) -> Option<String> {
             })
         }
         AgentEvent::Tasks { tasks } => Some(format!(
-            "Tareas: {}",
+            "Tasks: {}",
             tasks
                 .iter()
                 .map(|task| task.label.as_str())
@@ -2967,21 +2967,10 @@ pub fn repository_label(path: &str, branch: Option<&str>) -> String {
     }
 }
 
-/// Who wrote a message, by name. Since HU #15 it is not drawn: my messages are bubbles and the
-/// replies are prose ([`message_layout`]).
-pub fn role_label(role: MessageRole) -> &'static str {
-    match role {
-        MessageRole::User => "Tú",
-        MessageRole::Assistant => "Asistente",
-        MessageRole::System => "Sistema",
-        MessageRole::Tool => "Herramienta",
-    }
-}
-
-/// Label shown below a message: `Interrumpido` for an interrupted message.
+/// Label shown below a message: `Interrupted` for an interrupted message.
 pub fn status_label(status: MessageStatus) -> Option<&'static str> {
     match status {
-        MessageStatus::Interrupted => Some("Interrumpido"),
+        MessageStatus::Interrupted => Some("Interrupted"),
         MessageStatus::Completed | MessageStatus::Streaming | MessageStatus::Failed => None,
     }
 }
@@ -3024,7 +3013,7 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
 }
 
 /// The message of a click on a project row: it selects that project for new chats, or no project
-/// when it was already selected (#13's `Sin proyecto` header is gone).
+/// when it was already selected (there is no header for the ones without a project).
 pub fn project_click(project_id: &str, selected_project: Option<&str>) -> Message {
     Message::SelectProject((selected_project != Some(project_id)).then(|| project_id.to_owned()))
 }
@@ -3070,7 +3059,7 @@ fn nav_button<'a>(
         .into()
 }
 
-/// A `Recent chats` row: icon and title, below, `Needs approval` while its agent
+/// A `Threads` row: icon and title, below, `Needs approval` while its agent
 /// waits for an answer, and the branch when it has one; a click opens it.
 fn chat_row<'a>(
     p: &'static theme::Palette,
@@ -3127,19 +3116,12 @@ fn chat_row<'a>(
         .into()
 }
 
-/// Max width of the message column and the message field: Talo's chat transcript and composer
-/// area, `max-width: 42rem` (CA4: "unos 620 pt"; 672 pt measured in the reference capture).
-pub const CHAT_WIDTH: f32 = 672.0;
+/// Max width of the message column and of the message field.
+pub const CHAT_WIDTH: f32 = 736.0;
 
-/// Max width of the draft's welcome and message field: 1024 pt, measured in
-/// `talo-tauri-initial.png` (the composer at x 247–1271).
-pub const DRAFT_WIDTH: f32 = 1024.0;
-
-/// The welcome's two big lines: Talo's `clamp(2rem, 3.8vw, 3rem)` at the reference window width.
-const WELCOME_SIZE: f32 = 48.0;
-
-/// Body text of messages and of the message field: 14 px on 24 px lines (`text-sm leading-6`).
-const BODY_LINE_HEIGHT: LineHeight = LineHeight::Absolute(Pixels(24.0));
+/// Line height of the 14 px body text, in messages and in the message field.
+const BODY_LINE: f32 = 1.625;
+const BODY_LINE_HEIGHT: LineHeight = LineHeight::Relative(BODY_LINE);
 
 /// How a message is drawn: my messages as a bubble on the right; the rest as prose (markdown)
 /// on the left, without a bubble.
@@ -3161,7 +3143,7 @@ pub fn message_layout(role: MessageRole) -> MessageLayout {
 pub enum ComposerAction {
     /// The up arrow: sends (Enter), when `enabled`.
     Send { enabled: bool },
-    /// The square, while the reply runs: stops it (`Detener`, Esc).
+    /// The square, while the reply runs: stops it (the button, or Esc with an empty field).
     Stop,
 }
 
@@ -3198,7 +3180,7 @@ fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
     settings
 }
 
-/// Draws a reply's markdown with Talo's paragraphs (24 px lines) and code blocks (a card with
+/// Draws a reply's markdown with Talo's paragraphs (a line height of 1.625) and code blocks (a card with
 /// the language on top, `Code` without one).
 struct Prose {
     palette: &'static theme::Palette,
@@ -3269,7 +3251,7 @@ fn banner_view<'a>(p: &'static theme::Palette, message: &'a str) -> Element<'a, 
 /// (`list_conversations(Some(id))`) and the conversations without a project.
 pub async fn load_sidebar(core: Core) -> Result<Sidebar, String> {
     let error =
-        |error: talo_core::errors::AppError| format!("No se pudo cargar la sidebar: {error}");
+        |error: talo_core::errors::AppError| format!("Could not load the sidebar: {error}");
     let mut projects = Vec::new();
     for project in core.list_projects().await.map_err(error)? {
         let conversations = core

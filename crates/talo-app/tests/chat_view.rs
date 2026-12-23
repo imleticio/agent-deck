@@ -3,14 +3,22 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{boot, run};
 use iced::widget::markdown;
 use iced::widget::markdown::Item;
+use iced::widget::text_editor::{Action, Edit};
 use talo_app::{App, Body, ComposerAction, Message, MessageLayout, message_layout};
 use talo_core::Core;
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Message as ChatMessage, MessageRole, MessageStatus};
 use tempfile::tempdir;
+
+fn type_text(app: &mut App) {
+    let text = Edit::Paste(Arc::new("hola".to_owned()));
+    let _ = app.update(Message::Edit(Action::Edit(text)));
+}
 
 async fn send(app: &mut App, message: Message) {
     let task = app.update(message);
@@ -137,12 +145,14 @@ async fn s4_the_send_button_is_enabled_only_when_a_message_can_be_sent() {
     // Since HU #18 the app starts on a draft, whose first message can be sent.
     let mut app = boot(dir.path().to_path_buf()).await;
     assert!(app.draft().is_some());
+    type_text(&mut app);
     assert_eq!(
         app.composer_action(),
         ComposerAction::Send { enabled: true }
     );
 
     send(&mut app, Message::Open(chat.id)).await;
+    type_text(&mut app);
     assert_eq!(
         app.composer_action(),
         ComposerAction::Send { enabled: true }

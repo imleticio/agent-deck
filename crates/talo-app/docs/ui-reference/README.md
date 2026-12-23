@@ -54,24 +54,24 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 | Sidebar | Starts folded to its icon column (`talo-tauri-initial.png`). | Starts unfolded; the top button folds it to the same icon column. | intencional (decided in T2) |
 | Sidebar | `Projects` always says `No projects yet`. | One row per project (`agent-deck`); with no projects, `No projects yet`. | intencional (CA3) |
 | Sidebar | Only the open chat is highlighted. | The project of the open chat (where `New chat` creates) is highlighted too. | intencional (#13, #18 CA4) |
-| Sidebar | `New chat` row on top of `Recent chats`. | The same row (`MessageSquare`, `New chat`); folded, the chat icon opens a new chat too. | igual (#18 CA1) |
+| Sidebar | `New chat` row on top of `Recent chats`. | The same row (`MessageSquare`, `New thread`, under `Threads`); folded, the chat icon opens a new chat too. | igual (#18 CA1) |
 | Sidebar | Empty-list text and a delete button per chat in `Recent chats`. | Not there. | pendiente / fuera de alcance (deleting chats, #18) |
 | Sidebar | Hover tints the icon and the label. | Hover tints the label; the icon keeps its color. | pendiente |
 | Sidebar | Titles cut to the row width. | Titles cut at 20 characters with `…`. | pendiente (iced 0.14 text has no ellipsis) |
-| Card | With no chat open, the welcome screen (`Good afternoon`, `Make room for` / `what’s next.`). | The same welcome screen (#18 CA2), 1024 pt wide as measured here. | igual |
-| Card | Welcome letters animate in; tracked greeting, tight heading (`letter-spacing`). | Static text, default letter spacing. | intencional / fuera de alcance (animations, #18) / pendiente (iced 0.14 text has no letter spacing) |
+| Card | With no chat open, the welcome screen (`Good afternoon`, `Make room for` / `what’s next.`). | `What do you want to work on in <repo>?` over the field, 736 px wide. | intencional (#27) |
+| Card | Welcome letters animate in; tracked greeting, tight heading (`letter-spacing`). | One static question (#27). | intencional / fuera de alcance (animations, #18) / pendiente (iced 0.14 text has no letter spacing) |
 | Composer | On the welcome screen, a taller field with larger text. | The same field as in a conversation (14 pt). | pendiente |
 | Card | Rocket image behind the chat. | `background` color. | intencional / fuera de alcance (custom chat backgrounds) |
 | Card | Over the glass, the card is 4 % white (translucent). | Opaque `background`. | intencional (decided in T5) |
 | Card | The title lives in the chat tab. | A header with the title and the branch icon with `~/repo · branch` on top of the column. | intencional (tabs are out of scope; #13 CA2 shows title, repo and branch) |
 | Messages | User bubble radius `2xl`. | Radius `xl`. | intencional (CA4) |
-| Messages | `Interrupted`. | `Interrumpido`. | intencional (#13 label) |
+| Messages | `Interrupted`. | `Interrupted`. | igual (#27) |
 | Messages | Error card with `Retry` and `New chat` actions. | Error card without actions. | pendiente |
 | Messages | `agent-pulse` / `chat-thinking` animations while a reply runs. | One text line per tool, task or status event. | intencional / fuera de alcance (animations) |
 | Code | Inline code at 0.85em. | Inline code at the text size. | pendiente (iced 0.14 markdown has no inline-code size) |
 | Code | Code block lines unhighlighted, horizontal scroll for long lines. | Highlighted (`Base16Ocean`), long lines wrap. | intencional (highlighting, technical notes) / pendiente (scroll) |
 | Code | WebKit's monospace and SF text. | cosmic-text's system fonts; slightly different metrics. | intencional (accepted risk in the issue) |
-| Composer | `Ask anything… @ files, $ skills`. | `Escribe un mensaje…`. | intencional (#13 placeholder; mentions and skills are not in this app) |
+| Composer | `Ask anything… @ files, $ skills`. | `Ask anything…`. | intencional (#27; mentions and skills are not in this app) |
 | Composer | `Repository unavailable` toolbar with a branch picker. | The repository control above the draft's field: `No repository` or `~/path · branch`; a click opens the folder picker (#18 CA5). No chevron nor branch switching. | intencional / fuera de alcance (branch picker) |
 | Composer | Model and reasoning pickers, `Check again`. | Not there. | intencional / fuera de alcance (pickers) |
 | Icons | Lucide (`lucide-react` 1.48.0), Talo's branch and OpenCode marks. | The same SVGs (`assets/icons/`), stroke 1.8 in the sidebar. | igual |

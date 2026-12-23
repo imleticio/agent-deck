@@ -6,7 +6,7 @@ iced's `svg` widget. They are the ones the Tauri Talo draws (commit `ab2ebb1`).
 | File | Source | Used for |
 | --- | --- | --- |
 | `panel-left-close.svg`, `panel-left-open.svg` | Lucide | hide / show the sidebar |
-| `message-square.svg` | Lucide | `New chat`, a chat without an agent |
+| `message-square.svg` | Lucide | `New thread`, a chat without an agent |
 | `folder-closed.svg` | Lucide | a project row |
 | `settings-2.svg` | Lucide | `Settings` |
 | `arrow-up.svg` | Lucide | send |

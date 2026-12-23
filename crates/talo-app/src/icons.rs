@@ -18,7 +18,7 @@ pub enum Icon {
     PanelClose,
     /// `PanelLeftOpen`: shows it.
     PanelOpen,
-    /// `MessageSquare`: `New chat` and a chat without an agent.
+    /// `MessageSquare`: `New thread` and a chat without an agent.
     Chat,
     /// `FolderClosed`: a project row.
     Folder,

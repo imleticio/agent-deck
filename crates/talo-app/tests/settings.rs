@@ -208,7 +208,7 @@ async fn s3_the_sliders_stay_in_0_to_70_and_show_talos_intensity() {
     assert_eq!(background::intensity(14), 20);
     assert_eq!(background::intensity(0), 0);
     assert_eq!(background::intensity(70), 100);
-    assert_eq!(Scope::All.to_string(), "Before and during conversations");
+    assert_eq!(Scope::All.to_string(), "Before and during threads");
     assert_eq!(Scope::Empty.to_string(), "Only before messages");
 }
 

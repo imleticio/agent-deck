@@ -55,7 +55,6 @@ async fn s1_sidebar_lists_projects_with_their_conversations_and_the_rest_under_s
     );
     assert_eq!(sidebar.projects[2].project.id, empty.id);
     assert_eq!(titles(&sidebar.unassigned), vec!["suelta 1", "suelta 2"]);
-    assert_eq!(talo_app::UNASSIGNED, "Sin proyecto");
 }
 
 #[tokio::test]
@@ -78,10 +77,7 @@ async fn s1_a_data_dir_that_cannot_be_opened_shows_the_error_instead_of_panickin
     let app = boot(file.clone()).await;
 
     let error = app.error().expect("the app shows an error");
-    let prefix = format!(
-        "No se pudieron abrir los datos de Talo en {}: ",
-        file.display()
-    );
+    let prefix = format!("Could not open agent-deck's data in {}: ", file.display());
     assert!(error.starts_with(&prefix), "error: {error}");
     assert!(app.sidebar().projects.is_empty());
     assert!(app.sidebar().unassigned.is_empty());
@@ -92,10 +88,7 @@ async fn s1_without_a_data_dir_the_app_shows_the_error() {
     let (mut app, task) = App::new(None);
     run(&mut app, task).await;
 
-    assert_eq!(
-        app.error(),
-        Some("No se encontró la carpeta de datos del usuario")
-    );
+    assert_eq!(app.error(), Some("The user data folder was not found"));
     assert!(app.sidebar().projects.is_empty());
 }
 
@@ -125,13 +118,13 @@ async fn s1_a_failed_sidebar_reload_keeps_the_open_chat_and_clears_on_the_next_l
     run(&mut app, open).await;
 
     let _ = app.update(Message::SidebarLoaded(Err(
-        "No se pudo cargar la sidebar: disco lleno".into(),
+        "Could not load the sidebar: disco lleno".into(),
     )));
 
     assert_eq!(app.error(), None);
     assert_eq!(
         app.sidebar_error(),
-        Some("No se pudo cargar la sidebar: disco lleno")
+        Some("Could not load the sidebar: disco lleno")
     );
     assert_eq!(app.chat().unwrap().conversation.id, chat.id);
     assert_eq!(app.sidebar().unassigned.len(), 1);
