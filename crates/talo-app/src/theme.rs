@@ -142,8 +142,8 @@ impl Mode {
     }
 }
 
-/// The mode for the value of `TALO_THEME`: unset → dark, `light`, `dark`; anything else → dark
-/// plus the warning to print on stderr, `Unknown theme: <valor>. Use light or dark`.
+/// The mode for the value of `AGENT_DECK_THEME`: unset → dark, `light`, `dark`; anything else → dark
+/// plus the warning to print on stderr, `Unknown theme: <value>. Use light or dark`.
 pub fn mode_from_env(value: Option<&OsStr>) -> (Mode, Option<String>) {
     let Some(value) = value else {
         return (Mode::default(), None);

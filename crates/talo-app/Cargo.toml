@@ -9,8 +9,9 @@ publish = false
 [lib]
 name = "talo_app"
 
+# macOS names the menu (`About agent-deck`, `Quit agent-deck`) after the process (HU #29).
 [[bin]]
-name = "talo-app"
+name = "agent-deck"
 path = "src/main.rs"
 
 [dependencies]
@@ -30,10 +31,10 @@ serde_json = "1"
 # Native folder picker of the draft's repository control (async, in a Task).
 rfd = "0.18.0"
 
-# The macOS glass (HU #15 CA6): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
+# The macOS glass (HU #15 CA6) and bringing the window to the front (HU #29): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSGraphics", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSGraphics", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString"] }
 
 [dev-dependencies]

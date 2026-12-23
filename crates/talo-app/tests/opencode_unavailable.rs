@@ -1,6 +1,6 @@
 //! S6/S7: OpenCode not available at startup.
 //!
-//! Its own binary because it sets `TALO_OPENCODE_ENDPOINT` (to a closed port) and `PATH` (to an
+//! Its own binary because it sets `AGENT_DECK_OPENCODE_ENDPOINT` (to a closed port) and `PATH` (to an
 //! empty folder, so no `opencode` binary is found) for the whole process.
 
 mod common;
@@ -18,8 +18,8 @@ async fn s6_without_opencode_the_banner_shows_and_sending_is_disabled_but_the_re
     let empty_path = tempdir().unwrap();
     // SAFETY: the only test in this binary; set before any Core exists.
     unsafe {
-        std::env::set_var("TALO_AGENT", "opencode");
-        std::env::set_var("TALO_OPENCODE_ENDPOINT", "http://127.0.0.1:9");
+        std::env::set_var("AGENT_DECK_AGENT", "opencode");
+        std::env::set_var("AGENT_DECK_OPENCODE_ENDPOINT", "http://127.0.0.1:9");
         std::env::set_var("PATH", empty_path.path());
     }
     let dir = tempdir().unwrap();

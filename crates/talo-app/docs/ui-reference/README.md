@@ -84,7 +84,7 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 
 - **Reduce Transparency**: System Settings › Accessibility › Display › Reduce transparency on, relaunch
   the app: the sidebar and the card's margins are the solid `sidebar` color, no glass.
-- **Light palette**: `TALO_THEME=light`: the light tokens, a solid window (no glass, as in Talo).
+- **Light palette**: `AGENT_DECK_THEME=light`: the light tokens, a solid window (no glass, as in Talo).
 - **Terminal over glass**: Cmd+J with a conversation open: the terminal is opaque inside the card.
 - **Stop button**: while a reply streams, the round button shows the filled square and stops it
   (also Esc).

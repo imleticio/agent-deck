@@ -1,6 +1,6 @@
 //! S3/S7: sending a message and stopping a run, against a fake OpenCode server.
 //!
-//! `TALO_OPENCODE_ENDPOINT` is process-wide and read by `Core::initialize`, so every test that
+//! `AGENT_DECK_OPENCODE_ENDPOINT` is process-wide and read by `Core::initialize`, so every test that
 //! talks to OpenCode lives in this binary and shares one fake server, started once (see
 //! [`fake`]) before any test creates a `Core`. The unavailable case needs a different endpoint
 //! and `PATH`, so it has its own binary (`tests/opencode_unavailable.rs`).
@@ -65,8 +65,8 @@ fn fake() -> &'static Fake {
         // The terminal test below starts a shell: /bin/sh with an empty HOME, so no user rc or
         // terminal config is read.
         unsafe {
-            std::env::set_var("TALO_AGENT", "opencode");
-        std::env::set_var("TALO_OPENCODE_ENDPOINT", &url);
+            std::env::set_var("AGENT_DECK_AGENT", "opencode");
+        std::env::set_var("AGENT_DECK_OPENCODE_ENDPOINT", &url);
             std::env::set_var("SHELL", "/bin/sh");
             std::env::set_var("HOME", "/var/empty");
         }
