@@ -55,7 +55,7 @@ pub fn view<'a>(p: &'static Palette, session: &TerminalSession) -> Option<Elemen
 pub(crate) fn card<'a>(
     p: &'static Palette,
     title: String,
-    body: &'static str,
+    body: impl text::IntoFragment<'a>,
     buttons: Element<'a, Message>,
 ) -> Element<'a, Message> {
     let card = column![

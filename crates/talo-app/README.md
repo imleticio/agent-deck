@@ -101,6 +101,12 @@ and uses dark. The colors, the state colors
   spaces around it, Esc cancels and does not stop the agent, and so does opening something else. An
   empty one says `The title cannot be empty.`; if it cannot be saved, `Could not rename the thread:
   <error>`. It neither moves the thread nor changes its time, and can be done while the agent works.
+- **Delete** (#36): `Delete` in the top bar asks `Delete "<title>"?` first; Enter does nothing there. It
+  deletes the thread, its messages, its unsent text and its terminal with what runs in it, for good,
+  and opens a new thread. The files, the branches and the agent's own session stay. While the agent
+  works or waits for you it is disabled: `Stop the agent before deleting this thread.`, which also
+  shows if it starts with the question open. Another error is `Could not delete the thread: <error>`,
+  and the thread stays.
 - **Layout** (#26): flat. The chat (or Settings) fills everything right of the sidebar, after a 1 px
   line. The 52 px top bar has the chat's title, repo and branch, shares its row with the macOS
   window buttons, and moves the window (a double click zooms it).
@@ -259,6 +265,7 @@ and uses dark. The colors, the state colors
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
 | Enter, Esc | the title being renamed | saves it, cancels |
+| Esc | `Delete "<title>"?` dialog | cancels the deletion |
 | Cmd+Q | anywhere | closes the app; asks if agents are running |
 | Esc | `2 agents are still working` dialog | cancels the close |
 
@@ -313,14 +320,14 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/rename.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/rename.rs`, `tests/delete.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 
 ## Out of scope
 
 Talo's title-bar glow, the composer's backdrop blur, and the haze transitions (#20), and the other parts of #15's out of scope; creating, renaming or deleting projects;
-renaming or deleting conversations; model picker, skills, file mentions and the GitHub panel;
+model picker, skills, file mentions and the GitHub panel;
 switching branches; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications
 ([#9](https://github.com/imleticio/agent-deck/issues/9)).

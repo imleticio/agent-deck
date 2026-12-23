@@ -196,9 +196,14 @@ impl Core {
             .await
     }
 
+    /// Deletes a thread and its messages, for good; the agent's own session stays. Fails with `busy`
+    /// while its agent works or waits for an answer.
     pub async fn delete_conversation(&self, conversation_id: String) -> AppResult<()> {
-        self.run(move |db| persistence::delete_conversation(&db, conversation_id))
+        let agents = self.agents.clone();
+        // On its own task, so it is never left halfway with a run able to begin.
+        tokio::spawn(async move { agents.delete_conversation(conversation_id).await })
             .await
+            .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
     }
 
     pub async fn create_message(

@@ -83,6 +83,12 @@ impl Organized {
         self.storing
     }
 
+    pub(crate) fn forget(&mut self, id: &str) {
+        self.places.remove(id);
+        self.unsaved.remove(id);
+        self.undo.take_if(|undo| undo.id == id);
+    }
+
     pub(crate) fn place(&self, conversation: &Conversation) -> Place {
         let stored = || Place {
             pinned: conversation.pinned_at.as_deref().map(timestamp),
@@ -152,7 +158,7 @@ impl App {
     /// The thread the shortcuts are for: the one on screen, unless the keys are a terminal's or a
     /// question's.
     fn shortcut_thread(&self) -> Option<String> {
-        let shown = self.screen == Screen::Chat && self.close.is_none() && !self.terminal_focused();
+        let shown = self.screen == Screen::Chat && !self.has_dialog() && !self.terminal_focused();
         self.selected().filter(|_| shown).map(str::to_owned)
     }
 
@@ -164,6 +170,12 @@ impl App {
             .or_else(|| open().filter(|conversation| conversation.id == id))
     }
 
+    /// Whether `id` works or waits for me, so it can be neither settled nor deleted.
+    pub(crate) fn is_pending(&self, id: &str) -> bool {
+        self.known(id)
+            .is_some_and(|conversation| self.thread_activity(conversation).is_pending())
+    }
+
     fn place_of(&self, id: &str) -> Option<Place> {
         Some(self.organized.place(self.known(id)?))
     }
@@ -172,7 +184,7 @@ impl App {
     fn settle(&mut self, id: &str) -> Option<Task<Message>> {
         let conversation = self.known(id)?;
         let before = self.organized.place(conversation);
-        if before.settled.is_some() || self.thread_activity(conversation).is_pending() {
+        if before.settled.is_some() || self.is_pending(id) {
             return None;
         }
         let settled = Place {

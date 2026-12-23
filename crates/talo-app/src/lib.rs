@@ -36,6 +36,7 @@ pub mod activity;
 pub mod background;
 pub mod failed_copy;
 pub mod close_dialog;
+pub mod delete_dialog;
 pub mod glass;
 pub mod haze;
 pub mod icons;
@@ -291,8 +292,8 @@ pub enum Message {
     Send,
     /// The stop button: stops the reply of the open conversation.
     Stop,
-    /// Esc, unless a focused terminal takes it: cancels a close or a paste that asks, or the new
-    /// title of the thread, else stops the reply if the message field is empty.
+    /// Esc, unless a focused terminal takes it: cancels a close, a deletion or a paste that asks,
+    /// or the new title of the thread, else stops the reply if the message field is empty.
     Escape,
     /// An event from the `send_with_context` callback, of any conversation.
     Agent(AgentNotification),
@@ -422,6 +423,8 @@ pub enum Message {
     Organize(organize::Event),
     /// Renaming the open thread (HU #36).
     Rename(rename::Event),
+    /// Deleting it (HU #36).
+    Delete(delete_dialog::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -609,6 +612,7 @@ pub struct App {
     /// The threads pinned and settled here (HU #36).
     organized: organize::Organized,
     renaming: rename::Renaming,
+    deletion: delete_dialog::Deletion,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -715,6 +719,7 @@ impl App {
             attention: sidebar::Attention::default(),
             organized: organize::Organized::default(),
             renaming: rename::Renaming::default(),
+            deletion: delete_dialog::Deletion::default(),
         }
     }
 
@@ -788,11 +793,13 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            message if self.deletion.ignores(&message) => {}
             // Shortcuts of what is behind the question.
             Message::NewConversation | Message::ToggleTerminal | Message::ToggleSidebar
-                if self.close.is_some() => {}
+                if self.has_dialog() => {}
             Message::SidebarLoaded(Ok(mut sidebar)) => {
                 self.renaming.apply(&mut sidebar);
+                self.deletion.apply(&mut sidebar);
                 self.attention.load(&sidebar);
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
@@ -838,6 +845,9 @@ impl App {
             Message::Edit(action) => self.composer.perform(action),
             Message::Send => return self.send(),
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
+            Message::Escape if self.deletion.has_dialog() => {
+                return self.delete(delete_dialog::Event::Cancel);
+            }
             Message::Escape => {
                 if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
                     return self.handle(cancel);
@@ -953,20 +963,9 @@ impl App {
             }
             Message::Responded { error: None, .. } => {}
             Message::SelectProject(project_id) => self.selected_project = project_id,
-            // Back to the draft, with its text and its repo. An untouched one starts again, to
-            // suggest the repo used last now.
             Message::NewConversation => {
                 if self.core.is_some() {
-                    self.screen = Screen::Chat;
-                    self.keep_unsent();
-                    self.leave_chat();
-                    self.composer = self.unsent.remove(&None).unwrap_or_default();
-                    self.notice = None;
-                    let draft = self.draft.get_or_insert_default();
-                    if !draft.chosen && self.composer.text().trim().is_empty() {
-                        *draft = Draft::default();
-                        return self.suggest_repository();
-                    }
+                    return self.open_draft();
                 }
             }
             Message::PickRepository => {
@@ -1248,6 +1247,7 @@ impl App {
             Message::ToggleWorking => self.attention.toggle_working(),
             Message::Organize(event) => return self.organize(event),
             Message::Rename(event) => return self.rename(event),
+            Message::Delete(event) => return self.delete(event),
             Message::SeenStored => {
                 self.attention.stored();
                 if self.closing {
@@ -1428,17 +1428,24 @@ impl App {
             self.given_back = false;
         }
         self.close = Some(close_dialog::Step::Asking);
-        // Esc and the rest of the keys are for the question.
-        for session in self.terminals.values_mut() {
-            session.set_focused(false);
-        }
-        let unfocus = iced::advanced::widget::operate(
-            iced::advanced::widget::operation::focusable::unfocus(),
-        );
+        let unfocus = self.release_keyboard();
         let show = self
             .window_id
             .map_or_else(Task::none, instance::bring_to_front);
         Task::batch([unfocus, show])
+    }
+
+    /// Whether a question about closing or deleting covers the window.
+    fn has_dialog(&self) -> bool {
+        self.close.is_some() || self.deletion.has_dialog()
+    }
+
+    /// Esc and the rest of the keys are for the question that opens.
+    fn release_keyboard(&mut self) -> Task<Message> {
+        for session in self.terminals.values_mut() {
+            session.set_focused(false);
+        }
+        iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
     }
 
     /// Exits once the pending writes end.
@@ -1455,7 +1462,10 @@ impl App {
 
     /// Whether something about the threads is being written.
     fn is_storing(&self) -> bool {
-        self.attention.is_storing() || self.organized.is_storing() || self.renaming.is_storing()
+        self.attention.is_storing()
+            || self.organized.is_storing()
+            || self.renaming.is_storing()
+            || self.deletion.is_deleting()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1543,6 +1553,22 @@ impl App {
         self.chat
             .as_ref()
             .is_none_or(|chat| chat.messages.is_empty() && !self.is_running())
+    }
+
+    /// Back to the draft, with its text and its repo. An untouched one starts again, to suggest the
+    /// repo used last now.
+    fn open_draft(&mut self) -> Task<Message> {
+        self.screen = Screen::Chat;
+        self.keep_unsent();
+        self.leave_chat();
+        self.composer = self.unsent.remove(&None).unwrap_or_default();
+        self.notice = None;
+        let draft = self.draft.get_or_insert_default();
+        if !draft.chosen && self.composer.text().trim().is_empty() {
+            *draft = Draft::default();
+            return self.suggest_repository();
+        }
+        Task::none()
     }
 
     /// Keeps what is typed in the message field for when its conversation or the draft is shown
@@ -1930,7 +1956,8 @@ impl App {
             .height(Fill);
         let dialog = self
             .close
-            .map(|step| close_dialog::view(p, step, self.working()));
+            .map(|step| close_dialog::view(p, step, self.working()))
+            .or_else(|| self.delete_view());
         paste_dialog::over(content.into(), dialog)
     }
 

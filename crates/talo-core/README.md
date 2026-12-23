@@ -115,6 +115,10 @@ not pinned and has no `unseen` result; put back without `seen_until`, it has the
 message sent in it puts it back, with everything before as seen. None of this is activity
 (`updated_at`), nor is `core.rename_conversation`.
 
+`core.delete_conversation(id)` deletes a thread and its messages for good, not the agent's own
+session. It fails with `busy` while the agent works or waits for an answer. A message on its way
+either began before, and the thread stays, or fails without reaching the agent.
+
 ## Data folder
 
 `Core::initialize` marks every streaming reply as interrupted, so only one process at a time may

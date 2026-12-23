@@ -151,6 +151,24 @@ impl AgentService {
         self.adapter().name()
     }
 
+    /// The agent of a conversation by the name to show, from its
+    /// [`agent_id`](crate::models::Conversation::agent_id); without one, that of new ones.
+    pub fn name_of(&self, agent_id: Option<&str>) -> &'static str {
+        let agent = |id| self.adapters.iter().find(|agent| agent.provider() == id);
+        agent_id.and_then(agent).unwrap_or(self.adapter()).name()
+    }
+
+    /// Deletes a conversation and its messages, for good; not while its agent works or waits for an
+    /// answer (`busy`). No run begins meanwhile: a message on its way finds no conversation.
+    pub async fn delete_conversation(&self, conversation_id: String) -> AppResult<()> {
+        let runs = self.runs.lock().await;
+        if runs.contains_key(&conversation_id) {
+            return Err(AppError::new("busy", "Thread already has an active run"));
+        }
+        self.storage(move |db| persistence::delete_conversation(&db, conversation_id))
+            .await
+    }
+
     /// The conversation's session and its agent.
     async fn linked(
         &self,

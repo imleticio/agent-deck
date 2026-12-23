@@ -53,6 +53,12 @@ impl Renaming {
         !self.storing.is_empty()
     }
 
+    pub(crate) fn forget(&mut self, id: &str) {
+        self.field.take_if(|field| field.id == id);
+        self.storing.remove(id);
+        self.titles.remove(id);
+    }
+
     /// Puts the new titles in a list just loaded.
     pub(crate) fn apply(&self, sidebar: &mut Sidebar) {
         for conversation in sidebar.conversations_mut() {
@@ -204,7 +210,7 @@ impl App {
             .padding([4, 8])
             .style(styles::ghost(p))
             .on_press(Message::Rename(Event::Start));
-        container(row![rename].spacing(4)).id("thread-actions").into()
+        container(row![rename, self.delete_button()].spacing(4)).id("thread-actions").into()
     }
 }
 

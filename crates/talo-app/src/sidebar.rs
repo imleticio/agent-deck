@@ -188,6 +188,12 @@ impl Attention {
         self.unseen.insert(id.to_owned(), unseen);
     }
 
+    pub(crate) fn forget(&mut self, id: &str) {
+        self.unseen.remove(id);
+        self.questions.remove(id);
+        self.active.remove(id);
+    }
+
     fn touch(&mut self, id: &str) {
         self.active.insert(id.to_owned(), SystemTime::now());
     }

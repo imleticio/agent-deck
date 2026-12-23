@@ -350,6 +350,26 @@ pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::
     }
 }
 
+/// The button that deletes something: `destructive`, at half opacity when disabled.
+pub fn danger(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let background = match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                mix(p.background, p.destructive, 0.9)
+            }
+            button::Status::Active => p.destructive,
+            button::Status::Disabled => mix(p.background, p.destructive, 0.5),
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: Color::WHITE,
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// The round send button: a 32 px `foreground` circle with a `background` glyph, faded when
 /// disabled.
 pub fn send(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
