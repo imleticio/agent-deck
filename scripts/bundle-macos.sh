@@ -16,12 +16,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 sources=crates/talo-app/macos
 
 # --target-dir: the one of the environment or of the user's configuration would be another folder.
-cargo build --release --locked --package talo-app --bin agent-deck --target-dir target
+messages=$(cargo build --release --locked --package talo-app --bin agent-deck --target-dir target \
+  --message-format=json-render-diagnostics)
+# Cargo says where the program is: with a target chosen (CARGO_BUILD_TARGET, or build.target in the
+# configuration) it is not target/release, and an old one may be there.
+built=$(sed -n 's/^{"reason":"compiler-artifact",.*"executable":"\([^"]*\)".*/\1/p' <<<"$messages")
+[ -n "$built" ] || fail "cargo does not say where the program is"
+[ "$(wc -l <<<"$built")" -eq 1 ] || fail "several programs were built, choose one target: $built"
 # …#talo-app@0.1.0, or …/talo-app#0.1.0
 version=$(cargo pkgid --package talo-app)
 version=${version##*[#@]}
 
 # In the same volume, so moving it is one step.
+mkdir -p target/release
 stage=$(mktemp -d target/release/.agent-deck.XXXXXX)
 clean() {
   # Cut between the two moves: the previous one goes back.
@@ -37,7 +44,7 @@ new="$stage/agent-deck.app"
 program="$new/Contents/MacOS/agent-deck"
 plist="$new/Contents/Info.plist"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
-cp target/release/agent-deck "$program"
+cp "$built" "$program"
 cp "$sources/icon.icns" LICENSE THIRD_PARTY_NOTICES "$new/Contents/Resources/"
 cp "$sources/Info.plist" "$plist"
 

@@ -11,8 +11,15 @@ use tempfile::{TempDir, tempdir};
 
 const APP: &str = "target/release/agent-deck.app";
 
-/// What `cargo build` does; `$1` to `$9` are its arguments.
-const BUILDS: &str = "mkdir -p target/release && cp \"$BUILT\" target/release/agent-deck";
+/// What `cargo build` does: it says where the program is, among other things, and that is another
+/// folder if a target is chosen, by this variable or by the user's configuration.
+const BUILDS: &str = r#"
+    to="$PWD/target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
+    mkdir -p "$to" && cp "$BUILT" "$to/agent-deck" || exit 1
+    echo '{"reason":"compiler-artifact","target":{"name":"talo_app"},"executable":null}'
+    echo '{"reason":"compiler-artifact","target":{"name":"agent-deck"},"executable":"'"$to"'/agent-deck","fresh":false}'
+    echo '{"reason":"build-finished","success":true}'
+"#;
 
 struct Repository {
     folder: TempDir,
@@ -61,13 +68,18 @@ impl Repository {
 
     /// Runs it from another folder.
     fn bundle(&self) -> Output {
+        self.script().output().unwrap()
+    }
+
+    fn script(&self) -> Command {
         let path = format!("{}:/usr/bin:/bin", self.bin.path().display());
-        Command::new(self.folder.path().join("scripts/bundle-macos.sh"))
+        let mut script = Command::new(self.folder.path().join("scripts/bundle-macos.sh"));
+        script
             .current_dir("/")
             .env("PATH", path)
             .env("BUILT", env!("CARGO_BIN_EXE_agent-deck"))
-            .output()
-            .unwrap()
+            .env_remove("CARGO_BUILD_TARGET");
+        script
     }
 
     fn app(&self) -> PathBuf {
@@ -178,10 +190,49 @@ fn ca1_a_failure_while_it_is_put_together_leaves_no_bundle() {
     assert!(!repository.bundle().status.success());
     assert_eq!(repository.release(), ["agent-deck"]);
     // Nor a program that is not one.
-    let repository =
-        Repository::new("mkdir -p target/release && echo no > target/release/agent-deck");
+    let repository = Repository::new(&format!("{BUILDS} echo no > target/release/agent-deck"));
     assert!(!repository.bundle().status.success());
     assert_eq!(repository.release(), ["agent-deck"]);
+}
+
+/// With a target chosen, `target/release` has the program of another day, if any.
+#[test]
+fn ca1_the_program_is_the_one_just_built() {
+    let repository = Repository::new(BUILDS);
+    let bundle = || {
+        let mut script = repository.script();
+        script.env("CARGO_BUILD_TARGET", "some-mac");
+        let output = script.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let run = Command::new(repository.app().join("Contents/MacOS/agent-deck"))
+            .env("TALO_DATA_DIR", "/no/such/folder")
+            .output();
+        assert_eq!(run.unwrap().status.code(), Some(2), "it is another one");
+    };
+    // A Mac program too: nothing else would tell it is not the one.
+    let old = repository.folder.path().join("target/release/agent-deck");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::copy("/usr/bin/true", &old).unwrap();
+    bundle();
+    fs::remove_file(old).unwrap();
+    bundle();
+    assert_eq!(repository.release(), ["agent-deck.app"]);
+}
+
+/// Neither one nor several are guessed.
+#[test]
+fn ca1_without_one_program_built_there_is_no_bundle() {
+    for build in [
+        "true",
+        &format!("{BUILDS} CARGO_BUILD_TARGET=other; {BUILDS}"),
+    ] {
+        let repository = Repository::new(build);
+        let output = repository.bundle();
+        assert!(!output.status.success());
+        assert!(!repository.app().exists());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("bundle-macos.sh: "), "{error}");
+    }
 }
 
 #[test]
