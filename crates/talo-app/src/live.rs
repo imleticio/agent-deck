@@ -107,6 +107,19 @@ impl Chat {
         self.release();
     }
 
+    /// Shows `error`, or none, in place of the last one.
+    pub(crate) fn set_error(&mut self, error: Option<String>) {
+        self.error = error;
+        self.live.load_failed = false;
+    }
+
+    /// Shows `error` unless there is one that says more: any but a failed load.
+    pub(crate) fn add_error(&mut self, error: String) {
+        if self.error.is_none() || self.live.load_failed {
+            self.set_error(Some(error));
+        }
+    }
+
     /// The history could not be loaded. The error of a message says more than this one.
     pub(crate) fn load_failed(&mut self, error: String) {
         if self.error.is_none() {
@@ -119,10 +132,9 @@ impl Chat {
     pub(crate) fn sent(&mut self) {
         self.live.loaded = true;
         self.live.reply = None;
-        self.live.load_failed = false;
         self.live.answered.clear();
         self.clear_turn();
-        self.error = None;
+        self.set_error(None);
     }
 
     /// Its run ended: nothing waits for an answer, and nothing changes its reply.

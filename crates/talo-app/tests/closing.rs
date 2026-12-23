@@ -5,11 +5,12 @@ mod common;
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
+use common::boot;
 use common::claude::{chats, fake, finish, open, outputs, pull_until, send, start};
-use common::{boot, run};
 use iced::futures::StreamExt;
-use iced::futures::stream::BoxStream;
+use iced::futures::stream::{BoxStream, select_all};
 use iced::window::Id;
 use iced_test::simulator;
 use talo_app::{App, Message, close_dialog};
@@ -57,18 +58,39 @@ async fn alone() -> tokio::sync::MutexGuard<'static, ()> {
     ALONE.lock().await
 }
 
-/// Lets the runs go on, as iced does; the app does not hear of them.
-fn drive(sending: Vec<BoxStream<'static, Message>>) {
-    for sending in sending {
-        tokio::spawn(sending.for_each(|_| async {}));
-    }
+/// Runs everything at once, as iced does, until the app exits.
+async fn until_exit(app: &mut App, tasks: Vec<BoxStream<'static, Message>>) {
+    let mut tasks = select_all(tasks);
+    let exit = async {
+        while !app.exiting() {
+            let message = tasks.next().await.expect("something makes it exit");
+            tasks.push(outputs(app.update(message)));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), exit)
+        .await
+        .expect("it exits");
 }
 
 /// Stops what is left, so no process outlives its test.
 async fn end(mut working: Working) {
-    drive(working.sending);
     let stop = working.app.update(Message::StopAndClose);
-    run(&mut working.app, stop).await;
+    working.sending.push(outputs(stop));
+    until_exit(&mut working.app, working.sending).await;
+}
+
+/// The thread's texts and statuses after the app starts again on `dir`.
+async fn reopened(dir: &TempDir, title: &str) -> Vec<(String, MessageStatus)> {
+    let mut app = boot(dir.path().to_path_buf()).await;
+    let chats = app.sidebar().recent_chats();
+    let chat = chats.iter().find(|chat| chat.title == title);
+    let id = chat.expect("the thread is there").id.clone();
+    open(&mut app, &id).await;
+    let messages = &app.chat().unwrap().messages;
+    messages
+        .iter()
+        .map(|message| (message.content.clone(), message.status))
+        .collect()
 }
 
 fn alive(pid: &str) -> bool {
@@ -173,7 +195,7 @@ async fn ca7_it_closes_when_the_last_agent_ends_while_it_asks() {
 }
 
 /// Each agent has a command that ignores every polite signal. The app closes when the processes are
-/// gone, even if it has not heard of the end of each reply.
+/// gone.
 #[tokio::test]
 async fn ca8_stop_and_close_leaves_no_process_and_the_replies_interrupted() {
     let _alone = alone().await;
@@ -186,7 +208,7 @@ async fn ca8_stop_and_close_leaves_no_process_and_the_replies_interrupted() {
     let mut screen = simulator(working.app.view());
     screen.click("Stop and Close").unwrap();
     let message = screen.into_messages().next().expect("it is a button");
-    let mut stopping = outputs(working.app.update(message));
+    let stopping = outputs(working.app.update(message));
     assert!(shows(&working.app, "Stopping…"));
     // Too late to go back, or to close by another way.
     send(&mut working.app, Message::Escape).await;
@@ -194,13 +216,10 @@ async fn ca8_stop_and_close_leaves_no_process_and_the_replies_interrupted() {
     assert!(shows(&working.app, "2 agents are still working"));
     assert!(!working.app.exiting());
 
-    drive(std::mem::take(&mut working.sending));
-    while let Some(message) = stopping.next().await {
-        assert!(matches!(message, Message::AgentsStopped));
-        send(&mut working.app, message).await;
-    }
+    let mut tasks = std::mem::take(&mut working.sending);
+    tasks.push(stopping);
+    until_exit(&mut working.app, tasks).await;
 
-    assert!(working.app.exiting());
     let left: Vec<_> = started.iter().filter(|pid| alive(pid)).collect();
     assert!(left.is_empty(), "still there: {left:?}");
 
@@ -214,6 +233,179 @@ async fn ca8_stop_and_close_leaves_no_process_and_the_replies_interrupted() {
         assert_eq!(reply.status, MessageStatus::Interrupted);
         assert!(shows(&app, "Interrupted"));
     }
+}
+
+/// Makes `claude --version` never answer, until it is dropped.
+struct Slow;
+
+impl Slow {
+    fn new() -> Self {
+        std::fs::write(fake().join("slow"), "").unwrap();
+        Self
+    }
+}
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(fake().join("slow"));
+    }
+}
+
+fn kept(text: &str) -> Vec<(String, MessageStatus)> {
+    vec![
+        (text.to_owned(), MessageStatus::Completed),
+        (String::new(), MessageStatus::Interrupted),
+    ]
+}
+
+#[tokio::test]
+async fn ca8_a_message_claude_has_not_taken_yet_is_there_after_a_restart() {
+    let _alone = alone().await;
+    let (dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    let slow = Slow::new();
+    let before = pids().len();
+    let mut sending = start(&mut app, "no me pierdas");
+    // It is asking for `claude`'s version.
+    while pids().len() == before {
+        let wait = tokio::time::timeout(Duration::from_millis(10), sending.next());
+        assert!(wait.await.is_err(), "nothing is told yet");
+    }
+    close(&mut app).await;
+    let stop = outputs(app.update(Message::StopAndClose));
+    until_exit(&mut app, vec![sending, stop]).await;
+    drop(slow);
+
+    assert!(pids()[before..].iter().all(|pid| !alive(pid)));
+    drop(app);
+    assert_eq!(reopened(&dir, "A").await, kept("no me pierdas"));
+}
+
+/// The thread of a new message is created while the agents stop, before and after they did.
+#[tokio::test]
+async fn ca8_a_new_thread_created_while_it_stops_is_there_after_a_restart() {
+    let _alone = alone().await;
+    for stopped_first in [false, true] {
+        let (dir, mut app, ids) = chats(&["A"]).await;
+        open(&mut app, &ids[0]).await;
+        let mut sending = start(&mut app, "lento");
+        for message in pull_until(&mut sending, |text| text.contains("Delta")).await {
+            let _ = app.update(message);
+        }
+        send(&mut app, Message::NewConversation).await;
+        let mut creating = start(&mut app, "no me pierdas");
+        let created = creating.next().await.unwrap();
+        assert!(matches!(created, Message::ConversationCreated(Ok(_))));
+
+        close(&mut app).await;
+        assert!(shows(&app, "2 agents are still working"));
+        let mut tasks = vec![outputs(app.update(Message::StopAndClose))];
+        if stopped_first {
+            tasks.push(sending);
+            let mut all = select_all(std::mem::take(&mut tasks));
+            loop {
+                let message = all.next().await.unwrap();
+                let stopped = matches!(message, Message::AgentsStopped);
+                let task = outputs(app.update(message));
+                if stopped {
+                    tasks.push(task);
+                    tasks.push(all.boxed());
+                    break;
+                }
+                all.push(task);
+            }
+            assert!(!app.exiting(), "a message is not saved yet");
+        } else {
+            tasks.push(sending);
+        }
+        tasks.push(outputs(app.update(created)));
+        until_exit(&mut app, tasks).await;
+
+        drop(app);
+        assert_eq!(reopened(&dir, "no me pierdas").await, kept("no me pierdas"));
+    }
+}
+
+/// A thread that is being created has a message to run: closing asks too.
+#[tokio::test]
+async fn ca7_a_new_thread_that_is_being_created_counts() {
+    let _alone = alone().await;
+    let (_dir, mut app, _) = chats(&[]).await;
+    let creating = start(&mut app, "hola");
+    close(&mut app).await;
+    assert!(!app.exiting());
+    assert!(shows(&app, "1 agent is still working"));
+    let stop = outputs(app.update(Message::StopAndClose));
+    until_exit(&mut app, vec![creating, stop]).await;
+}
+
+/// Its text goes back to the field, so the app does not close with it.
+#[tokio::test]
+async fn ca7_it_does_not_close_when_the_last_agent_fails_while_it_asks() {
+    let _alone = alone().await;
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    let sending = start(&mut app, "muere");
+    close(&mut app).await;
+    finish(&mut app, sending).await;
+    assert!(!app.exiting());
+    assert!(!shows(&app, "Stop and Close"));
+    assert!(app.chat().unwrap().error.is_some());
+    assert_eq!(app.composer_text().trim(), "muere");
+}
+
+/// Every reply ended, but what the agents left is still being stopped: quitting has to wait.
+#[tokio::test]
+async fn ca8_quitting_again_waits_until_the_agents_are_stopped() {
+    let _alone = alone().await;
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    assert!(!app.is_busy());
+    open(&mut app, &ids[0]).await;
+    let mut sending = start(&mut app, "lento");
+    for message in pull_until(&mut sending, |text| text.contains("Delta")).await {
+        let _ = app.update(message);
+    }
+    close(&mut app).await;
+    let stopping = outputs(app.update(Message::StopAndClose));
+    let ended = Message::Finished {
+        conversation_id: ids[0].clone(),
+        error: None,
+    };
+    let _ = app.update(ended);
+    assert!(app.is_busy());
+    send(&mut app, Message::QuitRequested).await;
+    assert!(!app.exiting());
+    until_exit(&mut app, vec![stopping, sending]).await;
+}
+
+/// iced's `gain_focus` does nothing in a hidden app, so the question must not depend on it.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn ca7_the_question_brings_the_window_to_the_front_also_when_the_app_is_hidden() {
+    use iced_runtime::window::Action as Window;
+
+    let _alone = alone().await;
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    let _ = app.update(Message::WindowOpened(Id::unique()));
+    open(&mut app, &ids[0]).await;
+    let sending = start(&mut app, "hola");
+    let task = app.update(Message::QuitRequested);
+    let mut actions = iced_runtime::task::into_stream(task).unwrap();
+    let mut asked = Vec::new();
+    // The native call has no window to run on here, so its task does not end.
+    while let Some(Some(action)) = iced::futures::FutureExt::now_or_never(actions.next()) {
+        if let iced_runtime::Action::Window(action) = action {
+            asked.push(match action {
+                Window::Run(..) => "native",
+                Window::GainFocus(_) => "gain_focus",
+                _ => "other",
+            });
+        }
+    }
+    assert_eq!(asked, ["native"]);
+    drop(actions);
+    send(&mut app, Message::Escape).await;
+    finish(&mut app, sending).await;
 }
 
 fn pids() -> Vec<String> {

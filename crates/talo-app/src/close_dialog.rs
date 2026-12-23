@@ -19,6 +19,8 @@ pub(crate) enum Step {
     Asking,
     /// This many agents are being stopped; there is no way back.
     Stopping(usize),
+    /// They are stopped; it exits when it hears that their messages are saved.
+    Stopped(usize),
 }
 
 /// `1 agent is still working`, or `2 agents are still working`.
@@ -34,7 +36,7 @@ pub fn title(agents: usize) -> String {
 pub(crate) fn view<'a>(p: &'static Palette, step: Step, running: usize) -> Element<'a, Message> {
     let (agents, confirm, enabled) = match step {
         Step::Asking => (running, CONFIRM, true),
-        Step::Stopping(agents) => (agents, STOPPING, false),
+        Step::Stopping(agents) | Step::Stopped(agents) => (agents, STOPPING, false),
     };
     let choice = |label, message| {
         button(text(label).size(13))

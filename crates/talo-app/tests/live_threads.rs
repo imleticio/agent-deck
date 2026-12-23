@@ -383,3 +383,64 @@ async fn ca5_a_thread_that_waits_for_an_approval_is_not_a_failed_one() {
     run(&mut app, stop).await;
     finish(&mut app, sending).await;
 }
+
+fn not_loaded(thread: &str) -> Message {
+    Message::MessagesLoaded {
+        conversation_id: thread.to_owned(),
+        result: Err("Could not load the messages: disk".into()),
+    }
+}
+
+fn failed(thread: &str) -> Message {
+    Message::Finished {
+        conversation_id: thread.to_owned(),
+        error: Some("boom".into()),
+    }
+}
+
+/// The history fails to load while the reply runs, and then the reply fails: the next history,
+/// that does load, clears only the first error.
+#[tokio::test]
+async fn ca4_an_error_after_a_failed_load_stays_until_the_next_message() {
+    for open_meanwhile in [true, false] {
+        let (_dir, mut app, ids) = chats(&["A", "B"]).await;
+        open(&mut app, &ids[0]).await;
+        let _sending = start(&mut app, "hola");
+        if !open_meanwhile {
+            open(&mut app, &ids[1]).await;
+        }
+        let _ = app.update(not_loaded(&ids[0]));
+        send(&mut app, failed(&ids[0])).await;
+        if !open_meanwhile {
+            open(&mut app, &ids[0]).await;
+        }
+        assert_eq!(
+            app.chat().unwrap().error.as_deref(),
+            Some("Could not send the message: boom"),
+            "open: {open_meanwhile}"
+        );
+    }
+}
+
+/// An answer that fails says less than the reply that failed, and more than a failed load.
+#[tokio::test]
+async fn ca4_an_answer_that_fails_late_does_not_replace_the_error_of_the_reply() {
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    let unanswered = || Message::Responded {
+        conversation_id: ids[0].clone(),
+        error: Some("gone".into()),
+    };
+    let _ = app.update(not_loaded(&ids[0]));
+    let _ = app.update(unanswered());
+    let answer = "The answer did not reach the agent: gone";
+    assert_eq!(app.chat().unwrap().error.as_deref(), Some(answer));
+
+    let _sending = start(&mut app, "hola");
+    send(&mut app, failed(&ids[0])).await;
+    let _ = app.update(unanswered());
+    assert_eq!(
+        app.chat().unwrap().error.as_deref(),
+        Some("Could not send the message: boom")
+    );
+}

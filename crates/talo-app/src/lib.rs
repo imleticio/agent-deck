@@ -139,6 +139,9 @@ pub enum Body<'a> {
 /// waits for the next [`Message::FlushMarkdown`] tick ([`MARKDOWN_FLUSH`]) or the end of the run.
 pub const REPARSE_BYTES: usize = 256;
 
+/// How long the app waits, once its agents are stopped, to hear that every message is saved.
+const LAST_WORDS: Duration = Duration::from_secs(3);
+
 /// How often [`App::subscription`] flushes a reply's unparsed tail while there is one.
 pub const MARKDOWN_FLUSH: Duration = Duration::from_millis(50);
 
@@ -399,6 +402,8 @@ pub enum Message {
     StopAndClose,
     /// No agent is left running.
     AgentsStopped,
+    /// The end of some reply was not heard of in [`LAST_WORDS`]: exit without it.
+    WaitedEnough,
     /// The background image was decoded for the haze (or why it could not be).
     HazeSource {
         path: String,
@@ -700,7 +705,7 @@ impl App {
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
         }
-        quit::set_busy(!self.running.is_empty() || self.unsaved || self.saving);
+        quit::set_busy(self.is_busy());
         let haze = self.request_haze();
         if haze.is_empty() {
             task
@@ -808,21 +813,14 @@ impl App {
                 error,
             } => {
                 let sent = self.running.remove(&conversation_id);
-                let close = if self.close == Some(close_dialog::Step::Asking)
-                    && self.running.is_empty()
-                {
-                    // Nothing is left to ask about.
-                    self.request_close()
-                } else {
-                    Task::none()
-                };
+                let close = self.agent_ended(error.is_some());
                 if let (Some(_), Some(sent)) = (&error, sent) {
                     self.give_back(Some(&conversation_id), &sent);
                 }
                 let error = error.map(|error| format!("Could not send the message: {error}"));
                 if let Some(chat) = self.chat_mut(&conversation_id) {
                     chat.ended();
-                    chat.error = error;
+                    chat.set_error(error);
                 }
                 if self.selected() == Some(conversation_id.as_str()) {
                     // Show what was saved, not what was streamed.
@@ -839,8 +837,7 @@ impl App {
             } => {
                 if let Some(chat) = self.chat_mut(&conversation_id) {
                     // It may have failed meanwhile: that error says more.
-                    chat.error
-                        .get_or_insert_with(|| format!("Could not stop: {error}"));
+                    chat.add_error(format!("Could not stop: {error}"));
                 }
             }
             Message::Cancelled { error: None, .. } => {}
@@ -884,7 +881,8 @@ impl App {
                 error: Some(error),
             } => {
                 if let Some(chat) = self.chat_mut(&conversation_id) {
-                    chat.error = Some(format!("The answer did not reach the agent: {error}"));
+                    // As above.
+                    chat.add_error(format!("The answer did not reach the agent: {error}"));
                 }
             }
             Message::Responded { error: None, .. } => {}
@@ -989,6 +987,7 @@ impl App {
                 if let Some(sent) = self.creating.take() {
                     self.give_back(None, &sent);
                 }
+                return self.agent_ended(true);
             }
             Message::ToggleTerminal => {
                 if self.chat.is_none() {
@@ -1166,7 +1165,7 @@ impl App {
                 if self.close != Some(close_dialog::Step::Asking) {
                     return Task::none();
                 }
-                self.close = Some(close_dialog::Step::Stopping(self.running.len()));
+                self.close = Some(close_dialog::Step::Stopping(self.working()));
                 let core = self.core.clone();
                 return Task::perform(
                     async move {
@@ -1177,7 +1176,19 @@ impl App {
                     |()| Message::AgentsStopped,
                 );
             }
-            Message::AgentsStopped => return self.leave(),
+            Message::AgentsStopped => {
+                if let Some(close_dialog::Step::Stopping(agents)) = self.close {
+                    self.close = Some(close_dialog::Step::Stopped(agents));
+                }
+                if self.working() == 0 {
+                    return self.leave();
+                }
+                // Each one ends at once now, unless something is stuck.
+                return Task::perform(off_thread(|| std::thread::sleep(LAST_WORDS)), |_| {
+                    Message::WaitedEnough
+                });
+            }
+            Message::WaitedEnough => return self.leave(),
             Message::HazeSource { path, result } => {
                 if self.haze_decoding.as_ref() == Some(&path) {
                     self.haze_decoding = None;
@@ -1283,9 +1294,39 @@ impl App {
         )
     }
 
+    /// Whether ending the process now would cut something: it closes by [`App::update`] instead.
+    pub fn is_busy(&self) -> bool {
+        self.working() > 0 || self.close.is_some() || self.unsaved || self.saving
+    }
+
+    /// The agents at work, with the one whose thread is being created.
+    fn working(&self) -> usize {
+        self.running.len() + usize::from(self.creating.is_some())
+    }
+
+    /// Goes on with the closing, if there is one, when an agent ended or could not begin.
+    /// `given_back`: its message is in the field again, so the app stays open with it if it can.
+    fn agent_ended(&mut self, given_back: bool) -> Task<Message> {
+        match self.close {
+            Some(close_dialog::Step::Asking) if self.working() == 0 => {
+                // Nothing is left to ask about.
+                if given_back {
+                    self.close = None;
+                    return Task::none();
+                }
+                self.request_close()
+            }
+            Some(close_dialog::Step::Stopped(_)) if self.working() == 0 => self.leave(),
+            _ => Task::none(),
+        }
+    }
+
     /// Closes the app, or asks first if agents are running.
     fn request_close(&mut self) -> Task<Message> {
-        if matches!(self.close, Some(close_dialog::Step::Stopping(_))) {
+        if matches!(
+            self.close,
+            Some(close_dialog::Step::Stopping(_) | close_dialog::Step::Stopped(_))
+        ) {
             // `closing`: they are stopped, only a write was pending.
             return if self.closing {
                 self.leave()
@@ -1293,7 +1334,7 @@ impl App {
                 Task::none()
             };
         }
-        if self.running.is_empty() {
+        if self.working() == 0 {
             self.close = None;
             return self.leave();
         }
@@ -1306,12 +1347,9 @@ impl App {
         let unfocus = iced::advanced::widget::operate(
             iced::advanced::widget::operation::focusable::unfocus(),
         );
-        let show = self.window_id.map_or_else(Task::none, |id| {
-            Task::batch([
-                iced::window::minimize(id, false),
-                iced::window::gain_focus(id),
-            ])
-        });
+        let show = self
+            .window_id
+            .map_or_else(Task::none, instance::bring_to_front);
         Task::batch([unfocus, show])
     }
 
@@ -1781,7 +1819,7 @@ impl App {
             .height(Fill);
         let dialog = self
             .close
-            .map(|step| close_dialog::view(p, step, self.running.len()));
+            .map(|step| close_dialog::view(p, step, self.working()));
         paste_dialog::over(content.into(), dialog)
     }
 
@@ -2975,11 +3013,6 @@ fn run_agent(
                 files: Vec::new(),
                 skills: Vec::new(),
             });
-            // The first message of a conversation needs an agent session.
-            match core.agents().create_session(id.clone()).await {
-                Err(error) if error.kind != "constraint" => return Err(error),
-                _ => {}
-            }
             core.agents()
                 .send_with_context(id, content, None, context, move |update| {
                     let _ = events.unbounded_send(Message::Agent(update));

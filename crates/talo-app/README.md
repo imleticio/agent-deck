@@ -166,7 +166,8 @@ and uses dark. The colors, the state colors
   first if agents are running or wait for an approval: `2 agents are still working`,
   `Closing agent-deck stops them. Replies so far are kept.`, `Cancel` (or Esc) and `Stop and Close`,
   which stops them all, at most 10 seconds before it ends them by force, and leaves each reply
-  `Interrupted` with its text. If the last agent ends while it asks, the app closes. A pending
+  `Interrupted` with its text; a message its agent had not taken yet is kept too. If the last agent
+  ends while it asks, the app closes, unless it failed and gave its message back. A pending
   preference (a slider not released, or a write running) is written before the exit.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
   `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
