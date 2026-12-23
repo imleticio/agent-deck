@@ -3863,6 +3863,7 @@ dependencies = [
  "talo-terminal",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]

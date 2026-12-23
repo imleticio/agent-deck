@@ -526,6 +526,27 @@ pub fn range(p: &'static Palette) -> impl Fn(&Theme, slider::Status) -> slider::
     }
 }
 
+/// A button over the messages: opaque, with a border and a shadow.
+pub fn floating(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let base = composer_fill(p);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(if hovered { over(base, p.accent) } else { base }.into()),
+            text_color: p.foreground,
+            border: border::rounded(RADIUS_2XL)
+                .width(1)
+                .color(over(base, p.border)),
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: iced::Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            snap: true,
+        }
+    }
+}
+
 /// The haze preview: Talo's `rounded-xl border border-border bg-background`.
 pub fn preview(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {

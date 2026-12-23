@@ -32,11 +32,17 @@ pub enum Icon {
     Stop,
     /// Talo's `OpenCodeMark`: a chat linked to an OpenCode session.
     OpenCode,
+    /// `Copy`: copies a message or a code block.
+    Copy,
+    /// `Check`: it was copied.
+    Check,
+    /// `ArrowDown`: to the end of the messages.
+    ArrowDown,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 9] = [
+    pub const ALL: [Icon; 12] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -46,6 +52,9 @@ impl Icon {
         Icon::ArrowUp,
         Icon::Stop,
         Icon::OpenCode,
+        Icon::Copy,
+        Icon::Check,
+        Icon::ArrowDown,
     ];
 }
 
@@ -77,6 +86,9 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::ArrowUp => (asset!("arrow-up.svg"), Look::AsIs),
         Icon::Stop => (asset!("square.svg"), Look::Filled),
         Icon::OpenCode => (asset!("opencode-mark.svg"), Look::AsIs),
+        Icon::Copy => (asset!("copy.svg"), Look::AsIs),
+        Icon::Check => (asset!("check.svg"), Look::AsIs),
+        Icon::ArrowDown => (asset!("arrow-down.svg"), Look::AsIs),
     }
 }
 

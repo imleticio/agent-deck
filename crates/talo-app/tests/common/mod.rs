@@ -2,6 +2,8 @@
 // Each test binary uses only some of these helpers.
 #![allow(dead_code)]
 
+pub mod window;
+
 use std::path::PathBuf;
 
 use iced::Task;

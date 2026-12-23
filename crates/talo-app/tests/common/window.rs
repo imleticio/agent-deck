@@ -1,0 +1,229 @@
+//! A window kept between messages, without a screen: unlike `iced_test`'s `Simulator`, its widgets
+//! keep their state (the scroll), and widget operations and clipboard writes are carried out.
+
+use std::time::Duration;
+
+use iced::advanced::renderer::Headless;
+use iced::advanced::widget::operation::{Outcome, Scrollable, black_box};
+use iced::advanced::widget::{Id, Operation};
+use iced::futures::StreamExt;
+use iced::mouse::{self, ScrollDelta};
+use iced::{Event, Point, Rectangle, Size, Task, Vector};
+use iced_runtime::futures::BoxStream;
+use iced_runtime::user_interface::{Cache, UserInterface};
+use iced_runtime::{Action, clipboard};
+use iced_test::Selector;
+use iced_test::selector::Bounded;
+use talo_app::{App, Message};
+
+/// How long a task may stay silent before the window goes on without it.
+const SILENCE: Duration = Duration::from_millis(100);
+
+pub struct Window {
+    pub app: App,
+    pub copied: Vec<String>,
+    size: Size,
+    cache: Option<Cache>,
+    renderer: iced::Renderer,
+    /// Tasks still running (`Copied`'s timer).
+    running: Vec<BoxStream<Action<Message>>>,
+}
+
+impl Window {
+    pub async fn open(app: App, size: Size) -> Self {
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::Font::with_name("Fira Sans"),
+            16.0.into(),
+            None,
+        )
+        .await
+        .expect("a headless renderer");
+        let mut window = Self {
+            app,
+            copied: Vec::new(),
+            size,
+            cache: Some(Cache::default()),
+            renderer,
+            running: Vec::new(),
+        };
+        window.resize(size).await;
+        window
+    }
+
+    pub async fn resize(&mut self, size: Size) {
+        self.size = size;
+        let id = iced::window::Id::unique();
+        self.send(Message::WindowResized(id, size)).await;
+    }
+
+    pub async fn send(&mut self, message: Message) {
+        let task = self.app.update(message);
+        self.settle(task).await;
+    }
+
+    pub async fn wheel(&mut self, y: f32) {
+        let at = Point::new(self.size.width * 0.7, self.size.height * 0.3);
+        let event = mouse::Event::WheelScrolled {
+            delta: ScrollDelta::Pixels { x: 0.0, y },
+        };
+        let messages = self.frame(at, &[Event::Mouse(event)]);
+        self.send_all(messages).await;
+    }
+
+    pub async fn click(&mut self, at: Point) {
+        let events = [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ]
+        .map(Event::Mouse);
+        let messages = self.frame(at, &events);
+        self.send_all(messages).await;
+    }
+
+    /// Clicks what `selector` finds, which must be visible.
+    pub async fn press<S>(&mut self, selector: S)
+    where
+        S: Selector + Send,
+        S::Output: Bounded + Clone + Send,
+    {
+        let bounds = self.visible(selector).expect("it is visible");
+        self.click(bounds.center()).await;
+    }
+
+    /// Where on the window what `selector` finds is seen.
+    pub fn visible<S>(&mut self, selector: S) -> Option<Rectangle>
+    where
+        S: Selector + Send,
+        S::Output: Bounded + Clone + Send,
+    {
+        let mut find = selector.find();
+        self.operate(&mut black_box(&mut find));
+        match find.finish() {
+            Outcome::Some(found) => found?.visible_bounds(),
+            _ => None,
+        }
+    }
+
+    /// The offset of the messages, the height they are seen in, and their whole height.
+    pub fn scrolled(&mut self) -> (f32, f32, f32) {
+        let mut read = ReadScroll(None);
+        self.operate(&mut read);
+        read.0.expect("the messages are shown")
+    }
+
+    pub fn at_end(&mut self) -> bool {
+        let (offset, view, content) = self.scrolled();
+        (content - view - offset).abs() < 0.5
+    }
+
+    async fn send_all(&mut self, messages: Vec<Message>) {
+        for message in messages {
+            let task = self.app.update(message);
+            self.settle_task(task).await;
+        }
+        self.settle(Task::none()).await;
+    }
+
+    /// Runs `task` and draws until nothing new happens.
+    async fn settle(&mut self, task: Task<Message>) {
+        self.settle_task(task).await;
+        for _ in 0..20 {
+            let messages = self.frame(Point::new(-1.0, -1.0), &[]);
+            if messages.is_empty() {
+                return;
+            }
+            for message in messages {
+                let task = self.app.update(message);
+                self.settle_task(task).await;
+            }
+        }
+        panic!("the window never settles");
+    }
+
+    async fn settle_task(&mut self, task: Task<Message>) {
+        self.running.extend(iced_runtime::task::into_stream(task));
+        self.run_tasks(SILENCE).await;
+    }
+
+    /// Runs the pending tasks until each ends or is silent for `silence`.
+    async fn run_tasks(&mut self, silence: Duration) {
+        let mut waiting = Vec::new();
+        while let Some(mut stream) = self.running.pop() {
+            loop {
+                match tokio::time::timeout(silence, stream.next()).await {
+                    Err(_) => {
+                        waiting.push(stream);
+                        break;
+                    }
+                    Ok(None) => break,
+                    Ok(Some(Action::Output(message))) => {
+                        let task = self.app.update(message);
+                        self.running.extend(iced_runtime::task::into_stream(task));
+                    }
+                    Ok(Some(Action::Widget(mut operation))) => self.operate(&mut *operation),
+                    Ok(Some(Action::Clipboard(clipboard::Action::Write { contents, .. }))) => {
+                        self.copied.push(contents);
+                    }
+                    Ok(Some(_)) => {}
+                }
+            }
+        }
+        self.running = waiting;
+    }
+
+    /// Waits for the tasks left running.
+    pub async fn wait(&mut self, silence: Duration) {
+        self.run_tasks(silence).await;
+        self.settle(Task::none()).await;
+    }
+
+    fn frame(&mut self, cursor: Point, events: &[Event]) -> Vec<Message> {
+        let mut messages = Vec::new();
+        let cache = self.cache.take().expect("one frame at a time");
+        let mut screen =
+            UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+        let redraw = Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ));
+        for event in events.iter().chain([&redraw]) {
+            let _ = screen.update(
+                std::slice::from_ref(event),
+                mouse::Cursor::Available(cursor),
+                &mut self.renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+        }
+        self.cache = Some(screen.into_cache());
+        messages
+    }
+
+    fn operate(&mut self, operation: &mut dyn Operation) {
+        let cache = self.cache.take().expect("one frame at a time");
+        let mut screen =
+            UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+        screen.operate(&self.renderer, operation);
+        self.cache = Some(screen.into_cache());
+    }
+}
+
+struct ReadScroll(Option<(f32, f32, f32)>);
+
+impl Operation for ReadScroll {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&Id::new(talo_app::reading::SCROLL)) {
+            self.0 = Some((translation.y, bounds.height, content.height));
+        }
+    }
+}

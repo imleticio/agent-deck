@@ -5,6 +5,7 @@
 //! [`App::view`]. Every effect is a [`Task`] whose output goes back through `update`, so tests
 //! drive the app without opening a window.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -36,11 +37,13 @@ pub mod haze;
 pub mod icons;
 pub mod instance;
 pub mod paste_dialog;
+pub mod reading;
 pub mod startup;
 pub mod styles;
 pub mod title_bar;
 
 use icons::{Icon, icon};
+use reading::{CopyKey, block_code, copy_button};
 pub mod theme;
 
 /// The window's title.
@@ -338,8 +341,10 @@ pub enum Message {
     WindowOpened(iced::window::Id),
     /// [`glass::install`] returned: on an error the app falls back to the solid sidebar.
     GlassInstalled(Result<(), String>),
-    /// A click on a link in a reply. Links are not opened yet: it does nothing.
+    /// A click on a link in a reply: opens it in the browser if it is a web address.
     Link(markdown::Uri),
+    /// Scrolling, copying and links that could not be opened (HU #35).
+    Reading(reading::Event),
     /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
     FlushMarkdown,
     /// The sidebar's `Settings`: show the Settings screen in place of the chat.
@@ -535,6 +540,8 @@ pub struct App {
     /// Targets with a render running: one at a time each, so renders never pile up.
     haze_rendering: HashSet<haze::Target>,
     haze_renders: usize,
+    /// Following, copying from and opening the links of the open thread (HU #35).
+    reading: reading::Reading,
 }
 
 /// After an answer, another one is ignored this long: the next approval takes the place of the
@@ -632,6 +639,7 @@ impl App {
             haze_pending: HashSet::new(),
             haze_rendering: HashSet::new(),
             haze_renders: 0,
+            reading: reading::Reading::default(),
         }
     }
 
@@ -671,7 +679,11 @@ impl App {
 
     /// Handles `message`, then starts what the haze needs for the new state ([`App::haze_key`]).
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.handle(message);
+        let place = self.thread_place();
+        let mut task = self.handle(message);
+        if self.thread_place().is_some_and(|now| Some(now) != place) {
+            task = Task::batch([task, self.restore_reading()]);
+        }
         let haze = self.request_haze();
         if haze.is_empty() {
             task
@@ -1017,7 +1029,9 @@ impl App {
                     .map_or_else(Task::none, iced::window::toggle_maximize);
             }
             Message::Startup(message) => return self.handle_startup(message),
-            Message::Link(_) | Message::GlassInstalled(Ok(())) => {}
+            Message::Link(link) => return self.open_link(&link),
+            Message::Reading(event) => return self.read(event),
+            Message::GlassInstalled(Ok(())) => {}
             Message::GlassInstalled(Err(reason)) => {
                 eprintln!("{}", glass::failure(&reason));
                 self.backdrop = glass::Backdrop::Solid;
@@ -1399,10 +1413,11 @@ impl App {
             error: None,
             markdown: Vec::new(),
         });
+        let end = self.reading.open();
         if self.terminal_visible {
-            self.show_terminal(false)
+            Task::batch([end, self.show_terminal(false)])
         } else {
-            Task::none()
+            end
         }
     }
 
@@ -1548,8 +1563,9 @@ impl App {
         chat.activity.clear();
         chat.tool_lines.clear();
         chat.error = None;
+        let end = self.reading.go_to_end();
         self.running.insert(id.clone(), content.clone());
-        Task::stream(run_agent(core, id, content, directory))
+        Task::batch([end, Task::stream(run_agent(core, id, content, directory))])
     }
 
     /// Window shortcuts ([`shortcut`]) for keys no widget captured; the message field maps its own.
@@ -1986,20 +2002,24 @@ impl App {
         );
 
         let mut bottom = column![].spacing(12);
-        for banner in banners.into_iter().chain(chat.error.as_deref()) {
+        for banner in banners
+            .into_iter()
+            .chain(chat.error.as_deref())
+            .chain(self.reading.link_error())
+        {
             bottom = bottom.push(banner_view(p, banner));
         }
         bottom = bottom.extend(self.approval_view(&chat.conversation.id));
         bottom = bottom.push(self.composer_view());
         column![
-            scrollable(centered(container(messages).id("messages").padding(Padding {
-                top: 12.0,
-                right: 0.0,
-                bottom: 24.0,
-                left: 0.0,
-            })))
-            .style(styles::scrollbar(p))
-            .height(Fill),
+            self.scroll_view(centered(container(messages).id("messages").padding(
+                Padding {
+                    top: 12.0,
+                    right: 0.0,
+                    bottom: 24.0,
+                    left: 0.0,
+                }
+            ))),
             centered(bottom),
         ]
         .spacing(12)
@@ -2274,19 +2294,41 @@ impl App {
             Body::Markdown(items) => container(markdown::view_with(
                 items,
                 markdown_settings(p),
-                &Prose { palette: p },
+                &Prose {
+                    palette: p,
+                    message: index,
+                    copied: self.reading.copied(),
+                    blocks: Cell::new(0),
+                },
             ))
             .id("reply")
             .width(Fill)
             .into(),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         };
-        match status_label(message.status) {
-            Some(label) => column![body, text(label).size(12).color(p.muted_foreground)]
-                .spacing(8)
-                .into(),
-            None => body,
+        let mut footer = row![].spacing(12).align_y(Center);
+        let label = status_label(message.status);
+        if let Some(label) = label {
+            footer = footer.push(text(label).size(12).color(p.muted_foreground));
         }
+        // A reply being written is not whole yet.
+        let copies =
+            message.status != MessageStatus::Streaming && !message.content.trim().is_empty();
+        if copies {
+            if message_layout(message.role) == MessageLayout::Bubble {
+                footer = footer.push(space::horizontal());
+            }
+            footer = footer.push(copy_button(
+                p,
+                CopyKey::Message(index),
+                self.reading.copied(),
+                || message.content.clone(),
+            ));
+        }
+        if label.is_none() && !copies {
+            return body;
+        }
+        column![body, footer].spacing(8).into()
     }
 
     /// The oldest thing the agent waits to be allowed to do, whole (it scrolls when it is long),
@@ -3220,7 +3262,7 @@ pub fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
             inline_code_color: p.foreground,
             inline_code_font: font::Font::MONOSPACE,
             code_block_font: font::Font::MONOSPACE,
-            link_color: p.foreground,
+            link_color: p.primary,
         },
     );
     settings.code_size = Pixels(13.0);
@@ -3232,6 +3274,10 @@ pub fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
 /// the language on top, `Code` without one).
 struct Prose {
     palette: &'static theme::Palette,
+    /// The message drawn, and how many of its code blocks are drawn already: they come in order.
+    message: usize,
+    blocks: Cell<usize>,
+    copied: Option<CopyKey>,
 }
 
 impl<'a> markdown::Viewer<'a, Message> for Prose {
@@ -3255,10 +3301,15 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         &self,
         settings: markdown::Settings,
         language: Option<&'a str>,
-        _code: &'a str,
+        code: &'a str,
         lines: &'a [markdown::Text],
     ) -> Element<'a, Message> {
         let p = self.palette;
+        let key = CopyKey::Code {
+            message: self.message,
+            block: self.blocks.replace(self.blocks.get() + 1),
+        };
+        let copy = copy_button(p, key, self.copied, || block_code(code).to_owned());
         let code = column(lines.iter().map(|line| {
             rich_text(line.spans(settings.style))
                 .font(settings.style.code_block_font)
@@ -3268,11 +3319,21 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         }));
         container(column![
             container(
-                text(language.unwrap_or("Code"))
-                    .size(11)
-                    .color(p.muted_foreground)
+                row![
+                    text(language.unwrap_or("Code"))
+                        .size(11)
+                        .color(p.muted_foreground),
+                    space::horizontal(),
+                    copy
+                ]
+                .align_y(Center)
             )
-            .padding([6, 12]),
+            .padding(Padding {
+                top: 4.0,
+                right: 8.0,
+                bottom: 4.0,
+                left: 12.0,
+            }),
             container(code).padding(Padding {
                 top: 4.0,
                 right: 12.0,
