@@ -256,6 +256,64 @@ async fn ca3_scrolling_to_the_end_by_hand_follows_again() {
 }
 
 #[tokio::test]
+async fn ca2_scrolling_up_slowly_while_text_arrives_is_not_undone_forever() {
+    let mut thread = long_thread(40).await;
+    for _ in 0..3 {
+        thread.window.wheel(20.0).await;
+        thread.write(1).await;
+    }
+    assert!(thread.jump_shown());
+    let place = thread.window.scrolled().0;
+    thread.write(5).await;
+    assert_eq!(thread.window.scrolled().0, place);
+
+    // Small steps with rests in between do not add up.
+    let mut thread = long_thread(40).await;
+    for _ in 0..5 {
+        thread.window.wheel(20.0).await;
+        thread.write(1).await;
+        thread.write(1).await;
+        assert!(thread.window.at_end());
+    }
+}
+
+#[tokio::test]
+async fn ca2_the_first_step_up_after_opening_the_same_thread_again_counts() {
+    let mut thread = long_thread(40).await;
+    thread.open().await;
+    thread.window.wheel(60.0).await;
+    assert!(thread.jump_shown());
+    assert!(!thread.window.at_end());
+}
+
+#[tokio::test]
+async fn ca2_a_narrower_and_taller_window_keeps_the_place() {
+    let long = "words that wrap in a narrow window ".repeat(25);
+    let mut thread = reply(&long, MessageStatus::Completed).await;
+    thread.window.resize(Size::new(1200.0, 360.0)).await;
+    thread.window.wheel(1000.0).await;
+    assert!(thread.jump_shown());
+    let (_, _, content) = thread.window.scrolled();
+    thread.window.resize(Size::new(560.0, 470.0)).await;
+    let (offset, view, now) = thread.window.scrolled();
+    assert!(content <= view && view < now, "{content} {view} {now}");
+    assert_eq!(offset, 0.0);
+    assert!(thread.jump_shown());
+}
+
+#[tokio::test]
+async fn ca3_the_wheel_works_over_the_button() {
+    let mut thread = long_thread(40).await;
+    thread.window.wheel(600.0).await;
+    let place = thread.window.scrolled().0;
+    let button = thread.window.visible(JUMP).unwrap().center();
+    thread.window.wheel_at(button, 100.0).await;
+    assert_eq!(thread.window.scrolled().0, place - 100.0);
+    thread.window.wheel_at(button, -30.0).await;
+    assert_eq!(thread.window.scrolled().0, place - 70.0);
+}
+
+#[tokio::test]
 async fn settings_and_the_sidebar_keep_the_place() {
     for reading in [false, true] {
         let mut thread = long_thread(40).await;
@@ -464,4 +522,16 @@ async fn ca8_other_links_are_not_opened() {
     let link = Message::Link("https://example.com".into());
     thread.window.send(link).await;
     assert!(thread.window.visible(BLOCKED_LINK).is_none());
+}
+
+#[tokio::test]
+async fn ca7_a_web_link_that_is_not_valid_says_why() {
+    let mut thread = link_thread(None).await;
+    for link in ["http://localhost:PORT/", "HTTPS://localhost:99999"] {
+        thread.open().await;
+        thread.window.send(Message::Link(link.into())).await;
+        let error = "Could not open the link: invalid port number";
+        assert!(thread.window.visible(error).is_some(), "{link}");
+        assert_eq!(opened(&thread), "");
+    }
 }

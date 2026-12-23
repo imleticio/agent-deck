@@ -63,6 +63,10 @@ impl Window {
 
     pub async fn wheel(&mut self, y: f32) {
         let at = Point::new(self.size.width * 0.7, self.size.height * 0.3);
+        self.wheel_at(at, y).await;
+    }
+
+    pub async fn wheel_at(&mut self, at: Point, y: f32) {
         let event = mouse::Event::WheelScrolled {
             delta: ScrollDelta::Pixels { x: 0.0, y },
         };
@@ -117,11 +121,13 @@ impl Window {
     }
 
     async fn send_all(&mut self, messages: Vec<Message>) {
-        for message in messages {
-            let task = self.app.update(message);
-            self.settle_task(task).await;
-        }
-        self.settle(Task::none()).await;
+        let task = self.update_all(messages);
+        self.settle(task).await;
+    }
+
+    /// As iced does, all the messages of a frame go before their tasks.
+    fn update_all(&mut self, messages: Vec<Message>) -> Task<Message> {
+        Task::batch(messages.into_iter().map(|message| self.app.update(message)))
     }
 
     /// Runs `task` and draws until nothing new happens.
@@ -132,10 +138,8 @@ impl Window {
             if messages.is_empty() {
                 return;
             }
-            for message in messages {
-                let task = self.app.update(message);
-                self.settle_task(task).await;
-            }
+            let task = self.update_all(messages);
+            self.settle_task(task).await;
         }
         panic!("the window never settles");
     }

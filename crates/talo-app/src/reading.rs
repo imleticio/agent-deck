@@ -5,8 +5,9 @@ use std::ffi::OsString;
 use std::process::Command;
 use std::time::Duration;
 
+use iced::mouse::ScrollDelta;
 use iced::widget::scrollable::{AbsoluteOffset, Viewport};
-use iced::widget::{button, container, operation, row, sensor, space, text};
+use iced::widget::{button, container, mouse_area, operation, row, sensor, space, text};
 use iced::{Center, Element, Fill, Padding, Task};
 
 use crate::icons::{Icon, icon};
@@ -20,6 +21,9 @@ pub const END_MARGIN: f32 = 48.0;
 
 /// How long `Copied` shows.
 pub const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// What iced's scrollable moves per line of the wheel.
+const LINE: f32 = 60.0;
 
 pub const JUMP: &str = "Jump to latest";
 pub const BLOCKED_LINK: &str = "Only http and https links can be opened.";
@@ -57,8 +61,15 @@ impl From<Viewport> for Position {
 pub struct Follow {
     following: bool,
     last: Option<Position>,
+    /// The heights the sensors gave (view and content), and the ones judged last, which do not
+    /// include what changed in the current frame.
     view: f32,
     content: f32,
+    judged: (f32, f32),
+    /// How much was scrolled up since the end, over the returns to it made meanwhile.
+    up: f32,
+    /// A return to the end was asked for and has not been seen yet.
+    returning: bool,
 }
 
 impl Default for Follow {
@@ -68,6 +79,9 @@ impl Default for Follow {
             last: None,
             view: 0.0,
             content: 0.0,
+            judged: (0.0, 0.0),
+            up: 0.0,
+            returning: false,
         }
     }
 }
@@ -77,33 +91,65 @@ impl Follow {
         self.following
     }
 
+    /// Follows from the end, whatever was reported before.
+    fn restart(&mut self) {
+        *self = Self {
+            view: self.view,
+            content: self.content,
+            judged: self.judged,
+            ..Self::default()
+        };
+    }
+
     /// The messages moved, or they or their space changed size. `true`: go to the end again.
     pub fn moved(&mut self, now: Position) -> bool {
         let last = self.last.replace(now);
-        let at_end = now.distance() <= END_MARGIN;
-        let resized = last.is_none_or(|last| last.view != now.view || last.content != now.content);
-        if !self.following || !resized {
-            self.following = at_end;
+        let distance = now.distance();
+        let resized = match last {
+            Some(last) => last.view != now.view || last.content != now.content,
+            // Nothing is reported when it goes back to the place it had before everything fitted,
+            // so with the sizes already known this is a scroll, unless it starts again from 0.
+            None => now.offset == 0.0 || self.judged != (now.view, now.content),
+        };
+        let up = match last {
+            Some(last) => last.offset - now.offset,
+            None if resized => 0.0,
+            None => distance,
+        };
+        if !self.following {
+            // At less than the margin after going up slowly, only going down follows again.
+            self.following = distance == 0.0 || (distance <= END_MARGIN && up < 0.0);
             return false;
         }
-        // Text arrived while scrolling up: the new text alone never moves the start down.
-        if !at_end && last.is_some_and(|last| now.offset < last.offset) {
+        let returned = distance == 0.0 && std::mem::take(&mut self.returning);
+        if up > 0.0 && distance > 0.0 {
+            self.up += up;
+        } else if !returned && (up < 0.0 || distance == 0.0) {
+            self.up = 0.0;
+        }
+        // Each new line returns to the end, so what was scrolled up between them adds up.
+        if self.up > END_MARGIN || (!resized && distance > END_MARGIN) {
             self.following = false;
+            self.up = 0.0;
+            self.returning = false;
             return false;
         }
-        now.distance() > 0.0
+        if resized && distance > 0.0 {
+            self.returning = true;
+            return true;
+        }
+        false
     }
 
-    /// The messages (`content`) or their space (`view`) changed height. The scrollable says nothing
-    /// while everything fits, nor when it stops fitting at the place it had before, so this comes
-    /// from sensors. `true`: go to the end again.
-    fn sized(&mut self, view: f32, content: f32) -> bool {
-        let fitted = self.content <= self.view;
-        let fits = content <= view;
-        (self.view, self.content) = (view, content);
+    /// The messages or their space changed height. The scrollable says nothing while everything
+    /// fits, nor when it stops fitting at the place it had before, so this comes from sensors.
+    /// `true`: go to the end again.
+    fn sized(&mut self) -> bool {
+        let fits = self.content <= self.view;
+        let (view, content) = std::mem::replace(&mut self.judged, (self.view, self.content));
+        let fitted = content <= view;
         if fits {
-            self.following = true;
-            self.last = None;
+            self.restart();
         }
         fitted && !fits && self.following
     }
@@ -141,8 +187,12 @@ pub enum Event {
     /// The height of the messages, and of their space.
     Content(f32),
     View(f32),
+    /// Both heights of the frame are known.
+    Sized,
     /// `Jump to latest`.
     Jump,
+    /// The wheel over `Jump to latest`, which covers the messages.
+    Wheel(ScrollDelta),
     Copy {
         key: CopyKey,
         text: String,
@@ -205,11 +255,7 @@ impl Reading {
     /// Goes to the end and follows, as after sending.
     pub(crate) fn go_to_end(&mut self) -> Task<Message> {
         self.link_error = None;
-        self.follow = Follow {
-            following: true,
-            last: None,
-            ..self.follow
-        };
+        self.follow.restart();
         operation::snap_to_end(SCROLL)
     }
 }
@@ -239,19 +285,30 @@ impl App {
                     return operation::snap_to_end(SCROLL);
                 }
             }
+            // Judged together: one alone is compared with the other's old height.
             Event::Content(height) => {
-                if reading.follow.sized(reading.follow.view, height) {
-                    return operation::snap_to_end(SCROLL);
-                }
+                reading.follow.content = height;
+                return Task::done(Message::Reading(Event::Sized));
             }
             Event::View(height) => {
-                if reading.follow.sized(height, reading.follow.content) {
+                reading.follow.view = height;
+                return Task::done(Message::Reading(Event::Sized));
+            }
+            Event::Sized => {
+                if reading.follow.sized() {
                     return operation::snap_to_end(SCROLL);
                 }
             }
             Event::Jump => {
-                reading.follow.following = true;
+                reading.follow.restart();
                 return operation::snap_to_end(SCROLL);
+            }
+            Event::Wheel(delta) => {
+                let y = match delta {
+                    ScrollDelta::Lines { y, .. } => y * LINE,
+                    ScrollDelta::Pixels { y, .. } => y,
+                };
+                return operation::scroll_by(SCROLL, AbsoluteOffset { x: 0.0, y: -y });
             }
             Event::Copy { key, text } => {
                 reading.copied = Some(key);
@@ -274,7 +331,7 @@ impl App {
                 error,
             } => {
                 if self.selected() == Some(conversation_id.as_str()) {
-                    self.reading.link_error = Some(format!("Could not open the link: {error}"));
+                    self.reading.link_error = Some(could_not_open(&error));
                 }
             }
         }
@@ -286,9 +343,12 @@ impl App {
         let Some(conversation_id) = self.selected().map(str::to_owned) else {
             return Task::none();
         };
-        let Some(url) = web_address(link) else {
-            self.reading.link_error = Some(BLOCKED_LINK.into());
-            return Task::none();
+        let url = match web_address(link) {
+            Ok(url) => url,
+            Err(notice) => {
+                self.reading.link_error = Some(notice);
+                return Task::none();
+            }
         };
         self.reading.link_error = None;
         let program = self.reading.link_opener.clone();
@@ -329,16 +389,15 @@ impl App {
             ]
             .spacing(6)
             .align_y(Center);
-            container(
-                button(label)
-                    .padding([6, 12])
-                    .style(styles::floating(p))
-                    .on_press(Message::Reading(Event::Jump)),
-            )
-            .center_x(Fill)
-            .align_bottom(Fill)
-            .padding(Padding::ZERO.bottom(8))
-            .into()
+            let button = button(label)
+                .padding([6, 12])
+                .style(styles::floating(p))
+                .on_press(Message::Reading(Event::Jump));
+            container(mouse_area(button).on_scroll(|delta| Message::Reading(Event::Wheel(delta))))
+                .center_x(Fill)
+                .align_bottom(Fill)
+                .padding(Padding::ZERO.bottom(8))
+                .into()
         };
         iced::widget::stack![messages, jump]
             .width(Fill)
@@ -382,10 +441,24 @@ pub(crate) fn block_code(code: &str) -> &str {
     code.strip_suffix('\n').unwrap_or(code)
 }
 
-/// `link` if it is an absolute http or https URL.
-pub fn web_address(link: &str) -> Option<String> {
-    let url = url::Url::parse(link).ok()?;
-    matches!(url.scheme(), "http" | "https").then(|| url.into())
+/// `link` if it is a valid absolute http or https URL, else what to say about it.
+fn web_address(link: &str) -> Result<String, String> {
+    let web = |scheme: &str| {
+        ["http", "https"]
+            .iter()
+            .any(|web| scheme.eq_ignore_ascii_case(web))
+    };
+    match url::Url::parse(link) {
+        Ok(url) if web(url.scheme()) => Ok(url.into()),
+        Err(error) if web(link.split(':').next().unwrap_or_default().trim()) => {
+            Err(could_not_open(&error.to_string()))
+        }
+        _ => Err(BLOCKED_LINK.into()),
+    }
+}
+
+fn could_not_open(error: &str) -> String {
+    format!("Could not open the link: {error}")
 }
 
 /// Runs `program` with `url` as its only argument, without a shell.
