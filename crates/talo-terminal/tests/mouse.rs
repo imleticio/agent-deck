@@ -44,6 +44,23 @@ fn ca5_on_the_alternate_screen_the_wheel_is_three_arrows_per_notch() {
     assert_received(&mut t, "^[OB^[OB^[OB");
 }
 
+/// The issue's example, with the real `less`.
+#[test]
+fn ca5_the_wheel_moves_less_through_its_text() {
+    let mut t = sh("unset LESS LESSOPEN; seq 1 5000 | less");
+    t.wait_for("1\n2\n3\n");
+    t.wait_for("23\n:");
+    t.wheel(-2.0);
+    t.wait_for("29\n:");
+    assert_eq!(t.session.grid().row_text(0), "7");
+    t.wheel(1.0);
+    assert!(
+        t.pump(|session| session.grid().row_text(0) == "4"),
+        "{}",
+        t.screen()
+    );
+}
+
 #[test]
 fn ca5_trackpad_pixels_make_one_arrow_per_row() {
     let mut t = program(&["?1049h", "H"], 1.0);
