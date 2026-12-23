@@ -100,8 +100,12 @@ fn router(aborted: Arc<Mutex<Vec<String>>>, prompts: Arc<Mutex<Vec<String>>>) ->
             "/session/{id}/prompt_async",
             post(
                 move |axum::extract::Path(id): axum::extract::Path<String>, body: String| async move {
-                    prompts.lock().unwrap().push(body.clone());
-                    let message = format!("msg_{id}");
+                    let turn = {
+                        let mut prompts = prompts.lock().unwrap();
+                        prompts.push(body.clone());
+                        prompts.len()
+                    };
+                    let message = format!("msg_{turn}");
                     let info = json!({"id": message, "sessionID": id, "role": "assistant"});
                     let delta = |text: &str| json!({"type":"message.part.delta","properties":{"sessionID": id,"messageID": message,"partID":"part_1","field":"text","delta": text}});
                     let mut sent = vec![json!({"type":"message.updated","properties":{"info": info}})];

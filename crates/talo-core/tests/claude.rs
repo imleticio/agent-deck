@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use talo_core::agents::claude::ClaudeAdapter;
-use talo_core::agents::{AgentEvent, PromptContext};
+use talo_core::agents::{AgentAdapter, AgentEvent, PromptContext};
 use talo_core::database::Database;
 use talo_core::errors::AppResult;
 use talo_core::models::{Message, MessageStatus};
@@ -106,6 +106,19 @@ impl Setup {
 
     fn read(&self, file: &str) -> String {
         std::fs::read_to_string(self.bin.path().join(file)).unwrap_or_default()
+    }
+
+    /// Waits until the turns started `count` processes, and gives them.
+    async fn started(&self, count: usize) -> Vec<String> {
+        let started = async {
+            while self.read("pids").lines().count() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), started)
+            .await
+            .expect("they start");
+        self.read("pids").lines().map(str::to_owned).collect()
     }
 
     /// Waits until every process the turns started is gone: the fake `claude` and its commands.
@@ -583,14 +596,7 @@ async fn hu28_ca8_a_process_that_does_not_read_is_killed_when_the_time_is_over()
     std::fs::write(setup.bin.path().join("blocked"), "").unwrap();
     // More than a pipe holds, so writing it never ends.
     let (run, _events) = setup.start(&id, &"x".repeat(1 << 20));
-    let started = async {
-        while setup.read("pids").lines().count() < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(20), started)
-        .await
-        .expect("it starts");
+    setup.started(2).await;
 
     let closed = setup.service.shutdown(Duration::from_millis(100));
     tokio::time::timeout(Duration::from_secs(20), closed)
@@ -600,6 +606,48 @@ async fn hu28_ca8_a_process_that_does_not_read_is_killed_when_the_time_is_over()
     setup.no_process_left(2).await;
     assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
     assert_eq!(setup.last_message(&id).status, MessageStatus::Interrupted);
+}
+
+/// HU #28 CA8: whoever ends a process by force may be dropped before it is done. The next one ends
+/// what is left: here, a command that ignores every polite signal.
+#[tokio::test]
+async fn hu28_ca8_an_end_by_force_cut_half_way_is_finished_by_the_next_one() {
+    for claude_is_gone in [false, true] {
+        let setup = setup();
+        let scratch = setup.data.path().join("scratch");
+        let claude = ClaudeAdapter::with_program(scratch, program(&setup.bin).into());
+        let session = claude.create_session("Thread").await.unwrap();
+        std::fs::write(setup.bin.path().join("blocked"), "").unwrap();
+        claude.send_message(&session, "hola", None).await.unwrap();
+        let pids = setup.started(2).await;
+
+        {
+            let mut kill = claude.kill(&session);
+            // It begins, and is dropped at once or when `claude` itself is gone.
+            let _ = futures_util::poll!(&mut kill);
+            if claude_is_gone {
+                tokio::select! {
+                    () = gone(&pids[0]) => {}
+                    _ = &mut kill => {}
+                }
+            }
+        }
+        claude.kill(&session).await.unwrap();
+
+        setup.no_process_left(2).await;
+    }
+}
+
+/// Waits until `pid` ended, collected or not.
+async fn gone(pid: &str) {
+    loop {
+        let mut ps = tokio::process::Command::new("/bin/ps");
+        let state = ps.args(["-o", "stat=", "-p", pid]).output().await.unwrap();
+        let state = String::from_utf8(state.stdout).unwrap();
+        if state.trim().is_empty() || state.starts_with('Z') {
+            return;
+        }
+    }
 }
 
 /// HU #28 CA6 with a real process: the reply cannot be saved, so Claude does not go on alone.

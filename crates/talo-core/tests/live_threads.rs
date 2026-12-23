@@ -1,6 +1,7 @@
 //! HU #28: what a thread's events and its snapshot say while its agent works, with an agent that
 //! says exactly what each test tells it to.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use talo_core::agents::{
 use talo_core::database::Database;
 use talo_core::errors::AppResult;
 use talo_core::models::{Message, MessageStatus};
-use talo_core::services::agent::{AgentNotification, AgentService};
+use talo_core::services::agent::{AgentNotification, AgentService, STOP_LIMIT};
 use talo_core::services::persistence;
 use talo_core::services::turns::{ThreadSnapshot, TurnSnapshot};
 use tempfile::{TempDir, tempdir};
@@ -29,8 +30,14 @@ struct Scripted {
     stopped: Mutex<Vec<String>>,
     /// The sessions ended by force.
     killed: Mutex<Vec<String>>,
+    /// The sessions it began to end by force.
+    killing: Mutex<Vec<String>>,
     /// It never stops when it is told to.
-    deaf: std::sync::atomic::AtomicBool,
+    deaf: AtomicBool,
+    /// It never says whether it is available.
+    stuck: AtomicBool,
+    /// The reply that starts when it is told to stop.
+    last_words: Mutex<Option<String>>,
 }
 
 impl Scripted {
@@ -52,6 +59,20 @@ impl Scripted {
     fn text(&self, reply: &str, text: &str) {
         self.say(reply, AgentEvent::Delta { text: text.into() });
     }
+
+    /// Text of another part of `reply`.
+    fn say_part(&self, reply: &str, part: &str, text: &str) {
+        for updates in &*self.updates.lock().unwrap() {
+            let _ = updates.send(Ok(AgentUpdate {
+                session_id: "session".into(),
+                message_id: Some(reply.into()),
+                part_id: Some(part.into()),
+                snapshot: false,
+                response_model: None,
+                event: AgentEvent::Delta { text: text.into() },
+            }));
+        }
+    }
 }
 
 #[async_trait]
@@ -69,6 +90,9 @@ impl AgentAdapter for Scripted {
         unimplemented!()
     }
     async fn ensure_available(&self) -> AppResult<()> {
+        if self.stuck.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
     async fn models(&self) -> AppResult<Vec<AgentModel>> {
@@ -100,12 +124,17 @@ impl AgentAdapter for Scripted {
     }
     async fn cancel(&self, session: &str) -> AppResult<()> {
         self.stopped.lock().unwrap().push(session.into());
-        if self.deaf.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Some(reply) = self.last_words.lock().unwrap().take() {
+            self.say(&reply, AgentEvent::Started);
+        }
+        if self.deaf.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         Ok(())
     }
     async fn kill(&self, session: &str) -> AppResult<()> {
+        self.killing.lock().unwrap().push(session.into());
+        tokio::time::sleep(Duration::from_secs(1)).await;
         self.killed.lock().unwrap().push(session.into());
         Ok(())
     }
@@ -119,7 +148,7 @@ impl AgentAdapter for Scripted {
         }))
     }
     async fn shutdown(&self) -> AppResult<()> {
-        if self.deaf.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.deaf.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         Ok(())
@@ -191,6 +220,24 @@ impl Setup {
         self.sqlite().execute_batch(&trigger).unwrap();
     }
 
+    /// The thread has only `text`, with a reply that was interrupted before it said anything.
+    async fn kept(&self, text: &str) {
+        let messages: Vec<_> = self
+            .thread()
+            .await
+            .messages
+            .into_iter()
+            .map(|message| (message.content, message.status))
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                (text.to_owned(), MessageStatus::Completed),
+                (String::new(), MessageStatus::Interrupted)
+            ]
+        );
+    }
+
     async fn thread(&self) -> ThreadSnapshot {
         self.service.thread(self.id.clone()).await.unwrap()
     }
@@ -207,9 +254,14 @@ impl Run {
     async fn end(self) -> (AppResult<Message>, Vec<AgentNotification>) {
         let mut events = self.events;
         let mut rest = Vec::new();
-        while let Some(event) = events.recv().await {
-            rest.push(event);
-        }
+        let rest_of_them = async {
+            while let Some(event) = events.recv().await {
+                rest.push(event);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), rest_of_them)
+            .await
+            .expect("the run ends");
         (self.task.await.unwrap(), rest)
     }
 }
@@ -574,10 +626,7 @@ async fn ca8_an_agent_that_does_not_stop_is_ended_by_force() {
     setup.agent.say("r1", AgentEvent::Started);
     setup.agent.text("r1", "Hola");
     run.next().await;
-    setup
-        .agent
-        .deaf
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    setup.agent.deaf.store(true, Ordering::SeqCst);
 
     let closed = setup.service.shutdown(Duration::from_millis(50));
     tokio::time::timeout(Duration::from_secs(20), closed)
@@ -591,13 +640,106 @@ async fn ca8_an_agent_that_does_not_stop_is_ended_by_force() {
     assert_eq!(run.end().await.0.unwrap_err().kind, "cancelled");
 }
 
+/// The app gives the agents the same time to stop as each of them has. Time stands still, so both
+/// end in the same instant.
+#[tokio::test(start_paused = true)]
+async fn ca8_the_end_of_the_time_to_stop_does_not_cut_an_end_by_force() {
+    let setup = setup().await;
+    let (run, _) = setup.start("hello").await;
+    setup.agent.deaf.store(true, Ordering::SeqCst);
+
+    setup.service.shutdown(STOP_LIMIT).await;
+
+    assert_eq!(*setup.agent.killing.lock().unwrap(), ["session"]);
+    assert_eq!(*setup.agent.killed.lock().unwrap(), ["session"]);
+    assert_eq!(run.end().await.0.unwrap_err().kind, "cancelled");
+}
+
+/// What is sent once the app closes does not reach the agent, but it is kept.
 #[tokio::test]
-async fn ca8_nothing_is_sent_once_the_app_closes() {
+async fn ca8_what_is_sent_once_the_app_closes_is_kept() {
     let setup = setup().await;
     setup.service.shutdown(Duration::from_secs(5)).await;
     let sent = setup
         .service
         .send(setup.id.clone(), "hello".into(), None, |_| {});
-    assert_eq!(sent.await.unwrap_err().kind, "closing");
-    assert!(setup.thread().await.messages.is_empty());
+    assert_eq!(sent.await.unwrap_err().kind, "cancelled");
+    setup.kept("hello").await;
+    assert!(setup.agent.updates.lock().unwrap().is_empty());
+}
+
+/// The app closes while the agent still checks whether it can take the message, in a thread with
+/// a session and in one without it yet.
+#[tokio::test]
+async fn ca8_a_message_not_given_to_the_agent_yet_is_kept() {
+    for first in [false, true] {
+        let mut setup = setup().await;
+        if first {
+            let db = Database::initialize(setup.data.path()).unwrap();
+            let chat = persistence::create_conversation(&db, None, "New".into()).unwrap();
+            setup.id = chat.id;
+        }
+        setup.agent.stuck.store(true, Ordering::SeqCst);
+        let sent = setup
+            .service
+            .send(setup.id.clone(), "hello".into(), None, |_| {});
+        // The send is polled first, so it is on its way when the app closes.
+        let (sent, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(sent, setup.service.shutdown(Duration::from_secs(5)))
+        })
+        .await
+        .expect("closing does not wait for the check");
+        assert_eq!(sent.unwrap_err().kind, "cancelled");
+        setup.kept("hello").await;
+    }
+}
+
+/// OpenCode tells every change of a message as its start, also of one of an earlier turn.
+#[tokio::test]
+async fn ca3_an_earlier_message_that_starts_again_does_not_take_the_new_reply() {
+    let setup = setup().await;
+    let (run, _) = setup.start("one").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.text("r1", "Uno");
+    setup.agent.say("r1", AgentEvent::Completed);
+    run.end().await.0.unwrap();
+
+    let (run, _) = setup.start("two").await;
+    // Before the new message starts, and in the middle of it.
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.text("r1", " tarde");
+    setup.agent.say("r2", AgentEvent::Started);
+    setup.agent.text("r2", "Do");
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.text("r1", " tarde");
+    setup.agent.text("r2", "s");
+    // A turn may have several messages; the first one does not come back either.
+    setup.agent.say("r3", AgentEvent::Started);
+    setup.agent.say("r2", AgentEvent::Started);
+    setup.agent.say_part("r3", "next", ", tres");
+    setup.agent.say("r3", AgentEvent::Completed);
+
+    assert_eq!(run.end().await.0.unwrap().content, "Dos, tres");
+}
+
+/// The message was not seen while its run was followed: it started when it was told to stop.
+#[tokio::test]
+async fn ca3_a_message_that_starts_as_it_is_stopped_does_not_take_the_new_reply() {
+    let setup = setup().await;
+    let (run, _) = setup.start("one").await;
+    *setup.agent.last_words.lock().unwrap() = Some("r1".into());
+    setup
+        .service
+        .cancel(setup.id.clone(), |_| {})
+        .await
+        .unwrap();
+    run.end().await.0.unwrap_err();
+
+    let (run, _) = setup.start("two").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.text("r1", "tarde");
+    setup.agent.say("r2", AgentEvent::Started);
+    setup.agent.text("r2", "Dos");
+    setup.agent.say("r2", AgentEvent::Completed);
+    assert_eq!(run.end().await.0.unwrap().content, "Dos");
 }

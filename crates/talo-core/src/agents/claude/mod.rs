@@ -78,6 +78,8 @@ struct Run {
     ended: watch::Receiver<bool>,
     /// Its process now; 0 while there is none.
     pid: Arc<AtomicU32>,
+    /// What it started.
+    tree: Tree,
     /// What drives it; its process is killed with it.
     task: AbortHandle,
 }
@@ -107,6 +109,7 @@ struct Turn {
     model: Option<AgentModelChoice>,
     directory: PathBuf,
     pid: Arc<AtomicU32>,
+    tree: Tree,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -269,6 +272,7 @@ impl AgentAdapter for ClaudeAdapter {
         let (input, inputs) = mpsc::unbounded_channel();
         let (end, ended) = watch::channel(false);
         let pid = Arc::new(AtomicU32::new(0));
+        let tree = Tree::default();
         let turn = Turn {
             program: self.program.clone(),
             session: session.to_owned(),
@@ -277,6 +281,7 @@ impl AgentAdapter for ClaudeAdapter {
             model: model.cloned(),
             directory,
             pid: pid.clone(),
+            tree: tree.clone(),
         };
         let shared = self.shared.clone();
         // Locked, so the run is there before it can end.
@@ -291,6 +296,7 @@ impl AgentAdapter for ClaudeAdapter {
             input,
             ended,
             pid,
+            tree,
             task,
         };
         runs.insert(session.to_owned(), run);
@@ -321,13 +327,22 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     async fn kill(&self, session: &str) -> AppResult<()> {
-        let run = lock(&self.shared.runs).remove(session);
-        if let Some(run) = run {
-            let mut tree = Tree::default();
-            let pid = run.pid.load(Ordering::SeqCst);
-            tree.grow((pid != 0).then_some(pid)).await;
-            run.task.abort();
-            tree.kill().await;
+        let Some(run) = self.run(session) else {
+            return Ok(());
+        };
+        let pid = run.pid.load(Ordering::SeqCst);
+        run.tree.grow((pid != 0).then_some(pid)).await;
+        // Its number is free once it ended.
+        run.pid.store(0, Ordering::SeqCst);
+        run.task.abort();
+        run.tree.kill().await;
+        // Not before: until here, another call finds what is left.
+        let mut runs = lock(&self.shared.runs);
+        if runs
+            .get(session)
+            .is_some_and(|last| Arc::ptr_eq(&last.pid, &run.pid))
+        {
+            runs.remove(session);
         }
         Ok(())
     }
@@ -438,7 +453,7 @@ impl Turn {
             return Err("Could not talk to Claude Code".into());
         };
         self.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
-        let mut tree = Tree::default();
+        let tree = &self.tree;
         let stderr = tokio::spawn(tail(stderr));
         let mut lines = BufReader::new(stdout).lines();
         let mut translator = Translator::default();

@@ -3,7 +3,8 @@
 # It keeps its log and its "sessions" next to itself. What it does depends on words in the prompt.
 here=$(dirname "$0")
 case "$1" in
---version) [ -e "$here/broken" ] && exit 1; echo "2.1.352 (Claude Code)"; exit 0 ;;
+--version) [ -e "$here/slow" ] && { echo $$ >>"$here/pids"; exec sleep 600; }
+    [ -e "$here/broken" ] && exit 1; echo "2.1.352 (Claude Code)"; exit 0 ;;
 auth) if [ -e "$here/signed-out" ]; then echo '{"loggedIn": false}'; exit 1; fi
     echo '{"loggedIn": true}'; exit 0 ;;
 esac

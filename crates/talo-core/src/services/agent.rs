@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
-use futures_util::StreamExt;
 use futures_util::future::join_all;
+use futures_util::{FutureExt, StreamExt};
 use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::{Duration, Instant, timeout, timeout_at};
 
@@ -40,9 +40,10 @@ struct ActiveRun {
     ended: AtomicBool,
 }
 
-/// A run about to be given to its agent.
-struct Prepared {
-    run: Arc<ActiveRun>,
+/// What a run needs, checked.
+struct Checked {
+    agent: Arc<dyn AgentAdapter>,
+    session: String,
     attachments: PromptAttachments,
     events: EventStream,
 }
@@ -60,6 +61,8 @@ pub struct AgentService {
     sessions: Mutex<()>,
     runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
     turns: std::sync::Mutex<Turns>,
+    /// The agents' own ids of the replies that started, by session: each one starts once.
+    replies: std::sync::Mutex<HashMap<String, HashSet<String>>>,
     /// Held while the messages of a turn are created and its first event is told, so
     /// [`AgentService::thread`] sees both or none.
     starting: Mutex<()>,
@@ -88,6 +91,7 @@ impl AgentService {
             sessions: Mutex::new(()),
             runs: Mutex::new(HashMap::new()),
             turns: std::sync::Mutex::default(),
+            replies: std::sync::Mutex::default(),
             starting: Mutex::new(()),
             sending: RwLock::new(()),
             closing: watch::Sender::new(false),
@@ -259,24 +263,29 @@ impl AgentService {
             return Err(AppError::new("validation", "Invalid message content"));
         }
         let _sending = self.sending.read().await;
-        let prompt = content.clone();
-        let prepared = tokio::select! {
+        let checked = tokio::select! {
             biased;
-            () = self.closed() => Err(AppError::new("closing", "agent-deck is closing")),
-            prepared = self.prepare(&conversation_id, content, model.as_ref(), context, &emit) => {
-                prepared
-            }
+            () = self.closed() => None,
+            checked = self.check(&conversation_id, model.as_ref(), context) => Some(checked),
         };
-        let Prepared {
-            run,
+        let Checked {
+            agent,
+            session,
             attachments,
-            events,
-        } = prepared?;
+            mut events,
+        } = match checked {
+            Some(Err(error)) if !self.is_closing() => return Err(error),
+            Some(Ok(checked)) => checked,
+            _ => return Err(self.keep(&conversation_id, content).await),
+        };
+        let run = self
+            .begin(&conversation_id, &content, agent, session, &emit)
+            .await?;
         // The stream is subscribed before prompting so even very fast responses are observed.
         let sent = tokio::select! {
             sent = run.agent.send_with_attachments(
                 &run.session,
-                &prompt,
+                &content,
                 model.as_ref(),
                 &attachments,
             ) => sent,
@@ -286,11 +295,20 @@ impl AgentService {
         let late = run.cancelled.load(Ordering::SeqCst);
         let accepted = sent.is_ok();
         let followed = match sent {
-            Ok(()) => self.consume(&conversation_id, &run, events, &emit).await,
+            Ok(()) => {
+                self.consume(&conversation_id, &run, &mut events, &emit)
+                    .await
+            }
             Err(error) => Err(error),
         };
         let _terminal = run.terminal.lock().await;
         if run.cancelled.load(Ordering::SeqCst) {
+            // A reply that started as it was stopped is not the next one's.
+            while let Some(Some(Ok(update))) = events.next().now_or_never() {
+                if update.session_id == run.session && update.event == AgentEvent::Started {
+                    self.starts(&run.session, update.message_id.as_deref());
+                }
+            }
             let mut runs = self.runs.lock().await;
             if runs
                 .get(&conversation_id)
@@ -300,7 +318,7 @@ impl AgentService {
             }
             // The lock keeps another run of this session from starting, and being stopped.
             if late && !runs.contains_key(&conversation_id) {
-                let _ = stop(&run).await;
+                let _ = self.stop(&run).await;
             }
             return Err(AppError::new("cancelled", "The run was cancelled"));
         }
@@ -312,17 +330,36 @@ impl AgentService {
         result
     }
 
-    /// Checks everything a run needs, saves its messages and tells its start. Dropped before it
-    /// ends, there is no run.
-    async fn prepare(
+    /// Whether the reply `message_id` of the agent starts now, not in this session before: an agent
+    /// may tell it again, even after its turn.
+    fn starts(&self, session: &str, message_id: Option<&str>) -> bool {
+        let Some(id) = message_id else {
+            return true;
+        };
+        let mut replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
+        let started = replies.entry(session.to_owned()).or_default();
+        started.insert(id.to_owned())
+    }
+
+    fn is_closing(&self) -> bool {
+        *self.closing.borrow()
+    }
+
+    /// Everything a run needs, with a session if the conversation had none. Nothing is lost if it
+    /// is dropped.
+    async fn check(
         &self,
         conversation_id: &str,
-        content: String,
         model: Option<&AgentModelChoice>,
         context: Option<PromptContext>,
-        emit: &impl Fn(AgentNotification),
-    ) -> AppResult<Prepared> {
-        let (session, adapter) = self.available_session(conversation_id.to_owned()).await?;
+    ) -> AppResult<Checked> {
+        let (session, adapter) = match self.available_session(conversation_id.to_owned()).await {
+            Err(error) if error.kind == "not_found" => {
+                self.create_session(conversation_id.to_owned()).await?;
+                self.available_session(conversation_id.to_owned()).await?
+            }
+            result => result?,
+        };
         let attachments = if let Some(mut context) = context {
             context.directory = context
                 .directory
@@ -355,39 +392,82 @@ impl AgentService {
                 ));
             }
         }
+        let events = adapter.events().await?;
+        Ok(Checked {
+            agent: adapter,
+            session: session.external_id,
+            attachments,
+            events,
+        })
+    }
+
+    /// Saves a message with its empty reply.
+    async fn create_turn(&self, conversation_id: &str, content: &str) -> AppResult<Message> {
+        let (id, content) = (conversation_id.to_owned(), content.to_owned());
+        self.storage(move |db| {
+            persistence::create_message(
+                &db,
+                id.clone(),
+                MessageRole::User,
+                content,
+                MessageStatus::Completed,
+            )?;
+            persistence::create_message(
+                &db,
+                id,
+                MessageRole::Assistant,
+                String::new(),
+                MessageStatus::Streaming,
+            )
+        })
+        .await
+    }
+
+    /// Keeps a message that the agent will not have because the app closes, with its reply as
+    /// interrupted. Gives the error of its run.
+    async fn keep(&self, conversation_id: &str, content: String) -> AppError {
+        let _starting = self.starting.lock().await;
+        let kept = async {
+            let reply = self.create_turn(conversation_id, &content).await?;
+            self.storage(move |db| {
+                persistence::update_message(
+                    &db,
+                    reply.id,
+                    String::new(),
+                    MessageStatus::Interrupted,
+                )
+            })
+            .await
+        };
+        match kept.await {
+            Ok(_) => AppError::new("cancelled", "agent-deck is closing"),
+            Err(error) => error,
+        }
+    }
+
+    /// Saves the messages of a run and tells its start.
+    async fn begin(
+        &self,
+        conversation_id: &str,
+        content: &str,
+        agent: Arc<dyn AgentAdapter>,
+        session: String,
+        emit: &impl Fn(AgentNotification),
+    ) -> AppResult<Arc<ActiveRun>> {
         let mut runs = self.runs.lock().await;
         if runs.contains_key(conversation_id) {
             return Err(AppError::new("busy", "Thread already has an active run"));
         }
-        let events = adapter.events().await?;
+        // Checked with the lock: the closing stops the runs that are there when it takes it.
+        if self.is_closing() {
+            return Err(self.keep(conversation_id, content.to_owned()).await);
+        }
         let _starting = self.starting.lock().await;
-        let id = conversation_id.to_owned();
-        self.storage(move |db| {
-            persistence::create_message(
-                &db,
-                id,
-                MessageRole::User,
-                content,
-                MessageStatus::Completed,
-            )
-        })
-        .await?;
-        let id = conversation_id.to_owned();
-        let draft = self
-            .storage(move |db| {
-                persistence::create_message(
-                    &db,
-                    id,
-                    MessageRole::Assistant,
-                    String::new(),
-                    MessageStatus::Streaming,
-                )
-            })
-            .await?;
+        let draft = self.create_turn(conversation_id, content).await?;
         let run = Arc::new(ActiveRun {
             message_id: draft.id,
-            agent: adapter,
-            session: session.external_id,
+            agent,
+            session,
             cancelled: AtomicBool::new(false),
             cancel_signal: Notify::new(),
             terminal: Mutex::new(()),
@@ -396,11 +476,7 @@ impl AgentService {
         });
         runs.insert(conversation_id.to_owned(), run.clone());
         self.publish(conversation_id, &run.message_id, AgentEvent::Started, emit);
-        Ok(Prepared {
-            run,
-            attachments,
-            events,
-        })
+        Ok(run)
     }
 
     /// Saves how a run that nobody cancelled ended, and tells it. When this app stops following it
@@ -440,7 +516,7 @@ impl AgentService {
             Ok(Ended::Failed(error)) => (error, false),
             Err(error) => (error, true),
         };
-        if abandoned && stop(run).await.is_err() && accepted {
+        if abandoned && self.stop(run).await.is_err() && accepted {
             error.message.push_str(". The agent could not be stopped");
         }
         // What was saved stays; if not even this can be, the turn says that it failed.
@@ -479,7 +555,7 @@ impl AgentService {
         &self,
         conversation_id: &str,
         run: &ActiveRun,
-        mut events: EventStream,
+        events: &mut EventStream,
         emit: &impl Fn(AgentNotification),
     ) -> AppResult<Ended> {
         let agent = run.agent.name();
@@ -511,6 +587,10 @@ impl AgentService {
                 continue;
             }
             if let AgentEvent::Started = next.event {
+                let current = next.message_id.is_some() && next.message_id == assistant_id;
+                if !current && !self.starts(&run.session, next.message_id.as_deref()) {
+                    continue;
+                }
                 if response_model.as_ref() != Some(&next.response_model) {
                     let id = conversation_id.to_owned();
                     let model = next.response_model.clone();
@@ -620,10 +700,10 @@ impl AgentService {
         }
         run.cancelled.store(true, Ordering::SeqCst);
         run.cancel_signal.notify_one();
-        let stopped = stop(&run).await;
+        let stopped = self.stop(&run).await;
         let _saving = run.saving.lock().await;
         // Closing ends its processes in any case.
-        let (status, event) = if stopped.is_ok() || *self.closing.borrow() {
+        let (status, event) = if stopped.is_ok() || self.is_closing() {
             (MessageStatus::Interrupted, AgentEvent::Cancelled)
         } else {
             let message = "The agent could not be stopped".to_owned();
@@ -636,8 +716,8 @@ impl AgentService {
         stopped.and(saved)
     }
 
-    /// Stops every run and ends what the agents started; nothing can be sent afterwards. Each reply
-    /// is left as interrupted, with its text. What has not stopped after `limit` is ended by force,
+    /// Stops every run and ends what the agents started; nothing is sent to them afterwards, only
+    /// saved. Each reply is left as interrupted, with its text. What has not stopped after `limit` is ended by force,
     /// so this always returns, a few seconds later at most.
     pub async fn shutdown(&self, limit: Duration) {
         self.closing.send_replace(true);
@@ -656,11 +736,11 @@ impl AgentService {
             return;
         }
         let ending = async {
-            let left = runs
-                .iter()
-                .filter(|(_, run)| !run.ended.load(Ordering::SeqCst));
-            join_all(left.map(|(id, run)| async move {
+            join_all(runs.iter().map(|(id, run)| async move {
                 let _ = run.agent.kill(&run.session).await;
+                if run.ended.load(Ordering::SeqCst) {
+                    return;
+                }
                 let _ = self.mark(id, run, MessageStatus::Interrupted).await;
                 self.publish(id, &run.message_id, AgentEvent::Cancelled, &|_| {});
             }))
@@ -674,17 +754,22 @@ impl AgentService {
         join_all(self.adapters.iter().map(|agent| agent.shutdown())).await;
     }
 
+    /// Tells a run's agent to stop, and ends it by force if it takes too long. While the app closes
+    /// only [`AgentService::shutdown`] says how long that is.
+    async fn stop(&self, run: &ActiveRun) -> AppResult<()> {
+        let stopped = run.agent.cancel(&run.session);
+        if self.is_closing() {
+            return stopped.await;
+        }
+        match timeout(STOP_LIMIT, stopped).await {
+            Ok(stopped) => stopped,
+            Err(_) => run.agent.kill(&run.session).await,
+        }
+    }
+
     /// Waits until the app closes.
     async fn closed(&self) {
         let _ = self.closing.subscribe().wait_for(|closing| *closing).await;
-    }
-}
-
-/// Tells a run's agent to stop, and ends it by force if it takes too long.
-async fn stop(run: &ActiveRun) -> AppResult<()> {
-    match timeout(STOP_LIMIT, run.agent.cancel(&run.session)).await {
-        Ok(stopped) => stopped,
-        Err(_) => run.agent.kill(&run.session).await,
     }
 }
 

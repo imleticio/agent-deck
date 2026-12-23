@@ -190,7 +190,8 @@ pub trait AgentAdapter: Send + Sync {
     }
     /// Stops the session's run, letting the agent save it.
     async fn cancel(&self, session: &str) -> AppResult<()>;
-    /// Ends the session's run by force, when [`AgentAdapter::cancel`] takes too long.
+    /// Ends the session's run by force, when [`AgentAdapter::cancel`] takes too long. If it is
+    /// dropped before it is done, the next call ends what is left.
     async fn kill(&self, _session: &str) -> AppResult<()> {
         Err(AppError::new(
             "unsupported",
