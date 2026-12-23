@@ -1484,6 +1484,8 @@ impl App {
     /// Exits the app (iced's `exit`), once nothing is left to write.
     fn exit(&mut self) -> Task<Message> {
         self.exiting = true;
+        // iced waits for what waits for it, before `run` returns.
+        talo_core::search_path::stop();
         iced::exit()
     }
 

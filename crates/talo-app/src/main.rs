@@ -55,6 +55,7 @@ fn main() -> iced::Result {
     .title(talo_app::TITLE)
     .window(talo_app::window_settings(backdrop))
     .run();
+    // The app already did it, unless it ended in another way.
     search_path::stop();
     result
 }
