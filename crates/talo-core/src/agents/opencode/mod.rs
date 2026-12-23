@@ -70,13 +70,11 @@ impl OpenCodeAdapter {
 
     async fn binary_version() -> Option<String> {
         let mut command = search_path::command("opencode").await;
-        let output = tokio::time::timeout(
-            Duration::from_secs(3),
-            command.arg("--version").output(),
-        )
-        .await
-        .ok()?
-        .ok()?;
+        let output =
+            tokio::time::timeout(Duration::from_secs(3), command.arg("--version").output())
+                .await
+                .ok()?
+                .ok()?;
         if output.status.success() {
             String::from_utf8(output.stdout)
                 .ok()
