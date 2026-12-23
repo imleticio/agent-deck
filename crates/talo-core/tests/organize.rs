@@ -298,3 +298,27 @@ fn ca5_every_older_version_opens_with_nothing_placed() {
         }
     }
 }
+
+#[tokio::test]
+async fn ca6_renaming_trims_and_is_not_activity_also_while_it_works() {
+    let dir = tempdir().unwrap();
+    let core = Core::initialize(dir.path().into()).unwrap();
+    let id = thread(&core, "Before").await;
+    core.place_conversation(id.clone(), pinned(now())).await.unwrap();
+    turn(&core, &id, MessageStatus::Streaming).await;
+    let before = read(&core, &id).await;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+
+    let title = "  Login redirect  ".to_owned();
+    let renamed = core.rename_conversation(id.clone(), title).await.unwrap();
+    assert_eq!(renamed.title, "Login redirect");
+    let expected = Conversation {
+        title: "Login redirect".into(),
+        ..before
+    };
+    assert_eq!(format!("{renamed:?}"), format!("{expected:?}"));
+
+    let empty = core.rename_conversation(id.clone(), "   ".into()).await;
+    assert_eq!(empty.unwrap_err().kind, "validation");
+    assert_eq!(format!("{:?}", read(&core, &id).await), format!("{expected:?}"));
+}

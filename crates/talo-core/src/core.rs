@@ -167,6 +167,8 @@ impl Core {
             .await
     }
 
+    /// Changes the title of a thread, trimmed; also while its agent works. It does not count as
+    /// activity.
     pub async fn rename_conversation(
         &self,
         conversation_id: String,

@@ -44,6 +44,7 @@ mod live;
 pub mod organize;
 pub mod paste_dialog;
 pub mod reading;
+pub mod rename;
 pub mod requests;
 pub mod startup;
 mod quit;
@@ -93,6 +94,13 @@ impl Sidebar {
             .collect();
         chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         chats
+    }
+
+    fn conversations_mut(&mut self) -> impl Iterator<Item = &mut Conversation> {
+        self.projects
+            .iter_mut()
+            .flat_map(|entry| &mut entry.conversations)
+            .chain(&mut self.unassigned)
     }
 
     fn conversation(&self, id: &str) -> Option<&Conversation> {
@@ -283,8 +291,8 @@ pub enum Message {
     Send,
     /// The stop button: stops the reply of the open conversation.
     Stop,
-    /// Esc, unless a focused terminal takes it: cancels a close or a paste that asks, else stops
-    /// the reply if the message field is empty.
+    /// Esc, unless a focused terminal takes it: cancels a close or a paste that asks, or the new
+    /// title of the thread, else stops the reply if the message field is empty.
     Escape,
     /// An event from the `send_with_context` callback, of any conversation.
     Agent(AgentNotification),
@@ -412,6 +420,8 @@ pub enum Message {
     ToggleWorking,
     /// Settling and pinning threads (HU #36).
     Organize(organize::Event),
+    /// Renaming the open thread (HU #36).
+    Rename(rename::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -598,6 +608,7 @@ pub struct App {
     attention: sidebar::Attention,
     /// The threads pinned and settled here (HU #36).
     organized: organize::Organized,
+    renaming: rename::Renaming,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -703,6 +714,7 @@ impl App {
             reading: reading::Reading::default(),
             attention: sidebar::Attention::default(),
             organized: organize::Organized::default(),
+            renaming: rename::Renaming::default(),
         }
     }
 
@@ -755,6 +767,7 @@ impl App {
         if let Some(put_back) = put_back {
             task = Task::batch([task, put_back]);
         }
+        self.leave_title();
         if let Some(seen) = self.see() {
             task = Task::batch([task, seen]);
         }
@@ -778,7 +791,8 @@ impl App {
             // Shortcuts of what is behind the question.
             Message::NewConversation | Message::ToggleTerminal | Message::ToggleSidebar
                 if self.close.is_some() => {}
-            Message::SidebarLoaded(Ok(sidebar)) => {
+            Message::SidebarLoaded(Ok(mut sidebar)) => {
+                self.renaming.apply(&mut sidebar);
                 self.attention.load(&sidebar);
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
@@ -827,6 +841,9 @@ impl App {
             Message::Escape => {
                 if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
                     return self.handle(cancel);
+                }
+                if self.title_field().is_some() && !self.terminal_focused() {
+                    return self.rename(rename::Event::Cancel);
                 }
                 // Esc in a focused terminal belongs to its shell (vim, less, …), and with text in
                 // the field it must not stop a long reply by accident.
@@ -1230,6 +1247,7 @@ impl App {
             Message::WindowFocused(focused) => self.attention.focus(focused),
             Message::ToggleWorking => self.attention.toggle_working(),
             Message::Organize(event) => return self.organize(event),
+            Message::Rename(event) => return self.rename(event),
             Message::SeenStored => {
                 self.attention.stored();
                 if self.closing {
@@ -1437,7 +1455,7 @@ impl App {
 
     /// Whether something about the threads is being written.
     fn is_storing(&self) -> bool {
-        self.attention.is_storing() || self.organized.is_storing()
+        self.attention.is_storing() || self.organized.is_storing() || self.renaming.is_storing()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1803,6 +1821,9 @@ impl App {
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
         }
+        if self.title_field().is_some() {
+            subscriptions.push(iced::event::listen_with(rename::title_key));
+        }
         Subscription::batch(subscriptions)
     }
 
@@ -2152,7 +2173,8 @@ impl App {
         paste_dialog::over(panel.into(), dialog)
     }
 
-    /// The top bar over the chat: its title, then its repo and branch; `Settings` over Settings.
+    /// The top bar over the chat: its title, then its repo and branch, and at the end what can be
+    /// done with the thread; `Settings` over Settings.
     /// With the sidebar hidden, the button that shows it goes first.
     fn panel_bar(&self) -> Element<'_, Message> {
         let p = self.palette;
@@ -2169,6 +2191,8 @@ impl App {
         };
         if self.screen == Screen::Settings {
             bar = bar.push(title("Settings"));
+        } else if let Some(field) = self.title_view() {
+            bar = bar.push(field);
         } else if let Some(chat) = &self.chat {
             bar = bar.push(container(title(&chat.conversation.title)).clip(true));
             if let Some(location) = location(&chat.conversation) {
@@ -2185,6 +2209,12 @@ impl App {
                     .style(styles::tinted(p.muted_foreground)),
                 );
             }
+        }
+        let mut bar = row![container(bar).width(Fill).clip(true)]
+            .spacing(12)
+            .align_y(Center);
+        if self.screen == Screen::Chat && self.chat.is_some() {
+            bar = bar.push(self.thread_actions());
         }
         container(self.top_bar(hidden, bar)).id("top-bar").into()
     }

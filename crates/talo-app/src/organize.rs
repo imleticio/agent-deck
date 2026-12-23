@@ -58,7 +58,6 @@ pub(crate) struct Place {
 #[derive(Debug)]
 struct Undo {
     id: String,
-    title: String,
     before: Place,
     unseen: Option<Unseen>,
 }
@@ -101,8 +100,8 @@ impl App {
 
     /// `Settled "<title>"`, while it can be undone.
     pub fn settled_notice(&self) -> Option<String> {
-        let undo = self.organized.undo.as_ref()?;
-        Some(format!("Settled \"{}\"", truncate(&undo.title, NOTICE_CHARS)))
+        let title = &self.known(&self.organized.undo.as_ref()?.id)?.title;
+        Some(format!("Settled \"{}\"", truncate(title, NOTICE_CHARS)))
     }
 
     pub(crate) fn organize(&mut self, event: Event) -> Task<Message> {
@@ -176,7 +175,6 @@ impl App {
         if before.settled.is_some() || self.thread_activity(conversation).is_pending() {
             return None;
         }
-        let title = conversation.title.clone();
         let settled = Place {
             pinned: None,
             settled: Some(SystemTime::now()),
@@ -185,7 +183,6 @@ impl App {
         let stored = self.move_to(id, settled, false);
         self.organized.undo = Some(Undo {
             id: id.to_owned(),
-            title,
             before,
             unseen: self.attention.take_unseen(id),
         });

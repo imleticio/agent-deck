@@ -405,6 +405,26 @@ pub fn composer(
     }
 }
 
+/// The title of a thread as a field: on `background` with an `input` border, `ring` with the focus.
+pub fn title_field(
+    p: &'static Palette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, status| {
+        let focused = matches!(status, text_input::Status::Focused { .. });
+        let edge = if focused { p.ring } else { p.input };
+        text_input::Style {
+            background: p.background.into(),
+            border: border::rounded(RADIUS)
+                .width(1)
+                .color(over(p.background, edge)),
+            icon: p.muted_foreground,
+            placeholder: p.muted_foreground,
+            value: p.foreground,
+            selection: faded(p.ring, 0.35),
+        }
+    }
+}
+
 /// The message field's card: `card` at 84 %, `input` border, radius `2xl`, a soft drop shadow.
 /// With a haze (`haze_fill`: the opacity of `background`), Talo's translucent composer: the haze
 /// shows through, the border is `foreground` at 16 %, and the shadow is lighter.

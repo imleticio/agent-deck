@@ -207,6 +207,11 @@ impl Window {
     pub async fn key(&mut self, event: keyboard::Event) {
         let nowhere = Point::new(-1.0, -1.0);
         let (mut messages, status) = self.frame_of(nowhere, &[Event::Keyboard(event.clone())]);
+        if self.app.title_field().is_some() {
+            let id = iced::window::Id::unique();
+            let event = Event::Keyboard(event.clone());
+            messages.extend(talo_app::rename::title_key(event, status[0], id));
+        }
         if status[0] == Status::Ignored {
             messages.extend(talo_app::shortcut(event));
         }

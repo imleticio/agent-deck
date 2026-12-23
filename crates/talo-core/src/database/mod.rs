@@ -305,12 +305,13 @@ impl Database {
             .ok_or_else(|| not_found("Thread"))
     }
 
+    /// It is not activity: `updated_at` stays.
     pub fn rename_conversation(&self, id: &str, title: &str) -> AppResult<Conversation> {
         let changed = self
             .connect()?
             .execute(
-                "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, title, timestamp()],
+                "UPDATE conversations SET title = ?2 WHERE id = ?1",
+                params![id, title],
             )
             .map_err(sql_error)?;
         if changed == 0 {

@@ -97,6 +97,10 @@ and uses dark. The colors, the state colors
   `Pinned` whatever its state, until `Unpin`: first who waits for you, then the last one pinned. All
   of it survives a restart; if it cannot be written, `The change could not be saved: it is lost when
   the app closes.` shows.
+- **Rename** (#36): `Rename` in the top bar turns the title into a field. Enter saves it without the
+  spaces around it, Esc cancels and does not stop the agent, and so does opening something else. An
+  empty one says `The title cannot be empty.`; if it cannot be saved, `Could not rename the thread:
+  <error>`. It neither moves the thread nor changes its time, and can be done while the agent works.
 - **Layout** (#26): flat. The chat (or Settings) fills everything right of the sidebar, after a 1 px
   line. The 52 px top bar has the chat's title, repo and branch, shares its row with the macOS
   window buttons, and moves the window (a double click zooms it).
@@ -254,6 +258,7 @@ and uses dark. The colors, the state colors
 | Cmd+C | terminal | copies the selection (without one, nothing) |
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
+| Enter, Esc | the title being renamed | saves it, cancels |
 | Cmd+Q | anywhere | closes the app; asks if agents are running |
 | Esc | `2 agents are still working` dialog | cancels the close |
 
@@ -308,7 +313,7 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/rename.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 

@@ -113,7 +113,7 @@ priority) with its label, its section (`Pinned`, `Active`, `Working` or `Settled
 (`Conversation::pinned_at` and `settled_at`, schema version 7), or puts it back. A settled thread is
 not pinned and has no `unseen` result; put back without `seen_until`, it has the one it had. A
 message sent in it puts it back, with everything before as seen. None of this is activity
-(`updated_at`).
+(`updated_at`), nor is `core.rename_conversation`.
 
 ## Data folder
 
