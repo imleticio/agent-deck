@@ -27,13 +27,14 @@ use talo_core::errors::AppError;
 use talo_core::models::{
     Conversation, Message as ChatMessage, MessageRole, MessageStatus, Project,
 };
-use talo_core::services::agent::AgentNotification;
+use talo_core::services::agent::{AgentNotification, STOP_LIMIT};
 use talo_core::services::turns::ThreadSnapshot;
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 pub mod background;
 pub mod failed_copy;
+pub mod close_dialog;
 pub mod glass;
 pub mod haze;
 pub mod icons;
@@ -42,6 +43,7 @@ mod live;
 pub mod paste_dialog;
 pub mod reading;
 pub mod startup;
+mod quit;
 pub mod styles;
 pub mod title_bar;
 
@@ -279,8 +281,8 @@ pub enum Message {
     Send,
     /// The stop button: stops the reply of the open conversation.
     Stop,
-    /// Esc, unless a focused terminal takes it: cancels a paste that asks, else stops the reply if
-    /// the message field is empty.
+    /// Esc, unless a focused terminal takes it: cancels a close or a paste that asks, else stops
+    /// the reply if the message field is empty.
     Escape,
     /// An event from the `send_with_context` callback, of any conversation.
     Agent(AgentNotification),
@@ -386,8 +388,17 @@ pub enum Message {
     ScaleFactor(f32),
     /// The sidebar's glow layer got this logical size.
     SidebarResized(iced::Size),
-    /// The window's close button: write what is pending, then exit.
+    /// The window's close button: asks if agents are running, else writes what is pending and
+    /// exits.
     CloseRequested(iced::window::Id),
+    /// Cmd+Q or another way to quit: like the close button.
+    QuitRequested,
+    /// `Cancel` in the question before closing.
+    CancelClose,
+    /// `Stop and Close` in it.
+    StopAndClose,
+    /// No agent is left running.
+    AgentsStopped,
     /// The background image was decoded for the haze (or why it could not be).
     HazeSource {
         path: String,
@@ -528,6 +539,8 @@ pub struct App {
     sidebar_size: Option<iced::Size>,
     /// Slider ticks not written yet (the slider was not released).
     unsaved: bool,
+    /// The question before closing with agents running, or their end.
+    close: Option<close_dialog::Step>,
     /// The window asked to close: exit once the pending write ends.
     closing: bool,
     exiting: bool,
@@ -632,6 +645,7 @@ impl App {
             preview_size: None,
             sidebar_size: None,
             unsaved: false,
+            close: None,
             closing: false,
             exiting: false,
             haze_source: None,
@@ -686,6 +700,7 @@ impl App {
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
         }
+        quit::set_busy(!self.running.is_empty() || self.unsaved || self.saving);
         let haze = self.request_haze();
         if haze.is_empty() {
             task
@@ -696,6 +711,9 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            // Shortcuts of what is behind the question.
+            Message::NewConversation | Message::ToggleTerminal | Message::ToggleSidebar
+                if self.close.is_some() => {}
             Message::SidebarLoaded(Ok(sidebar)) => {
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
@@ -740,6 +758,7 @@ impl App {
             }
             Message::Edit(action) => self.composer.perform(action),
             Message::Send => return self.send(),
+            Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
             Message::Escape => {
                 if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
                     return self.handle(cancel);
@@ -789,6 +808,14 @@ impl App {
                 error,
             } => {
                 let sent = self.running.remove(&conversation_id);
+                let close = if self.close == Some(close_dialog::Step::Asking)
+                    && self.running.is_empty()
+                {
+                    // Nothing is left to ask about.
+                    self.request_close()
+                } else {
+                    Task::none()
+                };
                 if let (Some(_), Some(sent)) = (&error, sent) {
                     self.give_back(Some(&conversation_id), &sent);
                 }
@@ -799,11 +826,12 @@ impl App {
                 }
                 if self.selected() == Some(conversation_id.as_str()) {
                     // Show what was saved, not what was streamed.
-                    return self.load_messages(conversation_id);
+                    return Task::batch([self.load_messages(conversation_id), close]);
                 }
                 if let Some(chat) = self.background.remove(&conversation_id) {
                     self.keep_chat(chat);
                 }
+                return close;
             }
             Message::Cancelled {
                 conversation_id,
@@ -1021,7 +1049,15 @@ impl App {
             }
             Message::WindowOpened(id) => {
                 self.window_id = Some(id);
-                let scale = iced::window::scale_factor(id).map(Message::ScaleFactor);
+                let quit = iced::window::run(id, |_| {
+                    if let Err(reason) = quit::install() {
+                        eprintln!("Quitting will not ask about running agents: {reason}");
+                    }
+                });
+                let scale = Task::batch([
+                    iced::window::scale_factor(id).map(Message::ScaleFactor),
+                    quit.discard(),
+                ]);
                 if self.backdrop == glass::Backdrop::Glass {
                     return Task::batch([
                         iced::window::run(id, glass::install).map(Message::GlassInstalled),
@@ -1112,7 +1148,7 @@ impl App {
                     return self.save_preference();
                 }
                 if self.closing {
-                    return self.exit();
+                    return self.request_close();
                 }
             }
             Message::TogglePreview => self.preview_conversation = !self.preview_conversation,
@@ -1120,15 +1156,28 @@ impl App {
             Message::PreviewResized(size) => self.preview_size = Some(size),
             Message::ScaleFactor(scale) => self.scale_factor = Some(scale),
             Message::SidebarResized(size) => self.sidebar_size = Some(size),
-            Message::CloseRequested(_) => {
-                self.closing = true;
-                if self.unsaved && !self.saving {
-                    return self.save_preference();
-                }
-                if !self.saving {
-                    return self.exit();
+            Message::CloseRequested(_) | Message::QuitRequested => return self.request_close(),
+            Message::CancelClose => {
+                if self.close == Some(close_dialog::Step::Asking) {
+                    self.close = None;
                 }
             }
+            Message::StopAndClose => {
+                if self.close != Some(close_dialog::Step::Asking) {
+                    return Task::none();
+                }
+                self.close = Some(close_dialog::Step::Stopping(self.running.len()));
+                let core = self.core.clone();
+                return Task::perform(
+                    async move {
+                        if let Some(core) = core {
+                            core.agents().shutdown(STOP_LIMIT).await;
+                        }
+                    },
+                    |()| Message::AgentsStopped,
+                );
+            }
+            Message::AgentsStopped => return self.leave(),
             Message::HazeSource { path, result } => {
                 if self.haze_decoding.as_ref() == Some(&path) {
                     self.haze_decoding = None;
@@ -1232,6 +1281,50 @@ impl App {
             off_thread(move || writer(&data_dir, &preference).is_ok()),
             |saved| Message::PreferenceSaved(saved == Some(true)),
         )
+    }
+
+    /// Closes the app, or asks first if agents are running.
+    fn request_close(&mut self) -> Task<Message> {
+        if matches!(self.close, Some(close_dialog::Step::Stopping(_))) {
+            // `closing`: they are stopped, only a write was pending.
+            return if self.closing {
+                self.leave()
+            } else {
+                Task::none()
+            };
+        }
+        if self.running.is_empty() {
+            self.close = None;
+            return self.leave();
+        }
+        self.closing = false;
+        self.close = Some(close_dialog::Step::Asking);
+        // Esc and the rest of the keys are for the question.
+        for session in self.terminals.values_mut() {
+            session.set_focused(false);
+        }
+        let unfocus = iced::advanced::widget::operate(
+            iced::advanced::widget::operation::focusable::unfocus(),
+        );
+        let show = self.window_id.map_or_else(Task::none, |id| {
+            Task::batch([
+                iced::window::minimize(id, false),
+                iced::window::gain_focus(id),
+            ])
+        });
+        Task::batch([unfocus, show])
+    }
+
+    /// Exits once the pending write ends.
+    fn leave(&mut self) -> Task<Message> {
+        self.closing = true;
+        if self.unsaved && !self.saving {
+            return self.save_preference();
+        }
+        if self.saving {
+            return Task::none();
+        }
+        self.exit()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1568,6 +1661,7 @@ impl App {
         subscriptions.push(iced::window::open_events().map(Message::WindowOpened));
         // `main` turns off exit-on-close, so a pending preference write ends first.
         subscriptions.push(iced::window::close_requests().map(Message::CloseRequested));
+        subscriptions.push(Subscription::run(quit::requests).map(|()| Message::QuitRequested));
         subscriptions.push(iced::window::events().filter_map(|(_, event)| match event {
             iced::window::Event::Rescaled(scale) => Some(Message::ScaleFactor(scale)),
             _ => None,
@@ -1681,11 +1775,14 @@ impl App {
             }
             None => main.into(),
         };
-        container(content)
+        let content = container(content)
             .style(styles::shell(p, surface))
             .width(Fill)
-            .height(Fill)
-            .into()
+            .height(Fill);
+        let dialog = self
+            .close
+            .map(|step| close_dialog::view(p, step, self.running.len()));
+        paste_dialog::over(content.into(), dialog)
     }
 
     /// `content` in a bar of [`TOP_BAR`] that moves the window. `leftmost`: it is under the
@@ -2538,11 +2635,12 @@ impl App {
             .is_some_and(|id| self.running.contains_key(id))
     }
 
-    /// Whether a message can be sent now: the agent is available, and a conversation is open,
-    /// not running and with its messages loaded, or a draft is open and its conversation is not
+    /// Whether a message can be sent now: the app does not ask about closing, the agent is
+    /// available, and a conversation is open, not running and with its messages loaded, or a draft is open and its conversation is not
     /// being created.
     pub fn can_send(&self) -> bool {
         self.core.is_some()
+            && self.close.is_none()
             && self.agent_error.is_none()
             && match (&self.chat, &self.draft) {
                 (Some(chat), _) => {

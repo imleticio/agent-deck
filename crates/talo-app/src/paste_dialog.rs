@@ -48,14 +48,24 @@ pub fn view<'a>(p: &'static Palette, session: &TerminalSession) -> Option<Elemen
         choice("Paste", confirm(session)).style(styles::primary(p)),
     ]
     .spacing(8);
+    Some(card(p, title(lines), BODY, buttons.into()))
+}
+
+/// A question centered over what it is about, which it dims.
+pub(crate) fn card<'a>(
+    p: &'static Palette,
+    title: String,
+    body: &'static str,
+    buttons: Element<'a, Message>,
+) -> Element<'a, Message> {
     let card = column![
-        text(title(lines)).size(15).font(medium()),
-        text(BODY).size(13).color(p.muted_foreground),
+        text(title).size(15).font(medium()),
+        text(body).size(13).color(p.muted_foreground),
         buttons,
     ]
     .spacing(12);
     let card = container(card).padding(18).width(340).style(dialog(p));
-    Some(container(card).center(Fill).style(backdrop).into())
+    container(card).center(Fill).style(backdrop).into()
 }
 
 /// `panel` with the dialog over it; while it is there the panel gets no clicks. The layers are
