@@ -78,6 +78,13 @@ and uses dark. The colors, the state colors
   `Interrupted` below an interrupted reply. The reply streams in while the agent writes it; tool,
   task (`Tasks: a, b`), status and attention events show as one line each. A tool keeps its line
   when it ends, with `(failed)` if it did. Errors show as a red card above the message field.
+- **Reading** ([#35](https://github.com/imleticio/agent-deck/issues/35)): a thread opens at its end
+  and follows the new text, as it does after sending. Scroll up more than 48 px and what you read
+  stays still; `Jump to latest`, or scrolling back to the end, follows again. `Copy` under a message
+  copies it as written, Markdown included (not while the reply is being written); the one of a code
+  block copies only its code. A click on an `http` or `https` link opens it in the default browser
+  (`Could not open the link: <error>` if it cannot); any other one opens nothing and says
+  `Only http and https links can be opened.`
 - **Message field** (#27): `Ask anything…`, at least 2 lines high and at most 208 px, then it
   scrolls. Its round button sends, with text; while a reply runs it is red and stops it, also with
   text written. Esc stops the reply only when the field is empty (spaces do not count), so typing
@@ -185,6 +192,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
   and its hooks run.
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
   that folder.
+- The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
+- The place where you were reading is not kept when you open another thread.
 - Unsent text is lost when the app closes.
 - The agent is checked once, at startup: the banner stays until you restart the app.
 - The stop button and Esc stop the reply of the open conversation only. To stop another one, open it.
@@ -203,7 +212,7 @@ cargo test -p talo-app
 ```
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
-`iced_test`), on temporary data folders, with a fake OpenCode server
+`iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
 (`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.

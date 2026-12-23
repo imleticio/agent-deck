@@ -28,6 +28,8 @@ iced = { version = "0.14.0", default-features = false, features = ["wgpu", "adva
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # `<data_dir>/preferences.json` (HU #20 CA4).
 serde_json = "1"
+# Tells web links from the rest (HU #35).
+url = "2"
 # Native folder picker of the draft's repository control (async, in a Task).
 rfd = "0.18.0"
 
