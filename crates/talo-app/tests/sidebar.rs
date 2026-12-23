@@ -77,7 +77,10 @@ async fn s1_a_data_dir_that_cannot_be_opened_shows_the_error_instead_of_panickin
     let app = boot(file.clone()).await;
 
     let error = app.error().expect("the app shows an error");
-    let prefix = format!("Could not open agent-deck's data in {}: ", file.display());
+    let prefix = format!(
+        "Could not open agent-deck's data in {}: ",
+        file.display()
+    );
     assert!(error.starts_with(&prefix), "error: {error}");
     assert!(app.sidebar().projects.is_empty());
     assert!(app.sidebar().unassigned.is_empty());
@@ -93,7 +96,7 @@ async fn s1_without_a_data_dir_the_app_shows_the_error() {
 }
 
 #[test]
-fn s1_talo_data_dir_overrides_the_default_data_dir() {
+fn s1_agent_deck_data_dir_overrides_the_default_data_dir() {
     assert_eq!(
         talo_app::data_dir(Some("/tmp/talo-demo".into())),
         Some(PathBuf::from("/tmp/talo-demo"))
@@ -101,7 +104,7 @@ fn s1_talo_data_dir_overrides_the_default_data_dir() {
 }
 
 #[test]
-fn s1_without_talo_data_dir_the_default_data_dir_is_used() {
+fn s1_without_agent_deck_data_dir_the_default_data_dir_is_used() {
     assert_eq!(talo_app::data_dir(None), talo_core::default_data_dir());
 }
 

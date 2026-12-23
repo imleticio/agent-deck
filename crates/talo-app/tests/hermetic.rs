@@ -2,7 +2,7 @@
 //! `new_conversation` binaries) never runs `claude` or `opencode` nor contacts an OpenCode server,
 //! so those tests do not depend on what is installed or running here.
 //!
-//! Its own binary because it sets `PATH` and `TALO_OPENCODE_ENDPOINT` for the whole process.
+//! Its own binary because it sets `PATH` and `AGENT_DECK_OPENCODE_ENDPOINT` for the whole process.
 
 mod common;
 
@@ -39,7 +39,7 @@ async fn boot_does_not_run_an_agent_nor_contact_a_server() {
     // SAFETY: the only test in this binary; set before any Core exists.
     unsafe {
         std::env::set_var("PATH", path);
-        std::env::set_var("TALO_OPENCODE_ENDPOINT", &endpoint);
+        std::env::set_var("AGENT_DECK_OPENCODE_ENDPOINT", &endpoint);
     }
     let dir = tempdir().unwrap();
 

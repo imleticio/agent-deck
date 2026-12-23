@@ -1,4 +1,4 @@
-//! HU #26 CA1 and CA2: the flat palettes, the state colors and the radii; HU #15 CA2: `TALO_THEME`.
+//! HU #26 CA1 and CA2: the flat palettes, the state colors and the radii; HU #15 CA2: `AGENT_DECK_THEME`.
 
 mod common;
 
@@ -118,12 +118,12 @@ fn h26_the_radii_are_4_6_8_12_and_16() {
 }
 
 #[test]
-fn s2_without_talo_theme_the_palette_is_dark() {
+fn s2_without_agent_deck_theme_the_palette_is_dark() {
     assert_eq!(theme::mode_from_env(None), (Mode::Dark, None));
 }
 
 #[test]
-fn s2_talo_theme_light_and_dark_select_the_palette() {
+fn s2_agent_deck_theme_light_and_dark_select_the_palette() {
     assert_eq!(
         theme::mode_from_env(Some(OsStr::new("light"))),
         (Mode::Light, None)
@@ -137,7 +137,7 @@ fn s2_talo_theme_light_and_dark_select_the_palette() {
 }
 
 #[test]
-fn s2_an_invalid_talo_theme_warns_and_falls_back_to_dark() {
+fn s2_an_invalid_agent_deck_theme_warns_and_falls_back_to_dark() {
     assert_eq!(
         theme::mode_from_env(Some(OsStr::new("sepia"))),
         (

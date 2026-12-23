@@ -30,18 +30,24 @@ use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, P
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 pub mod background;
+pub mod failed_copy;
 pub mod glass;
 pub mod haze;
 pub mod icons;
+pub mod instance;
 pub mod paste_dialog;
+pub mod startup;
 pub mod styles;
 pub mod title_bar;
 
 use icons::{Icon, icon};
 pub mod theme;
 
-/// Data directory: `TALO_DATA_DIR` when set (pass `std::env::var_os("TALO_DATA_DIR")`), else
-/// talo-core's [`default_data_dir`](talo_core::default_data_dir), the one the Tauri Talo uses.
+/// The window's title.
+pub const TITLE: &str = "agent-deck";
+
+/// Data directory: `AGENT_DECK_DATA_DIR` when set (pass its `std::env::var_os`), else talo-core's
+/// [`default_data_dir`](talo_core::default_data_dir), agent-deck's own.
 pub fn data_dir(override_dir: Option<OsString>) -> Option<PathBuf> {
     override_dir
         .map(PathBuf::from)
@@ -384,6 +390,8 @@ pub enum Message {
     HazeDue(haze::Key),
     /// A haze was rendered off the UI thread (`None`: the render panicked; it is not retried).
     HazeRendered(haze::Key, Option<iced::widget::image::Handle>),
+    /// The first copy of Talo's data, or a second process ([`startup`]).
+    Startup(startup::Message),
 }
 
 /// What the chat side of the window shows.
@@ -470,6 +478,10 @@ pub struct App {
     /// could not be created.
     notice: Option<String>,
     error: Option<String>,
+    /// Talo's data could not be copied: its screen takes the window until it is answered.
+    failed_copy: Option<failed_copy::FailedCopy>,
+    /// Whether opening the data after a failed copy checks the agent, as at startup.
+    check_agent: bool,
     /// Built once: [`App::theme`] is called on every frame.
     theme: iced::Theme,
     /// Talo's tokens for the widget styles: the palette of `theme`.
@@ -555,7 +567,18 @@ impl App {
     }
 
     fn start(data_dir: Option<PathBuf>, check_agent: bool) -> (Self, Task<Message>) {
-        let mut app = Self {
+        let mut app = Self::closed();
+        let Some(data_dir) = data_dir else {
+            app.error = Some("The user data folder was not found".into());
+            return (app, Task::none());
+        };
+        let task = app.open_data(data_dir, check_agent);
+        (app, task)
+    }
+
+    /// The app without its data.
+    fn closed() -> Self {
+        Self {
             core: None,
             sidebar: Sidebar::default(),
             chat: None,
@@ -576,6 +599,8 @@ impl App {
             selected_project: None,
             notice: None,
             error: None,
+            failed_copy: None,
+            check_agent: true,
             theme: theme::Mode::default().theme(),
             palette: theme::Mode::default().palette(),
             sidebar_drag: None,
@@ -607,11 +632,11 @@ impl App {
             haze_pending: HashSet::new(),
             haze_rendering: HashSet::new(),
             haze_renders: 0,
-        };
-        let Some(data_dir) = data_dir else {
-            app.error = Some("The user data folder was not found".into());
-            return (app, Task::none());
-        };
+        }
+    }
+
+    /// Opens the data in `data_dir` ([`App::new`]).
+    fn open_data(&mut self, data_dir: PathBuf, check_agent: bool) -> Task<Message> {
         match Core::initialize(data_dir.clone()) {
             Ok(core) => {
                 let sidebar = Task::perform(load_sidebar(core.clone()), Message::SidebarLoaded);
@@ -623,26 +648,23 @@ impl App {
                 } else {
                     sidebar
                 };
-                app.chat_background = background::load(core.data_dir());
-                if app
+                self.chat_background = background::load(core.data_dir());
+                if self
                     .chat_background
                     .image_path
                     .as_ref()
                     .is_some_and(|path| !Path::new(path).exists())
                 {
-                    app.background_missing = true;
-                    app.settings_error = Some(background::MISSING.to_owned());
+                    self.background_missing = true;
+                    self.settings_error = Some(background::MISSING.to_owned());
                 }
-                app.core = Some(core);
-                app.draft = Some(Draft::default());
-                (app, task)
+                self.core = Some(core);
+                self.draft = Some(Draft::default());
+                task
             }
             Err(error) => {
-                app.error = Some(format!(
-                    "Could not open agent-deck's data in {}: {error}",
-                    data_dir.display()
-                ));
-                (app, Task::none())
+                self.error = Some(startup::data_error(&data_dir, error));
+                Task::none()
             }
         }
     }
@@ -994,6 +1016,7 @@ impl App {
                     .window_id
                     .map_or_else(Task::none, iced::window::toggle_maximize);
             }
+            Message::Startup(message) => return self.handle_startup(message),
             Message::Link(_) | Message::GlassInstalled(Ok(())) => {}
             Message::GlassInstalled(Err(reason)) => {
                 eprintln!("{}", glass::failure(&reason));
@@ -1620,6 +1643,11 @@ impl App {
     /// window. The line is grabbed on a strip of [`EDGE_GRIP`] over it.
     pub fn view(&self) -> Element<'_, Message> {
         let p = self.palette;
+        if let Some(failed) = &self.failed_copy {
+            return container(column![self.top_bar(true, space()), failed.view(p)])
+                .style(styles::pane(p))
+                .into();
+        }
         let surface = self.sidebar_surface();
         let haze = haze_layer(
             self.shown_haze(self.haze_key()),

@@ -269,8 +269,8 @@ async fn agents_deliver_notifications_to_callback_and_are_shared_by_clones() {
     // SAFETY: Rust's std serializes environment access, and this is the only test in this binary
     // that talks to OpenCode; the other tests never reach the endpoint the adapter reads here.
     unsafe {
-        std::env::set_var("TALO_OPENCODE_ENDPOINT", &url);
-        std::env::set_var("TALO_AGENT", "opencode");
+        std::env::set_var("AGENT_DECK_OPENCODE_ENDPOINT", &url);
+        std::env::set_var("AGENT_DECK_AGENT", "opencode");
     }
     let dir = tempdir().unwrap();
     let core = Core::initialize(dir.path().to_path_buf()).unwrap();
@@ -336,8 +336,8 @@ async fn save_chat_background_stores_image_under_data_dir() {
 }
 
 #[test]
-fn default_data_dir_uses_the_desktop_app_identifier() {
+fn default_data_dir_is_the_apps_own_folder() {
     let path = talo_core::default_data_dir().unwrap();
-    assert!(path.ends_with("app.talo.desktop"));
+    assert!(path.ends_with("agent-deck"));
     assert_eq!(path.parent(), dirs::data_dir().as_deref());
 }

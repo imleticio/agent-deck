@@ -3,6 +3,7 @@
 //! Extracted from Talo's original desktop shell so a native UI can call it directly.
 
 pub mod agents;
+pub mod data_dir;
 pub mod database;
 pub mod errors;
 pub mod git;
@@ -12,4 +13,5 @@ pub mod services;
 
 mod core;
 
-pub use core::{Core, default_data_dir};
+pub use core::Core;
+pub use data_dir::default_data_dir;

@@ -28,18 +28,18 @@ user, out of scope: the native app uses the `background` color.
 close it, then load the file into its `talo.db`:
 
 ```sh
-TALO_DATA_DIR=/tmp/talo-ui-demo cargo run -p talo-app   # creates /tmp/talo-ui-demo/talo.db; close the window
+AGENT_DECK_DATA_DIR=/tmp/talo-ui-demo cargo run -p talo-app   # creates /tmp/talo-ui-demo/talo.db; close the window
 sqlite3 /tmp/talo-ui-demo/talo.db < crates/talo-app/docs/ui-reference/seed.sql
-TALO_DATA_DIR=/tmp/talo-ui-demo cargo run -p talo-app   # shows the seed data
+AGENT_DECK_DATA_DIR=/tmp/talo-ui-demo cargo run -p talo-app   # shows the seed data
 ```
 
 `seed.sql` starts by deleting every project, conversation and message of that database: never load
-it into the real data (`~/Library/Application Support/app.talo.desktop`). The conversations point
+it into the real data (`~/Library/Application Support/agent-deck`, or Talo's `app.talo.desktop`). The conversations point
 at `/Users/leonel/Developer/terminal` as their repo; on another machine the repo path is shown
 as is.
 
 The native captures were taken the same way: `cargo run -p talo-app` (debug) with
-`TALO_DATA_DIR` on a fresh folder loaded with `seed.sql`, the window resized to the Tauri capture's
+`AGENT_DECK_DATA_DIR` on a fresh folder loaded with `seed.sql`, the window resized to the Tauri capture's
 1470×923 pt, captured on a Retina screen with `screencapture -R` and downscaled to 1470 px wide.
 Both apps put the message column at the same place (x 505–1176).
 
@@ -84,7 +84,7 @@ de alcance** (on purpose, or in the issue's "Fuera de alcance" list) or **pendie
 
 - **Reduce Transparency**: System Settings › Accessibility › Display › Reduce transparency on, relaunch
   the app: the sidebar and the card's margins are the solid `sidebar` color, no glass.
-- **Light palette**: `TALO_THEME=light`: the light tokens, a solid window (no glass, as in Talo).
+- **Light palette**: `AGENT_DECK_THEME=light`: the light tokens, a solid window (no glass, as in Talo).
 - **Terminal over glass**: Cmd+J with a conversation open: the terminal is opaque inside the card.
 - **Stop button**: while a reply streams, the round button shows the filled square and stops it
   (also Esc).

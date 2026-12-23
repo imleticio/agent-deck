@@ -10,16 +10,46 @@ Sidebar, chat and a terminal per conversation, in a flat window
 ## Run
 
 ```sh
-cargo run -p talo-app                              # Talo's data: talo_core::default_data_dir()
-TALO_DATA_DIR=/tmp/talo-demo cargo run -p talo-app # separate data, to try it without touching yours
+cargo run -p talo-app                                    # your data
+AGENT_DECK_DATA_DIR=/tmp/demo cargo run -p talo-app      # separate data, to try it without touching yours
 ```
 
-Without `TALO_DATA_DIR` the app uses the same data as the Tauri Talo
-(`~/Library/Application Support/app.talo.desktop` on macOS). New threads use Claude Code;
-`TALO_AGENT=opencode` makes them use OpenCode, and `TALO_OPENCODE_ENDPOINT` points it at another
-server, as in talo-core. `TALO_THEME=light` or `TALO_THEME=dark` picks the
-palette (dark by default, whatever macOS's appearance); another value prints
-`Unknown theme: <value>. Use light or dark` on stderr and uses dark. The colors, the state colors
+The binary is `agent-deck`: macOS names the menu after it.
+
+### Data folder
+
+Your data is in `~/Library/Application Support/agent-deck` on macOS
+([#29](https://github.com/imleticio/agent-deck/issues/29)).
+
+- **First start.** If that folder has no `talo.db` and the original Talo
+  (`~/Library/Application Support/app.talo.desktop`) has one, its projects, threads, messages,
+  sessions, `preferences.json` and `backgrounds/` are copied, with Talo open or closed. Talo's files
+  are only read. After that the two apps share nothing: a new thread in one is not in the other. The
+  copied window options that need a restart apply on the next start if the copy had to be retried.
+- **If the copy fails**, the window shows `Could not copy Talo's data: <error>. Talo's data was not
+  changed.` with `Retry` and `Start empty`, which goes on without Talo's threads and does not offer
+  the copy again. A copy that was cut starts again from scratch on the next start.
+- **Copied threads and their agents.** A Claude thread without a repo runs in the data folder's
+  `scratch/`, which is now another one; if Claude does not find its session there, the thread says that
+  a new one starts, without the earlier messages. An OpenCode session is linked from both apps: do
+  not go on with the same thread in both.
+- **One process per folder.** A second one brings the first one's window to the front, prints
+  `agent-deck is already running.` and ends with code 0. With another `AGENT_DECK_DATA_DIR` both run.
+
+### Variables
+
+| Variable | Does |
+| --- | --- |
+| `AGENT_DECK_DATA_DIR` | uses that data folder; Talo's data is never copied to it |
+| `AGENT_DECK_THEME` | `light` or `dark` (the default, whatever macOS's appearance) |
+| `AGENT_DECK_AGENT` | `opencode`: new threads use OpenCode instead of Claude Code |
+| `AGENT_DECK_OPENCODE_ENDPOINT` | another OpenCode server |
+
+The `TALO_*` ones are not read any more. With only `TALO_DATA_DIR` set the app does not open: it
+prints `TALO_DATA_DIR is no longer used. Use AGENT_DECK_DATA_DIR.` and ends with code 2.
+
+Another value of `AGENT_DECK_THEME` prints `Unknown theme: <value>. Use light or dark` on stderr
+and uses dark. The colors, the state colors
 (`approval`, `question`, `working`, `done`, `failed`) and the radii are in `src/theme.rs`
 ([#26](https://github.com/imleticio/agent-deck/issues/26)): flat black, with a violet accent.
 
@@ -160,7 +190,6 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - The stop button and Esc stop the reply of the open conversation only. To stop another one, open it.
 - A message sent from a draft opens its new conversation when it is created, even if you opened
   another chat meanwhile.
-- The Tauri Talo and this app open at the same time on the same data (SQLite) is not supported.
 - Each live terminal costs about 44 MB (its own font system and glyph atlas, see
   `odd/tasks/hu-12-talo-terminal.md` L12). Terminals live until the app exits.
 - The terminal panel is shown or hidden for every conversation at once, with a fixed height.
