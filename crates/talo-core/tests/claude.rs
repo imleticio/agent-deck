@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use talo_core::agents::claude::ClaudeAdapter;
-use talo_core::agents::{AgentAdapter, AgentEvent, PromptContext};
+use talo_core::agents::{AgentAdapter, AgentEvent, AgentTask, PromptContext};
 use talo_core::database::Database;
 use talo_core::errors::AppResult;
 use talo_core::models::{Message, MessageStatus};
@@ -220,7 +220,7 @@ async fn ca2_ca3_ca4_streams_in_the_repo_and_resumes_the_session_after_a_restart
         2,
         "{log}"
     );
-    assert!(log.contains("env none 1"), "{log}");
+    assert!(log.contains("env none 1 none"), "{log}");
     // Only what the user typed is sent.
     assert!(setup.read("prompts").contains(r#""content":"hola""#));
 }
@@ -668,6 +668,147 @@ async fn hu28_ca6_a_reply_that_cannot_be_saved_ends_its_process() {
     assert!(reply.unwrap_err().message.contains("constraint failed"));
     setup.no_process_left(2).await;
     assert_eq!(setup.last_message(&id).status, MessageStatus::Failed);
+}
+
+/// The task lists told, in order, as `label state`.
+fn task_lists(events: &[AgentEvent]) -> Vec<Vec<String>> {
+    let line = |task: &AgentTask| format!("{} {}", task.label, task.state);
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Tasks { tasks } => Some(tasks.iter().map(line).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The names of the tools told.
+fn tools(events: &[AgentEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Tool { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn hu30_ca6_the_task_tools_are_one_list_that_goes_on_in_the_next_messages() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (reply, events) = setup.send(&id, "tareas").await;
+
+    assert_eq!(reply.unwrap().content, "Listo");
+    let lists = task_lists(&events);
+    // Three created and four updates; the one of a task that does not exist changes nothing.
+    assert_eq!(lists.len(), 7);
+    assert_eq!(lists[0], ["Read the code pending"]);
+    assert_eq!(
+        lists[5],
+        [
+            "Read the code completed",
+            "Write the test active",
+            "Tidy up pending"
+        ]
+    );
+    assert_eq!(
+        lists[6],
+        ["Read the code completed", "Write the test active"]
+    );
+    // The list says it all: its tools are not shown too.
+    assert_eq!(tools(&events), ["ToolSearch", "ToolSearch"]);
+
+    let (_, events) = setup.send(&id, "retoma").await;
+    assert_eq!(
+        task_lists(&events).last().unwrap(),
+        &["Read the code completed", "Write it all completed"]
+    );
+    let (_, events) = setup.send(&id, "lista").await;
+    assert_eq!(task_lists(&events), [["Ship it pending"]]);
+    // Another thread has its own.
+    let other = setup.conversation().await;
+    let (_, events) = setup.send(&other, "lista").await;
+    assert_eq!(task_lists(&events), [["Ship it pending"]]);
+}
+
+/// After a restart Claude goes on with a list this app does not know.
+#[tokio::test]
+async fn hu30_ca6_a_task_from_before_a_restart_has_its_number() {
+    let mut setup = setup();
+    let id = setup.conversation().await;
+    setup.send(&id, "tareas").await.0.unwrap();
+    setup.service = service(&setup.db, &setup.bin, &setup.data);
+    let (_, events) = setup.send(&id, "retoma").await;
+    assert_eq!(task_lists(&events)[0], ["Task #2 completed"]);
+    assert_eq!(task_lists(&events)[1], ["Write it all completed"]);
+}
+
+#[tokio::test]
+async fn hu30_ca8_a_subagent_is_one_action_and_nothing_it_says_is_in_the_reply() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (reply, events) = setup.send(&id, "delega").await;
+
+    assert_eq!(reply.unwrap().content, "Listo");
+    let folder = setup.repo.path().canonicalize().unwrap();
+    let mut told: Vec<(&str, &str, &str, Option<&str>, usize)> = Vec::new();
+    for event in &events {
+        if let AgentEvent::Tool {
+            id,
+            title,
+            state,
+            action,
+            output,
+            files,
+            ..
+        } = event
+        {
+            assert_eq!(action, "subagent");
+            let output = output.as_deref();
+            told.push((id, title, state, output, files.len()));
+        }
+    }
+    let error = Some("Agent type 'nonexistent-type' not found.");
+    assert_eq!(
+        told,
+        [
+            ("a1", "Review the tests", "running", None, 0),
+            // What it changed counts; what it could not change does not.
+            ("a1", "Review the tests", "running", None, 1),
+            // What a subagent of its own changed, too.
+            ("a1", "Review the tests", "running", None, 2),
+            // Its report, without what Claude Code adds around it.
+            ("a1", "Review the tests", "completed", Some("done"), 2),
+            ("a2", "Review B", "running", None, 0),
+            ("a2", "Review B", "error", error, 0),
+        ]
+    );
+    let changed = ["nested.rs", "deep.rs"].map(|file| folder.join(file).display().to_string());
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Tool { files, .. } if *files == changed))
+    );
+}
+
+/// Claude Code answers an interrupted command as if it had failed.
+#[tokio::test]
+async fn hu30_a_command_in_progress_when_i_stop_does_not_fail() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (run, mut events) = setup.start(&id, "corre");
+    while !matches!(events.recv().await.unwrap(), AgentEvent::Tool { .. }) {}
+    setup.service.cancel(id.clone(), |_| {}).await.unwrap();
+    assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
+    let turn = setup.service.thread(id).await.unwrap().turns.pop().unwrap();
+    assert_eq!(turn.status, MessageStatus::Interrupted);
+    let labels: Vec<_> = talo_core::services::activity::entries(&turn, None);
+    assert!(
+        matches!(&labels[..], [talo_core::services::activity::Entry::Row(row)]
+            if row.label == "Stopped sleep 20"),
+        "{labels:?}"
+    );
 }
 
 /// `cargo test -p talo-core --test claude -- --ignored`: uses the real `claude` and your account.

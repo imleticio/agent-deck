@@ -32,6 +32,7 @@ use talo_core::services::turns::ThreadSnapshot;
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
+pub mod activity;
 pub mod background;
 pub mod failed_copy;
 pub mod close_dialog;
@@ -46,6 +47,7 @@ pub mod startup;
 mod quit;
 pub mod sidebar;
 pub mod styles;
+mod tail;
 pub mod title_bar;
 
 use icons::{Icon, icon};
@@ -106,10 +108,8 @@ pub struct Chat {
     pub conversation: Conversation,
     /// Ordered by `sequence`.
     pub messages: Vec<ChatMessage>,
-    /// One line per tool, task list, status or attention event of the current run.
-    pub activity: Vec<String>,
-    /// The line in `activity` of each tool of the current run, by tool id.
-    tool_lines: HashMap<String, usize>,
+    /// What the agent did in its turns (HU #30).
+    work: activity::Work,
     /// Why the messages could not be loaded or sent. Of one that was sent, it stays until the next.
     pub error: Option<String>,
     /// The parsed markdown of each message, by index (see [`Chat::body`]).
@@ -147,21 +147,6 @@ const LAST_WORDS: Duration = Duration::from_secs(3);
 pub const MARKDOWN_FLUSH: Duration = Duration::from_millis(50);
 
 impl Chat {
-    /// Shows `event` as a line. A tool keeps the line it started with, updated when it ends.
-    fn add_activity(&mut self, event: &AgentEvent) {
-        let Some(line) = activity_line(event) else {
-            return;
-        };
-        if let AgentEvent::Tool { id, .. } = event {
-            if let Some(&index) = self.tool_lines.get(id) {
-                self.activity[index] = line;
-                return;
-            }
-            self.tool_lines.insert(id.clone(), self.activity.len());
-        }
-        self.activity.push(line);
-    }
-
     /// The markdown items of message `index`, as drawn: a reply (and any [`MessageLayout::Prose`]
     /// message) is parsed; my messages are bubbles of plain text, so they have none.
     pub fn markdown(&self, index: usize) -> &[markdown::Item] {
@@ -188,7 +173,9 @@ impl Chat {
     }
 
     fn parse_markdown(&mut self) {
-        self.markdown = self.messages.iter().map(parse_markdown).collect();
+        self.work.parse();
+        let parse = |message| parse_reply(&self.work, message);
+        self.markdown = self.messages.iter().map(parse).collect();
     }
 
     /// Bytes of the last message not in its parsed markdown yet (a streaming reply's tail).
@@ -206,7 +193,8 @@ impl Chat {
     /// `n / 256` parses plus one per tick, not one per delta.
     fn parse_last(&mut self) {
         if let (Some(message), Some(parsed)) = (self.messages.last(), self.markdown.last_mut()) {
-            *parsed = parse_markdown(message);
+            self.work.parse_last();
+            *parsed = parse_reply(&self.work, message);
         }
     }
 }
@@ -259,6 +247,17 @@ impl From<talo_core::git::Repository> for DraftRepository {
             path: repository.path,
             branch: repository.branch.unwrap_or(repository.revision),
         }
+    }
+}
+
+/// As [`parse_markdown`]; the texts of a reply with rows between them are parsed there, one by one.
+fn parse_reply(work: &activity::Work, message: &ChatMessage) -> Parsed {
+    if work.rows_of(&message.id).is_none() {
+        return parse_markdown(message);
+    }
+    Parsed {
+        items: Vec::new(),
+        source_len: message.content.len(),
     }
 }
 
@@ -356,6 +355,8 @@ pub enum Message {
     GlassInstalled(Result<(), String>),
     /// A click on a link in a reply: opens it in the browser if it is a web address.
     Link(markdown::Uri),
+    /// A click on a row of the agent's work (HU #30).
+    Activity(activity::Event),
     /// Scrolling, copying and links that could not be opened (HU #35).
     Reading(reading::Event),
     /// Parse the streaming reply's tail now (a [`MARKDOWN_FLUSH`] tick).
@@ -479,6 +480,8 @@ struct Run {
     /// The text sent, given back if the send fails.
     sent: String,
     started: SystemTime,
+    /// The id of its reply, once the agent starts.
+    reply: Option<String>,
 }
 
 pub struct App {
@@ -501,6 +504,10 @@ pub struct App {
     loading: HashMap<String, usize>,
     /// Conversations with a run in progress.
     running: HashMap<String, Run>,
+    /// How long each run that ended took, by the id of its reply. Kept while the app runs.
+    took: HashMap<String, Duration>,
+    /// The folder of the threads without a repo, without links, as their agents say it.
+    scratch: Option<PathBuf>,
     /// The time of the last [`Message::Tick`] or start of a run, for the times on screen. Without
     /// runs, that of the last message.
     now: SystemTime,
@@ -644,6 +651,8 @@ impl App {
             unsent: HashMap::new(),
             loading: HashMap::new(),
             running: HashMap::new(),
+            took: HashMap::new(),
+            scratch: None,
             now: SystemTime::now(),
             answered: None,
             agent_error: None,
@@ -718,6 +727,9 @@ impl App {
                     self.background_missing = true;
                     self.settings_error = Some(background::MISSING.to_owned());
                 }
+                let folder = core.data_dir();
+                let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
+                self.scratch = Some(folder.join("scratch"));
                 self.core = Some(core);
                 self.draft = Some(Draft::default());
                 task
@@ -739,6 +751,9 @@ impl App {
         let mut task = self.handle(message);
         if let Some(seen) = self.see() {
             task = Task::batch([task, seen]);
+        }
+        if let Some(chat) = &mut self.chat {
+            chat.work.hold(self.reading.following());
         }
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
@@ -836,6 +851,11 @@ impl App {
             Message::Agent(notification) => {
                 self.attention.follow(&notification);
                 let id = notification.conversation_id.clone();
+                if notification.event == AgentEvent::Started
+                    && let Some(run) = self.running.get_mut(&id)
+                {
+                    run.reply = Some(notification.message_id.clone());
+                }
                 let open = self.selected() == Some(id.as_str());
                 let Some(chat) = self.chat_mut(&id) else {
                     return Task::none();
@@ -852,17 +872,21 @@ impl App {
                 conversation_id,
                 error,
             } => {
+                let took = self.elapsed(&conversation_id);
                 let sent = self.running.remove(&conversation_id);
+                let reply = sent.as_ref().and_then(|run| run.reply.clone());
+                self.took.extend(reply.zip(took));
+                let failed = error.is_some();
                 self.attention.ended(&conversation_id, error.as_deref());
                 // Before closing, if it was the last one: it waits until this is stored.
                 let seen = self.see().unwrap_or_else(Task::none);
-                let close = self.agent_ended(error.is_some());
+                let close = self.agent_ended(failed);
                 if let (Some(_), Some(sent)) = (&error, sent) {
                     self.give_back(Some(&conversation_id), &sent.sent);
                 }
                 let error = error.map(|error| format!("Could not send the message: {error}"));
                 if let Some(chat) = self.chat_mut(&conversation_id) {
-                    chat.ended();
+                    chat.ended(failed);
                     chat.set_error(error);
                 }
                 if self.selected() == Some(conversation_id.as_str()) {
@@ -1084,6 +1108,7 @@ impl App {
             }
             Message::Startup(message) => return self.handle_startup(message),
             Message::Link(link) => return self.open_link(&link),
+            Message::Activity(event) => return self.work(event),
             Message::Reading(event) => return self.read(event),
             Message::GlassInstalled(Ok(())) => {}
             Message::GlassInstalled(Err(reason)) => {
@@ -1749,6 +1774,7 @@ impl App {
         let run = Run {
             sent: content.clone(),
             started: self.now,
+            reply: None,
         };
         self.running.insert(id.clone(), run);
         self.attention.started(&id);
@@ -2182,11 +2208,6 @@ impl App {
         for (index, message) in chat.messages.iter().enumerate() {
             messages = messages.push(self.message_view(chat, index, message));
         }
-        messages = messages.extend(
-            chat.activity
-                .iter()
-                .map(|line| Element::from(text(line).size(12).color(p.muted_foreground))),
-        );
 
         let mut bottom = column![].spacing(12);
         for banner in banners
@@ -2196,6 +2217,7 @@ impl App {
         {
             bottom = bottom.push(banner_view(p, banner));
         }
+        bottom = bottom.extend(self.working_view(&chat.conversation.id));
         bottom = bottom.extend(self.approval_view(&chat.conversation.id));
         bottom = bottom.push(self.composer_view());
         column![
@@ -2456,6 +2478,26 @@ impl App {
             .into()
     }
 
+    /// A text of a reply as markdown; `item` is its place in its turn.
+    fn prose_view<'a>(
+        &'a self,
+        message: usize,
+        item: usize,
+        items: &'a [markdown::Item],
+    ) -> Element<'a, Message> {
+        let prose = Prose {
+            palette: self.palette,
+            message,
+            item,
+            copied: self.reading.copied(),
+            blocks: Cell::new(0),
+        };
+        container(markdown::view_with(items, markdown_settings(self.palette), &prose))
+            .id("reply")
+            .width(Fill)
+            .into()
+    }
+
     /// One message: my bubble on the right, or a reply as markdown on the left, with
     /// `Interrupted` below it when it applies.
     fn message_view<'a>(
@@ -2465,7 +2507,9 @@ impl App {
         message: &'a ChatMessage,
     ) -> Element<'a, Message> {
         let p = self.palette;
-        let body: Element<'a, Message> = match chat.body(index) {
+        let turn = chat.work.rows_of(&message.id);
+        let work = turn.map(|turn| self.work_view(chat, index, turn));
+        let body = work.unwrap_or_else(|| match chat.body(index) {
             Body::Bubble(content) => row![
                 // The bubble takes 4 of 5 parts of the column at most, whatever its width.
                 space().width(Length::FillPortion(1)),
@@ -2478,21 +2522,9 @@ impl App {
                 .align_right(Length::FillPortion(4)),
             ]
             .into(),
-            Body::Markdown(items) => container(markdown::view_with(
-                items,
-                markdown_settings(p),
-                &Prose {
-                    palette: p,
-                    message: index,
-                    copied: self.reading.copied(),
-                    blocks: Cell::new(0),
-                },
-            ))
-            .id("reply")
-            .width(Fill)
-            .into(),
+            Body::Markdown(items) => self.prose_view(index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
-        };
+        });
         let mut footer = row![].spacing(12).align_y(Center);
         let label = status_label(message.status);
         if let Some(label) = label {
@@ -3114,33 +3146,6 @@ fn run_agent(
     })
 }
 
-/// One line for the agent events shown as text (tool, task list, status, attention).
-fn activity_line(event: &AgentEvent) -> Option<String> {
-    match event {
-        AgentEvent::Tool {
-            title, name, state, ..
-        } => {
-            let title = if title.is_empty() { name } else { title };
-            Some(if state == "error" {
-                format!("{title} (failed)")
-            } else {
-                title.clone()
-            })
-        }
-        AgentEvent::Tasks { tasks } => Some(format!(
-            "Tasks: {}",
-            tasks
-                .iter()
-                .map(|task| task.label.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-        AgentEvent::Status { text } => Some(text.clone()),
-        AgentEvent::Attention { title, .. } => Some(title.clone()),
-        _ => None,
-    }
-}
-
 /// Decodes the picked image off the UI thread, to reject one that cannot be read, then copies it
 /// with `Core::save_chat_background`; the stored path, or `Could not load the background image:
 /// <error>` for either step.
@@ -3408,8 +3413,10 @@ pub fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
 /// the language on top, `Code` without one).
 struct Prose {
     palette: &'static theme::Palette,
-    /// The message drawn, and how many of its code blocks are drawn already: they come in order.
+    /// The message drawn, the place of this text in its turn, and how many of its code blocks are
+    /// drawn already: they come in order.
     message: usize,
+    item: usize,
     blocks: Cell<usize>,
     copied: Option<CopyKey>,
 }
@@ -3441,6 +3448,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         let p = self.palette;
         let key = CopyKey::Code {
             message: self.message,
+            item: self.item,
             block: self.blocks.replace(self.blocks.get() + 1),
         };
         let copy = copy_button(p, key, self.copied, || block_code(code).to_owned());

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agents::AgentEvent;
+use crate::agents::{AgentEvent, AgentTask};
 
 /// The longest tool output kept with its event.
 const MAX_OUTPUT_CHARS: usize = 8_000;
@@ -42,20 +42,42 @@ pub(super) struct Translator {
     /// The last text block, and whether any text was sent.
     part: Option<String>,
     tools: HashMap<String, AgentEvent>,
+    /// The session's tasks, and the calls that change them, by tool id, until they are answered.
+    tasks: Vec<AgentTask>,
+    task_calls: HashMap<String, Value>,
+    /// The files that subagents are changing, by tool id.
+    nested_edits: HashMap<String, String>,
+    /// The subagents that a subagent started, by tool id, and the one with a row that they are in.
+    nested_agents: HashMap<String, String>,
 }
 
 impl Translator {
+    /// `tasks` are the ones the session has already.
+    pub(super) fn new(tasks: Vec<AgentTask>) -> Self {
+        Self {
+            tasks,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn line(&mut self, line: &str) -> Vec<Output> {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
-        // What a subagent writes is not part of the reply.
-        let nested = !value["parent_tool_use_id"].is_null();
-        match value["type"].as_str() {
+        let kind = value["type"].as_str();
+        if let Some(subagent) = value["parent_tool_use_id"].as_str() {
+            // What a subagent writes is not part of the reply.
+            match kind {
+                Some("stream_event") => return Vec::new(),
+                Some("assistant" | "user") => return self.nested(subagent, &value["message"]),
+                _ => {}
+            }
+        }
+        match kind {
             Some("system") => Self::system(&value),
-            Some("stream_event") if !nested => self.stream(&value["event"]),
-            Some("assistant") if !nested => self.assistant(&value["message"]),
-            Some("user") if !nested => self.tool_results(&value["message"]),
+            Some("stream_event") => self.stream(&value["event"]),
+            Some("assistant") => self.assistant(&value["message"]),
+            Some("user") => self.tool_results(&value["message"], &value["tool_use_result"]),
             Some("control_request") => vec![Output::Request {
                 id: string(&value["request_id"]),
                 request: value["request"].clone(),
@@ -121,6 +143,9 @@ impl Translator {
                 Some("text") if !self.streamed.contains(&id) => {
                     outputs.extend(self.text(format!("{id}:{index}"), string(&block["text"])));
                 }
+                Some("tool_use") if changes_tasks(block) => {
+                    self.task_calls.insert(string(&block["id"]), block.clone());
+                }
                 Some("tool_use") => {
                     let tool = tool(block);
                     self.tools.insert(string(&block["id"]), tool.clone());
@@ -132,30 +157,134 @@ impl Translator {
         outputs
     }
 
-    fn tool_results(&mut self, message: &Value) -> Vec<Output> {
+    /// `given` is what the tool itself gave, next to the text that Claude reads.
+    fn tool_results(&mut self, message: &Value, given: &Value) -> Vec<Output> {
         blocks(&message["content"])
             .filter(|block| block["type"] == "tool_result")
-            .filter_map(|block| {
-                let mut tool = self.tools.remove(block["tool_use_id"].as_str()?)?;
-                if let AgentEvent::Tool {
-                    state,
-                    output,
-                    files,
-                    path,
-                    action,
-                    ..
-                } = &mut tool
-                {
-                    let failed = block["is_error"] == true;
-                    *state = if failed { "error" } else { "completed" }.into();
-                    *output = Some(truncate(&result_text(&block["content"]), MAX_OUTPUT_CHARS));
-                    if !failed && action == "edit" {
-                        files.extend(path.clone());
+            .filter_map(|block| self.tool_result(block, given))
+            .map(event)
+            .collect()
+    }
+
+    fn tool_result(&mut self, block: &Value, given: &Value) -> Option<AgentEvent> {
+        let id = block["tool_use_id"].as_str()?;
+        let failed = block["is_error"] == true;
+        let mut tool = match self.task_calls.remove(id) {
+            Some(call) if !failed => return self.change_tasks(&call, given),
+            // It did nothing to the list, so it shows as any other tool.
+            Some(call) => tool(&call),
+            None => self.tools.remove(id)?,
+        };
+        if let AgentEvent::Tool {
+            state,
+            output,
+            files,
+            path,
+            action,
+            ..
+        } = &mut tool
+        {
+            *state = if failed { "error" } else { "completed" }.into();
+            // Claude Code writes instructions for Claude around a subagent's report.
+            let report = Some(result_text(&given["content"]))
+                .filter(|report| action == "subagent" && !report.is_empty());
+            let text = report.unwrap_or_else(|| result_text(&block["content"]));
+            *output = Some(truncate(&text, MAX_OUTPUT_CHARS));
+            if !failed && action == "edit" {
+                files.extend(path.clone());
+            }
+        }
+        Some(tool)
+    }
+
+    /// The list after `call`, a tool that [`changes_tasks`], gave `given`.
+    fn change_tasks(&mut self, call: &Value, given: &Value) -> Option<AgentEvent> {
+        let input = &call["input"];
+        match call["name"].as_str()? {
+            "TaskCreate" => {
+                let id = given["task"]["id"].as_str()?;
+                self.task(id).label = string(&given["task"]["subject"]);
+            }
+            "TaskUpdate" => {
+                // One that does not exist is not an error.
+                if given["success"] != true {
+                    return None;
+                }
+                let id = given["taskId"].as_str()?;
+                if input["status"] == "deleted" {
+                    self.tasks.retain(|task| task.id != id);
+                } else {
+                    let task = self.task(id);
+                    if let Some(subject) = input["subject"].as_str() {
+                        task.label = subject.to_owned();
+                    }
+                    if let Some(state) = task_state(&input["status"]) {
+                        task.state = state.to_owned();
                     }
                 }
-                Some(event(tool))
-            })
-            .collect()
+            }
+            _ => {
+                let task = |task: &Value| {
+                    Some(AgentTask {
+                        id: task["id"].as_str()?.to_owned(),
+                        label: string(&task["subject"]),
+                        state: task_state(&task["status"])?.to_owned(),
+                    })
+                };
+                self.tasks = given["tasks"].as_array()?.iter().filter_map(task).collect();
+            }
+        }
+        Some(AgentEvent::Tasks {
+            tasks: self.tasks.clone(),
+        })
+    }
+
+    /// Task `id`, new at the end if it is not known: made now, or before the app was opened.
+    fn task(&mut self, id: &str) -> &mut AgentTask {
+        let known = self.tasks.iter().position(|task| task.id == id);
+        let index = known.unwrap_or_else(|| {
+            self.tasks.push(AgentTask {
+                id: id.to_owned(),
+                label: format!("Task #{id}"),
+                state: "pending".into(),
+            });
+            self.tasks.len() - 1
+        });
+        &mut self.tasks[index]
+    }
+
+    /// What `subagent` does is not told, only the files that it, or one of its own, changed.
+    fn nested(&mut self, subagent: &str, message: &Value) -> Vec<Output> {
+        let shown = self.nested_agents.get(subagent).cloned();
+        let subagent = shown.as_deref().unwrap_or(subagent);
+        let mut outputs = Vec::new();
+        for block in blocks(&message["content"]) {
+            match block["type"].as_str() {
+                Some("tool_use") if action(block) == "subagent" => {
+                    self.nested_agents
+                        .insert(string(&block["id"]), subagent.to_owned());
+                }
+                Some("tool_use") if action(block) == "edit" => {
+                    if let Some(path) = edited_path(&block["input"]) {
+                        self.nested_edits
+                            .insert(string(&block["id"]), path.to_owned());
+                    }
+                }
+                Some("tool_result") => {
+                    let id = block["tool_use_id"].as_str().unwrap_or_default();
+                    let path = self.nested_edits.remove(id);
+                    if let Some(path) = path.filter(|_| block["is_error"] != true)
+                        && let Some(tool) = self.tools.get_mut(subagent)
+                        && let AgentEvent::Tool { files, .. } = tool
+                    {
+                        files.push(path);
+                        outputs.push(event(tool.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        outputs
     }
 
     fn result(&mut self, value: &Value) -> Vec<Output> {
@@ -299,17 +428,41 @@ fn edited_path(input: &Value) -> Option<&str> {
         .find_map(|key| input[key].as_str())
 }
 
+/// Whether a tool is one of Claude Code's own list of tasks.
+fn changes_tasks(block: &Value) -> bool {
+    matches!(
+        block["name"].as_str(),
+        Some("TaskCreate" | "TaskUpdate" | "TaskList")
+    )
+}
+
+/// A task's state, in the words of [`AgentTask`].
+fn task_state(status: &Value) -> Option<&'static str> {
+    match status.as_str()? {
+        "pending" => Some("pending"),
+        "in_progress" => Some("active"),
+        "completed" => Some("completed"),
+        _ => None,
+    }
+}
+
+fn action(block: &Value) -> &'static str {
+    match block["name"].as_str().unwrap_or_default() {
+        "Bash" | "PowerShell" => "command",
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+        "Read" => "read",
+        // `Task` is its other name, in the list of tools of the session.
+        "Agent" | "Task" => "subagent",
+        _ => "tool",
+    }
+}
+
 fn tool(block: &Value) -> AgentEvent {
     let name = string(&block["name"]);
     let input = &block["input"];
     let command = input["command"].as_str().map(str::to_owned);
     let path = edited_path(input).map(str::to_owned);
-    let action = match name.as_str() {
-        "Bash" | "PowerShell" => "command",
-        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
-        "Read" => "read",
-        _ => "tool",
-    };
+    let action = action(block);
     let subject = command
         .as_deref()
         .and_then(|command| command.lines().next())
@@ -318,6 +471,7 @@ fn tool(block: &Value) -> AgentEvent {
     AgentEvent::Tool {
         id: string(&block["id"]),
         title: match subject {
+            Some(subject) if action == "subagent" => subject.to_owned(),
             Some(subject) => format!("{name} · {subject}"),
             None => name.clone(),
         },

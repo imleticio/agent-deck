@@ -25,6 +25,12 @@ fn every_variant() -> Vec<Icon> {
         Icon::Done,
         Icon::ChevronDown,
         Icon::ChevronRight,
+        Icon::Command,
+        Icon::Read,
+        Icon::Change,
+        Icon::Tool,
+        Icon::Subagent,
+        Icon::Tasks,
     ];
     for icon in listed {
         match icon {
@@ -46,7 +52,13 @@ fn every_variant() -> Vec<Icon> {
             | Icon::Working
             | Icon::Done
             | Icon::ChevronDown
-            | Icon::ChevronRight => {}
+            | Icon::ChevronRight
+            | Icon::Command
+            | Icon::Read
+            | Icon::Change
+            | Icon::Tool
+            | Icon::Subagent
+            | Icon::Tasks => {}
         }
     }
     listed.to_vec()

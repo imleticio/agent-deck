@@ -78,6 +78,7 @@ impl<'a> Run<'a> {
         let notification = AgentNotification {
             conversation_id: self.thread.into(),
             message_id: "r".into(),
+            part_id: None,
             number: self.number,
             event,
         };

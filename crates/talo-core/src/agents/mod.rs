@@ -34,14 +34,16 @@ pub struct AgentUpdate {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     Started,
-    /// More text at the end of the reply.
+    /// More text at the end of a block of the reply.
     Delta {
         text: String,
     },
-    /// The reply's whole text: what came before changed.
+    /// A block's whole text: what came before changed.
     Rewritten {
         text: String,
     },
+    /// `state` is `pending`, `running`, `completed` or `error`. `action` says what it does; with
+    /// `subagent`, `title` is what it was asked for.
     Tool {
         id: String,
         name: String,
@@ -53,8 +55,10 @@ pub enum AgentEvent {
         output: Option<String>,
         #[serde(rename = "exitCode")]
         exit_code: Option<i64>,
+        /// The files it changed.
         files: Vec<String>,
     },
+    /// The whole list.
     Tasks {
         tasks: Vec<AgentTask>,
     },
@@ -91,6 +95,7 @@ pub enum AgentEvent {
 pub struct AgentTask {
     pub id: String,
     pub label: String,
+    /// `pending`, `active`, `completed` or `cancelled`.
     pub state: String,
 }
 

@@ -117,8 +117,8 @@ async fn ca1_a_new_chat_talks_to_claude() {
 #[tokio::test]
 async fn ca5_the_exact_command_waits_for_my_answer() {
     for (allow, outcome, line) in [
-        (true, "permitido", "Bash · touch a.txt && echo ok"),
-        (false, "negado", "Bash · touch a.txt && echo ok (failed)"),
+        (true, "permitido", "Ran touch a.txt && echo ok"),
+        (false, "negado", "Ran touch a.txt && echo ok · failed"),
     ] {
         let (_dir, _core, mut app, ids) = chats(&["A"]).await;
         let id = &ids[0];
@@ -130,10 +130,7 @@ async fn ca5_the_exact_command_waits_for_my_answer() {
         assert_eq!(approvals.len(), 1);
         assert_eq!(approvals[0].title, "Run this command?");
         assert_eq!(approvals[0].detail, "touch a.txt && echo ok");
-        assert_eq!(
-            app.chat().unwrap().activity,
-            ["Bash · touch a.txt && echo ok"]
-        );
+        assert_eq!(app.activity(), ["Running touch a.txt && echo ok"]);
         assert!(app.is_running());
 
         send(&mut app, answer(id, &approvals[0], allow)).await;
@@ -143,7 +140,7 @@ async fn ca5_the_exact_command_waits_for_my_answer() {
         assert_eq!(app.chat().unwrap().error, None);
         assert_eq!(reply(&app), format!("Voy a probar.\n\n{outcome}"));
         // One line per tool, updated when it ends.
-        assert_eq!(app.chat().unwrap().activity, [line]);
+        assert_eq!(app.activity(), [line]);
         // A second click finds nothing to answer and breaks nothing.
         assert!(
             iced_runtime::task::into_stream(app.update(answer(id, &approvals[0], true))).is_none()

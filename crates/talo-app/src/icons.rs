@@ -48,15 +48,27 @@ pub enum Icon {
     Working,
     /// `CircleCheck`: a result not seen.
     Done,
-    /// `ChevronDown`: a section that is open.
+    /// `ChevronDown`: a section or row that is open.
     ChevronDown,
     /// `ChevronRight`: a folded one.
     ChevronRight,
+    /// `Terminal`: the agent runs a command.
+    Command,
+    /// `FileText`: it reads a file.
+    Read,
+    /// `Pencil`: it changes one.
+    Change,
+    /// `Wrench`: it uses another tool.
+    Tool,
+    /// `Bot`: a subagent.
+    Subagent,
+    /// `ListChecks`: its tasks.
+    Tasks,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 19] = [
+    pub const ALL: [Icon; 25] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -76,6 +88,12 @@ impl Icon {
         Icon::Done,
         Icon::ChevronDown,
         Icon::ChevronRight,
+        Icon::Command,
+        Icon::Read,
+        Icon::Change,
+        Icon::Tool,
+        Icon::Subagent,
+        Icon::Tasks,
     ];
 }
 
@@ -117,6 +135,12 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Done => (asset!("circle-check.svg"), Look::AsIs),
         Icon::ChevronDown => (asset!("chevron-down.svg"), Look::AsIs),
         Icon::ChevronRight => (asset!("chevron-right.svg"), Look::AsIs),
+        Icon::Command => (asset!("terminal.svg"), Look::AsIs),
+        Icon::Read => (asset!("file-text.svg"), Look::AsIs),
+        Icon::Change => (asset!("pencil.svg"), Look::AsIs),
+        Icon::Tool => (asset!("wrench.svg"), Look::AsIs),
+        Icon::Subagent => (asset!("bot.svg"), Look::AsIs),
+        Icon::Tasks => (asset!("list-checks.svg"), Look::AsIs),
     }
 }
 

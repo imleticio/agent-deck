@@ -37,8 +37,7 @@ impl Chat {
         Self {
             conversation,
             messages: Vec::new(),
-            activity: Vec::new(),
-            tool_lines: Default::default(),
+            work: Default::default(),
             error: None,
             markdown: Vec::new(),
             live: Live::default(),
@@ -81,29 +80,28 @@ impl Chat {
         }
         self.messages = thread.messages;
         self.messages.sort_by_key(|message| message.sequence);
-        self.parse_markdown();
+        self.work.load(thread.turns);
         self.live.last_event = thread.last_event;
         self.live.loaded = true;
         self.live.incomplete = false;
-        match thread.turn {
-            Some(turn) => {
-                self.clear_turn();
-                for event in &turn.activity {
-                    self.add_activity(event);
-                }
-                for event in &turn.approvals {
-                    self.ask(event);
-                }
-                self.live.reply = turn.is_running().then_some(turn.message_id);
-            }
-            None => {
-                self.live.reply = self
-                    .messages
-                    .last()
-                    .filter(|message| message.status == MessageStatus::Streaming)
-                    .map(|message| message.id.clone());
+        self.live.approvals.clear();
+        // A reply without events is one of before the agents started here.
+        let streaming = self
+            .messages
+            .last()
+            .filter(|message| message.status == MessageStatus::Streaming);
+        if let (None, Some(reply)) = (self.work.last(), streaming) {
+            self.work.resume(reply.id.clone(), reply.content.clone());
+        }
+        self.live.reply = None;
+        if let Some(turn) = self.work.last().filter(|turn| turn.is_running()) {
+            let approvals = turn.approvals.clone();
+            self.live.reply = Some(turn.message_id.clone());
+            for event in &approvals {
+                self.ask(event);
             }
         }
+        self.parse_markdown();
         self.release();
     }
 
@@ -133,12 +131,20 @@ impl Chat {
         self.live.loaded = true;
         self.live.reply = None;
         self.live.answered.clear();
-        self.clear_turn();
+        self.live.approvals.clear();
         self.set_error(None);
     }
 
-    /// Its run ended: nothing waits for an answer, and nothing changes its reply.
-    pub(crate) fn ended(&mut self) {
+    /// Its run ended: nothing waits for an answer, and nothing changes its reply. The history says
+    /// it too, but later.
+    pub(crate) fn ended(&mut self, failed: bool) {
+        if let Some(turn) = self.work.last_mut().filter(|turn| turn.is_running()) {
+            turn.end(if failed {
+                MessageStatus::Failed
+            } else {
+                MessageStatus::Interrupted
+            });
+        }
         self.live.approvals.clear();
         self.live.reply = None;
     }
@@ -149,6 +155,7 @@ impl Chat {
         if !running {
             self.messages.clear();
             self.markdown.clear();
+            self.work = Default::default();
             self.live.loaded = false;
         }
         running || self.error.is_some() && !self.live.load_failed
@@ -183,12 +190,6 @@ impl Chat {
         }
     }
 
-    fn clear_turn(&mut self) {
-        self.activity.clear();
-        self.tool_lines.clear();
-        self.live.approvals.clear();
-    }
-
     /// Applies the events that can be: the next ones, or a reply's start.
     fn release(&mut self) {
         while self.live.loaded
@@ -212,7 +213,8 @@ impl Chat {
     fn apply(&mut self, notification: AgentNotification) {
         let id = notification.message_id;
         if notification.event == AgentEvent::Started {
-            self.clear_turn();
+            self.live.approvals.clear();
+            self.work.start(&id);
             // The empty reply shown since the message was sent has no id yet.
             if let Some(reply) = self.messages.last_mut().filter(|message| {
                 matches!(message.role, MessageRole::Assistant)
@@ -229,27 +231,34 @@ impl Chat {
         if self.live.reply.as_ref() != Some(&id) {
             return;
         }
-        let reply = self
-            .messages
-            .last_mut()
-            .filter(|message| message.id == id && message.status == MessageStatus::Streaming);
+        let Some(turn) = self.work.last_mut().filter(|turn| turn.message_id == id) else {
+            return;
+        };
+        turn.add(notification.part_id.as_deref(), &notification.event);
+        let is_text = matches!(
+            notification.event,
+            AgentEvent::Delta { .. } | AgentEvent::Rewritten { .. }
+        );
+        if is_text
+            && let Some(reply) = self
+                .messages
+                .last_mut()
+                .filter(|message| message.id == id && message.status == MessageStatus::Streaming)
+        {
+            reply.content = turn.text();
+        }
         match notification.event {
-            AgentEvent::Delta { text } => {
-                if let Some(reply) = reply {
-                    reply.content.push_str(&text);
-                }
-            }
-            AgentEvent::Rewritten { text } => {
-                if let Some(reply) = reply {
-                    reply.content = text;
-                    self.parse_last();
-                }
+            AgentEvent::Delta { .. } => {}
+            AgentEvent::Rewritten { .. } => {
+                self.work.forget_texts(&id);
+                self.parse_last();
             }
             AgentEvent::AttentionResolved { id } => {
                 self.take_approval(&id);
             }
             event @ AgentEvent::Approval { .. } => self.ask(&event),
-            event => self.add_activity(&event),
+            // It may be the first row, that splits the text.
+            _ => self.parse_last(),
         }
     }
 }

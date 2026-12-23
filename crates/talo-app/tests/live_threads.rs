@@ -11,7 +11,7 @@ use talo_app::{App, Message};
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Message as ChatMessage, MessageRole, MessageStatus};
 use talo_core::services::agent::AgentNotification;
-use talo_core::services::turns::{ThreadSnapshot, TurnSnapshot};
+use talo_core::services::turns::{ThreadSnapshot, TurnItem, TurnSnapshot};
 
 fn reply(app: &App) -> String {
     let last = app.chat().unwrap().messages.last();
@@ -37,15 +37,15 @@ async fn ca1_a_thread_left_while_it_replies_shows_everything_on_return_and_goes_
     }
     // Nothing of A shows in B.
     assert!(app.chat().unwrap().messages.is_empty());
-    assert!(app.chat().unwrap().activity.is_empty());
+    assert!(app.activity().is_empty());
 
     open(&mut app, &ids[0]).await;
 
     assert!(app.is_running());
     assert_eq!(reply(&app), "Voy a probar.");
     assert_eq!(app.chat().unwrap().messages[0].content, "pide permiso");
-    let line = "Bash · touch a.txt && echo ok";
-    assert_eq!(app.chat().unwrap().activity, [line]);
+    let line = "Running touch a.txt && echo ok";
+    assert_eq!(app.activity(), [line]);
     let approval = app.approvals(&ids[0])[0].clone();
 
     // It goes on arriving.
@@ -60,7 +60,7 @@ async fn ca1_a_thread_left_while_it_replies_shows_everything_on_return_and_goes_
     }
     assert!(app.is_running());
     assert_eq!(reply(&app), "Voy a probar.\n\npermitido");
-    assert_eq!(app.chat().unwrap().activity, [line]);
+    assert_eq!(app.activity(), ["Ran touch a.txt && echo ok"]);
     finish(&mut app, sending).await;
     assert_eq!(reply(&app), "Voy a probar.\n\npermitido");
     assert!(!app.is_running());
@@ -174,6 +174,7 @@ fn event(thread: &str, message: &str, number: u64, event: AgentEvent) -> Message
         conversation_id: thread.into(),
         message_id: message.into(),
         number,
+        part_id: None,
         event,
     })
 }
@@ -206,13 +207,17 @@ fn loaded(thread: &str, text: &str, last_event: u64, activity: &[AgentEvent]) ->
                 message(2, MessageRole::Assistant, text, MessageStatus::Streaming),
             ],
             last_event,
-            turn: Some(TurnSnapshot {
+            turns: vec![TurnSnapshot {
                 message_id: "r2".into(),
                 status: MessageStatus::Streaming,
-                text: text.into(),
-                activity: activity.to_vec(),
+                items: std::iter::once(TurnItem::Text {
+                    part_id: None,
+                    text: text.into(),
+                })
+                .chain(activity.iter().cloned().map(TurnItem::Event))
+                .collect(),
                 approvals: Vec::new(),
-            }),
+            }],
         }),
     }
 }
@@ -248,13 +253,13 @@ async fn ca2_each_fragment_shows_once_whatever_arrives_first() {
             let _ = app.update(steps[step].clone());
         }
         assert_eq!(reply(&app), "Hola mundo", "{order:?}");
-        assert_eq!(app.chat().unwrap().activity, ["uno", "dos"], "{order:?}");
+        assert_eq!(app.activity(), ["uno", "dos"], "{order:?}");
         // Again, all of them: nothing changes.
         for step in order {
             let _ = app.update(steps[step].clone());
         }
         assert_eq!(reply(&app), "Hola mundo", "{order:?}");
-        assert_eq!(app.chat().unwrap().activity, ["uno", "dos"], "{order:?}");
+        assert_eq!(app.activity(), ["uno", "dos"], "{order:?}");
     }
 }
 
@@ -293,8 +298,8 @@ async fn ca2_a_real_run_shows_once_with_the_history_before_and_after_its_events(
         }
         assert_eq!(reply(&app), "Voy a probar.", "{history_first}");
         assert_eq!(app.approvals(&ids[0]).len(), 1, "{history_first}");
-        let line = "Bash · touch a.txt && echo ok";
-        assert_eq!(app.chat().unwrap().activity, [line], "{history_first}");
+        let line = "Running touch a.txt && echo ok";
+        assert_eq!(app.activity(), [line], "{history_first}");
         let stop = app.update(Message::Stop);
         run(&mut app, stop).await;
         finish(&mut app, sending).await;
@@ -334,7 +339,7 @@ async fn ca3_an_event_of_an_earlier_reply_does_not_change_the_new_one() {
             let _ = app.update(event(a, "r0", number, late.clone()));
         }
         assert_eq!(reply(&app), "Hola");
-        assert!(app.chat().unwrap().activity.is_empty());
+        assert!(app.activity().is_empty());
         assert!(app.approvals(a).is_empty());
     }
     // An earlier reply does not start again.

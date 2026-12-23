@@ -16,11 +16,17 @@ use talo_core::services::agent::AgentNotification;
 
 /// `event` as the next one of the open thread's last reply.
 pub fn next_event(app: &App, event: AgentEvent) -> Message {
+    next_event_of(app, None, event)
+}
+
+/// The same, about block `part` of the reply.
+pub fn next_event_of(app: &App, part: Option<&str>, event: AgentEvent) -> Message {
     let chat = app.chat().expect("a thread is open");
     Message::Agent(AgentNotification {
         conversation_id: chat.conversation.id.clone(),
         message_id: chat.messages.last().map(|reply| reply.id.clone()).unwrap_or_default(),
         number: chat.last_event() + 1,
+        part_id: part.map(str::to_owned),
         event,
     })
 }
