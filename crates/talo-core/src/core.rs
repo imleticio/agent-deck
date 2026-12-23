@@ -12,7 +12,7 @@ use crate::agents::opencode::{self, OpenCodeAdapter};
 use crate::database::Database;
 use crate::errors::{AppError, AppResult};
 use crate::git;
-use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project};
+use crate::models::{Conversation, Message, MessageRole, MessageStatus, Placement, Project};
 use crate::services::agent::AgentService;
 use crate::services::{chat_background, persistence};
 
@@ -180,6 +180,17 @@ impl Core {
     /// count as activity.
     pub async fn mark_seen(&self, conversation_id: String) -> AppResult<()> {
         self.run(move |db| persistence::mark_seen(&db, conversation_id))
+            .await
+    }
+
+    /// Pins or settles a thread, or puts it back. It does not count as activity. Sending a message
+    /// puts a settled one back by itself.
+    pub async fn place_conversation(
+        &self,
+        conversation_id: String,
+        placement: Placement,
+    ) -> AppResult<()> {
+        self.run(move |db| persistence::place_conversation(&db, conversation_id, placement))
             .await
     }
 

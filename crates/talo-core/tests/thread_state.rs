@@ -1,4 +1,4 @@
-//! HU #6 CA1–CA4: the state, section, order and times of the threads, with the time as an argument.
+//! HU #6 CA1–CA4 and HU #36: the state, section, order and times of the threads, with the time as an argument.
 
 use std::time::{Duration, SystemTime};
 
@@ -21,6 +21,8 @@ fn idle(seconds: u64) -> Activity {
         unseen: None,
         running: None,
         last: ago(seconds),
+        pinned: None,
+        settled: None,
     }
 }
 
@@ -167,6 +169,85 @@ fn ca4_working_puts_first_the_reply_that_started_last() {
     let names: Vec<&str> = threads.working.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["new", "middle", "long"]);
     assert!(threads.active.is_empty());
+}
+
+#[test]
+fn hu36_ca1_ca3_ca4_a_settled_thread_is_in_settled_unless_something_happens_in_it() {
+    let settled = Activity {
+        settled: Some(ago(5)),
+        ..idle(100)
+    };
+    let approval = Activity {
+        approval: true,
+        ..settled
+    };
+    let question = Activity {
+        question: true,
+        ..settled
+    };
+    let working = Activity {
+        running: Some(Duration::from_secs(1)),
+        ..settled
+    };
+    assert_eq!(settled.section(), Section::Settled);
+    assert_eq!(approval.section(), Section::Active);
+    assert_eq!(question.section(), Section::Active);
+    assert_eq!(working.section(), Section::Working);
+    assert!(approval.is_pending() && question.is_pending() && working.is_pending());
+    let failed = Activity {
+        unseen: Some(RunResult::Failed),
+        ..idle(1)
+    };
+    assert!(!settled.is_pending() && !failed.is_pending());
+}
+
+#[test]
+fn hu36_ca1_settled_puts_first_the_last_one_settled_whatever_its_activity() {
+    let settled = |since, last| Activity {
+        settled: Some(ago(since)),
+        ..idle(last)
+    };
+    let threads = arrange([
+        ("old", settled(300, 1)),
+        ("new", settled(2, 900)),
+        ("middle", settled(60, 300)),
+        ("active", idle(5)),
+    ]);
+    let names: Vec<&str> = threads.settled.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["new", "middle", "old"]);
+    assert_eq!(threads.active.len(), 1);
+}
+
+#[test]
+fn hu36_ca5_pinned_keeps_any_state_and_puts_first_who_waits_then_the_last_pinned() {
+    let pinned = |since, thread| Activity {
+        pinned: Some(ago(since)),
+        ..thread
+    };
+    let approval = Activity {
+        approval: true,
+        ..running(1)
+    };
+    let question = Activity {
+        question: true,
+        ..running(1)
+    };
+    let failed = Activity {
+        unseen: Some(RunResult::Failed),
+        ..idle(1)
+    };
+    let threads = arrange([
+        ("idle", pinned(30, idle(900))),
+        ("working", pinned(10, running(1))),
+        ("question", pinned(90, question)),
+        ("failed", pinned(20, failed)),
+        ("approval", pinned(80, approval)),
+        ("not pinned", approval),
+    ]);
+    let names: Vec<&str> = threads.pinned.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["approval", "question", "working", "failed", "idle"]);
+    assert_eq!(threads.active.len(), 1);
+    assert!(threads.working.is_empty() && threads.settled.is_empty());
 }
 
 #[test]

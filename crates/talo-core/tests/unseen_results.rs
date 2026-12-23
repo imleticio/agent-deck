@@ -1,4 +1,5 @@
-//! HU #6 CA6 and CA7: which results were not seen yet, stored with each thread. Migration 006.
+//! HU #6 CA6 and CA7: which results were not seen yet, stored with each thread. Migration 006, and with HU #36
+//! migration 007.
 
 use rusqlite::Connection;
 use talo_core::Core;
@@ -124,7 +125,7 @@ async fn ca6_a_thread_that_is_gone_cannot_be_seen() {
     assert_eq!(invalid.unwrap_err().kind, "validation");
 }
 
-/// Every row of every table, by column name, but the new column.
+/// Every row of every table, by column name, but the new columns.
 fn rows(connection: &Connection) -> Vec<String> {
     let mut rows = Vec::new();
     for table in ["projects", "conversations", "messages", "external_sessions"] {
@@ -136,7 +137,7 @@ fn rows(connection: &Connection) -> Vec<String> {
         while let Some(row) = found.next().unwrap() {
             let mut line = format!("{table}:");
             for (index, name) in names.iter().enumerate() {
-                if name != "seen_sequence" {
+                if !["seen_sequence", "pinned_at", "settled_at"].contains(&name.as_str()) {
                     let value: rusqlite::types::Value = row.get(index).unwrap();
                     line.push_str(&format!(" {name}={value:?}"));
                 }
@@ -192,7 +193,7 @@ fn ca7_a_version_5_database_keeps_everything_and_its_threads_count_as_seen() {
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     // Only what comes next is new.

@@ -2,7 +2,7 @@ use uuid::Uuid;
 
 use crate::database::Database;
 use crate::errors::{AppError, AppResult};
-use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project};
+use crate::models::{Conversation, Message, MessageRole, MessageStatus, Placement, Project};
 
 fn id(value: &str) -> AppResult<()> {
     Uuid::parse_str(value)
@@ -154,6 +154,15 @@ pub fn rename_conversation(
 pub fn mark_seen(db: &Database, conversation_id: String) -> AppResult<()> {
     id(&conversation_id)?;
     db.mark_seen(&conversation_id)
+}
+
+pub fn place_conversation(
+    db: &Database,
+    conversation_id: String,
+    placement: Placement,
+) -> AppResult<()> {
+    id(&conversation_id)?;
+    db.place_conversation(&conversation_id, &placement)
 }
 
 pub fn delete_conversation(db: &Database, conversation_id: String) -> AppResult<()> {

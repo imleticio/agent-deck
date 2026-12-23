@@ -45,7 +45,10 @@ async fn folders() -> (TempDir, PathBuf, PathBuf) {
     rusqlite::Connection::open(talo.join("talo.db"))
         .unwrap()
         .execute_batch(
-            "ALTER TABLE conversations DROP COLUMN seen_sequence; PRAGMA user_version = 5;",
+            "ALTER TABLE conversations DROP COLUMN seen_sequence;
+             ALTER TABLE conversations DROP COLUMN pinned_at;
+             ALTER TABLE conversations DROP COLUMN settled_at;
+             PRAGMA user_version = 5;",
         )
         .unwrap();
     (root, talo, own)

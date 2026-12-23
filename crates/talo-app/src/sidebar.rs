@@ -216,6 +216,8 @@ impl App {
             unseen: self.attention.unseen.get(id).map(|unseen| unseen.result),
             running: self.elapsed(id),
             last: self.attention.active.get(id).map_or(stored, |live| stored.max(*live)),
+            pinned: None,
+            settled: None,
         }
     }
 

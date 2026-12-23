@@ -1,4 +1,4 @@
-//! What the list of threads says about each one (HU #6): its state, its section, its place and its
+//! What the list of threads says about each one (HU #6, HU #36): its state, its section, its place and its
 //! times. Pure rules: the caller knows what happens in each thread and what time it is.
 
 use std::cmp::Reverse;
@@ -21,6 +21,10 @@ pub struct Activity {
     pub running: Option<Duration>,
     /// When something last happened in it.
     pub last: SystemTime,
+    /// Since when it is pinned.
+    pub pinned: Option<SystemTime>,
+    /// Since when it is settled.
+    pub settled: Option<SystemTime>,
 }
 
 /// The only state a thread shows, by priority.
@@ -37,16 +41,22 @@ pub enum State {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    /// Whatever its state.
+    Pinned,
     Active,
     /// It replies and waits for nothing from me.
     Working,
+    /// Put away as done.
+    Settled,
 }
 
 /// The threads of each section, in order.
 #[derive(Debug, Clone)]
 pub struct Sections<T> {
+    pub pinned: Vec<(T, Activity)>,
     pub active: Vec<(T, Activity)>,
     pub working: Vec<(T, Activity)>,
+    pub settled: Vec<(T, Activity)>,
 }
 
 impl Activity {
@@ -67,11 +77,22 @@ impl Activity {
     }
 
     pub fn section(&self) -> Section {
-        if self.running.is_some() && !self.approval && !self.question {
+        if self.pinned.is_some() {
+            Section::Pinned
+        } else if self.approval || self.question {
+            Section::Active
+        } else if self.running.is_some() {
             Section::Working
+        } else if self.settled.is_some() {
+            Section::Settled
         } else {
             Section::Active
         }
+    }
+
+    /// It works or waits for me, so it can be neither settled nor deleted.
+    pub fn is_pending(&self) -> bool {
+        self.approval || self.question || self.running.is_some()
     }
 }
 
@@ -101,15 +122,32 @@ impl State {
     }
 }
 
-/// Puts each thread in its section. `Active` goes by group, then the latest activity first;
-/// `Working`, the reply that started last first. Ties stay as they came.
+/// Puts each thread in its section. `Pinned` has first who waits for me, then the last one pinned;
+/// `Active` goes by group, then the latest activity first; `Working`, the reply that started last
+/// first; `Settled`, the last one settled first. Ties stay as they came.
 pub fn arrange<T>(threads: impl IntoIterator<Item = (T, Activity)>) -> Sections<T> {
-    let (mut working, mut active): (Vec<_>, Vec<_>) = threads
-        .into_iter()
-        .partition(|(_, activity)| activity.section() == Section::Working);
+    let [mut pinned, mut active, mut working, mut settled] = [const { Vec::new() }; 4];
+    for (thread, activity) in threads {
+        let section = match activity.section() {
+            Section::Pinned => &mut pinned,
+            Section::Active => &mut active,
+            Section::Working => &mut working,
+            Section::Settled => &mut settled,
+        };
+        section.push((thread, activity));
+    }
+    pinned.sort_by_key(|(_, activity)| {
+        (activity.state().group() > 0, Reverse(activity.pinned))
+    });
     working.sort_by_key(|(_, activity)| activity.running);
     active.sort_by_key(|(_, activity)| (activity.state().group(), Reverse(activity.last)));
-    Sections { active, working }
+    settled.sort_by_key(|(_, activity)| Reverse(activity.settled));
+    Sections {
+        pinned,
+        active,
+        working,
+        settled,
+    }
 }
 
 /// How long ago `last` was: `now`, `2m`, `3h`, `5d`. What is later than `now` is `now`.

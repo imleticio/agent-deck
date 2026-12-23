@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +27,20 @@ pub struct Conversation {
     pub agent_id: Option<String>,
     /// How its last reply ended, until it is seen ([`Core::mark_seen`](crate::Core::mark_seen)).
     pub unseen: Option<RunResult>,
+    /// Since when it is pinned.
+    pub pinned_at: Option<String>,
+    /// Since when it is settled: put away as done, until a message is sent in it.
+    pub settled_at: Option<String>,
+}
+
+/// Where the user puts a thread in the list ([`Core::place_conversation`](crate::Core::place_conversation)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Placement {
+    pub pinned_at: Option<SystemTime>,
+    /// Settling takes the pin away, and hides its result while it lasts.
+    pub settled_at: Option<SystemTime>,
+    /// Its results up to then were seen.
+    pub seen_until: Option<SystemTime>,
 }
 
 /// How a reply that nobody interrupted ended.
