@@ -1,6 +1,6 @@
 //! The `boot` helper of `tests/common` (used by the `sidebar`, `conversation` and
-//! `new_conversation` binaries) never runs `opencode` nor contacts an OpenCode server, so those
-//! tests do not depend on whether OpenCode is installed or running here.
+//! `new_conversation` binaries) never runs `claude` or `opencode` nor contacts an OpenCode server,
+//! so those tests do not depend on what is installed or running here.
 //!
 //! Its own binary because it sets `PATH` and `TALO_OPENCODE_ENDPOINT` for the whole process.
 
@@ -15,13 +15,15 @@ use common::{boot, boot_with_agent_check};
 use tempfile::tempdir;
 
 #[tokio::test]
-async fn boot_does_not_run_opencode_nor_contact_its_server() {
-    // A fake `opencode` that leaves a mark when run, first on PATH (git stays reachable).
+async fn boot_does_not_run_an_agent_nor_contact_a_server() {
+    // Fake agents that leave a mark when run, first on PATH (git stays reachable).
     let bin = tempdir().unwrap();
     let mark = bin.path().join("ran");
-    let script = bin.path().join("opencode");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for agent in ["claude", "opencode"] {
+        let script = bin.path().join(agent);
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     // A local server that counts connections and closes them.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -43,16 +45,15 @@ async fn boot_does_not_run_opencode_nor_contact_its_server() {
 
     let app = boot(dir.path().to_path_buf()).await;
     assert_eq!(app.agent_error(), None);
-    assert!(!mark.exists(), "boot ran opencode");
+    assert!(!mark.exists(), "boot ran an agent");
     assert_eq!(
         connections.load(Ordering::SeqCst),
         0,
         "boot contacted OpenCode"
     );
 
-    // Control: the check that `App::new` runs is caught by both probes.
+    // Control: the check that `App::new` runs runs the agent.
     let app = boot_with_agent_check(dir.path().to_path_buf()).await;
     assert!(app.agent_error().is_some());
     assert!(mark.exists());
-    assert!(connections.load(Ordering::SeqCst) > 0);
 }

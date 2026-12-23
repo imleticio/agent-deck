@@ -150,7 +150,7 @@ async fn s4_the_send_button_is_enabled_only_when_a_message_can_be_sent() {
 
     send(
         &mut app,
-        Message::AgentStatus(Some("OpenCode no está disponible: sin PATH".into())),
+        Message::AgentStatus(Some("Claude is not available: sin PATH".into())),
     )
     .await;
     assert_eq!(

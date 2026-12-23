@@ -1,5 +1,5 @@
 //! Talo's native app (HU #13): a sidebar with the projects and conversations of `talo-core`, and
-//! the open conversation in the central panel, where you chat with the agent (OpenCode).
+//! the open conversation in the central panel, where you chat with the agent (Claude Code by default).
 //!
 //! The app is the usual iced triple, state ([`App`]) + [`Message`] + [`App::update`], plus
 //! [`App::view`]. Every effect is a [`Task`] whose output goes back through `update`, so tests
@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
@@ -93,6 +94,8 @@ pub struct Chat {
     pub messages: Vec<ChatMessage>,
     /// One line per tool, task list, status or attention event of the current run.
     pub activity: Vec<String>,
+    /// The line in `activity` of each tool of the current run, by tool id.
+    tool_lines: HashMap<String, usize>,
     /// Why the messages could not be loaded or sent.
     pub error: Option<String>,
     /// The parsed markdown of each message, by index (see [`Chat::body`]).
@@ -123,9 +126,24 @@ pub enum Body<'a> {
 pub const REPARSE_BYTES: usize = 256;
 
 /// How often [`App::subscription`] flushes a reply's unparsed tail while there is one.
-pub const MARKDOWN_FLUSH: std::time::Duration = std::time::Duration::from_millis(50);
+pub const MARKDOWN_FLUSH: Duration = Duration::from_millis(50);
 
 impl Chat {
+    /// Shows `event` as a line. A tool keeps the line it started with, updated when it ends.
+    fn add_activity(&mut self, event: &AgentEvent) {
+        let Some(line) = activity_line(event) else {
+            return;
+        };
+        if let AgentEvent::Tool { id, .. } = event {
+            if let Some(&index) = self.tool_lines.get(id) {
+                self.activity[index] = line;
+                return;
+            }
+            self.tool_lines.insert(id.clone(), self.activity.len());
+        }
+        self.activity.push(line);
+    }
+
     /// The markdown items of message `index`, as drawn: a reply (and any [`MessageLayout::Prose`]
     /// message) is parsed; my messages are bubbles of plain text, so they have none.
     pub fn markdown(&self, index: usize) -> &[markdown::Item] {
@@ -175,6 +193,15 @@ impl Chat {
     }
 }
 
+/// Something the agent waits to be allowed to do (HU #25).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    pub id: String,
+    pub title: String,
+    /// The command, file or input, whole.
+    pub detail: String,
+}
+
 /// A chat not saved yet (HU #18): the welcome screen over the message field. Nothing is stored
 /// until its first message is sent, which creates the conversation ([`conversation_title`]).
 /// There is one, kept with its unsent text while a conversation is open.
@@ -215,8 +242,8 @@ fn parse_markdown(message: &ChatMessage) -> Parsed {
 #[derive(Debug, Clone)]
 pub enum Message {
     SidebarLoaded(Result<Sidebar, String>),
-    /// Result of the startup `agents().status()` check: the banner text, if OpenCode is not
-    /// available.
+    /// Result of the startup `agents().status()` check: the banner text, if the agent is
+    /// not available.
     AgentStatus(Option<String>),
     /// A click on a sidebar conversation (its id).
     Open(String),
@@ -234,6 +261,17 @@ pub enum Message {
     Agent {
         conversation_id: String,
         event: AgentEvent,
+    },
+    /// `Approve` or `Decline` in an approval card.
+    Respond {
+        conversation_id: String,
+        request_id: String,
+        allow: bool,
+    },
+    /// talo-core took the answer; the error, if it could not.
+    Responded {
+        conversation_id: String,
+        error: Option<String>,
     },
     /// A run ended; `error` is `None` when it completed or was cancelled.
     Finished {
@@ -395,6 +433,10 @@ pub struct App {
     loading: HashMap<String, usize>,
     /// Conversations with a run in progress, with the text sent (given back if the send fails).
     running: HashMap<String, String>,
+    /// What the runs wait to be allowed to do, by conversation id, oldest first.
+    approvals: HashMap<String, Vec<Approval>>,
+    /// When the last approval was answered (see [`ANSWER_PAUSE`]).
+    answered: Option<Instant>,
     agent_error: Option<String>,
     /// Why the last sidebar load failed; the previous sidebar stays. Cleared by the next load.
     sidebar_error: Option<String>,
@@ -419,7 +461,7 @@ pub struct App {
     /// Talo's tokens for the widget styles: the palette of `theme`.
     palette: &'static theme::Palette,
     sidebar_expanded: bool,
-    /// The startup OpenCode check answered (`AgentStatus`).
+    /// The startup agent check answered (`AgentStatus`).
     agent_checked: bool,
     /// What is behind the content: the macOS glass or the solid sidebar color.
     backdrop: glass::Backdrop,
@@ -466,27 +508,31 @@ pub struct App {
     haze_renders: usize,
 }
 
+/// After an answer, another one is ignored this long: the next approval takes the place of the
+/// answered one, so a double click would answer it unread.
+pub const ANSWER_PAUSE: Duration = Duration::from_millis(400);
+
 /// How many rendered hazes are kept (the card's empty and session variants, the preview's).
 pub const HAZE_CACHE: usize = 4;
 
 /// A haze is rendered only once its inputs stayed the same this long (resizes, slider drags).
-pub const HAZE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+pub const HAZE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// The longest side a background image is kept at once decoded.
 const HAZE_SOURCE_MAX: u32 = 4096;
 
 impl App {
-    /// Opens the data in `data_dir`, starts loading the sidebar and checks OpenCode. If there is
+    /// Opens the data in `data_dir`, starts loading the sidebar and checks the agent. If there is
     /// no data dir or it cannot be opened, the app starts anyway and shows the error.
     ///
-    /// OpenCode is checked once, here: the `OpenCode no está disponible` banner stays until the
-    /// app restarts, even if OpenCode becomes available meanwhile.
+    /// The agent is checked once, here: the `<agent> is not available` banner stays until the app
+    /// restarts, even if the agent becomes available meanwhile.
     pub fn new(data_dir: Option<PathBuf>) -> (Self, Task<Message>) {
         Self::start(data_dir, true)
     }
 
-    /// [`App::new`] without the OpenCode check: it never runs `opencode` nor contacts an OpenCode
-    /// server at startup. For tests that must not depend on the machine's OpenCode.
+    /// [`App::new`] without the agent check: it runs no agent nor contacts a server at startup.
+    /// For tests that must not depend on what the machine has installed.
     pub fn without_agent_check(data_dir: Option<PathBuf>) -> (Self, Task<Message>) {
         Self::start(data_dir, false)
     }
@@ -503,6 +549,8 @@ impl App {
             unsent: HashMap::new(),
             loading: HashMap::new(),
             running: HashMap::new(),
+            approvals: HashMap::new(),
+            answered: None,
             agent_error: None,
             sidebar_error: None,
             picking_folder: false,
@@ -668,6 +716,25 @@ impl App {
                 conversation_id,
                 event,
             } => {
+                // Kept for every conversation, open or not: its run waits for the answer.
+                match &event {
+                    AgentEvent::Approval { id, title, detail }
+                        if self.running.contains_key(&conversation_id) =>
+                    {
+                        self.approvals
+                            .entry(conversation_id.clone())
+                            .or_default()
+                            .push(Approval {
+                                id: id.clone(),
+                                title: title.clone(),
+                                detail: detail.clone(),
+                            });
+                    }
+                    AgentEvent::AttentionResolved { id } => {
+                        self.take_approval(&conversation_id, id);
+                    }
+                    _ => {}
+                }
                 if let Some(chat) = self.open_chat(&conversation_id) {
                     match event {
                         AgentEvent::Delta { text } => {
@@ -681,7 +748,7 @@ impl App {
                                 }
                             }
                         }
-                        event => chat.activity.extend(activity_line(&event)),
+                        event => chat.add_activity(&event),
                     }
                 }
             }
@@ -690,6 +757,7 @@ impl App {
                 error,
             } => {
                 let sent = self.running.remove(&conversation_id);
+                self.approvals.remove(&conversation_id);
                 if let (Some(_), Some(sent)) = (&error, sent) {
                     self.give_back(Some(&conversation_id), &sent);
                 }
@@ -709,6 +777,47 @@ impl App {
                 }
             }
             Message::Cancelled { error: None, .. } => {}
+            Message::Respond {
+                conversation_id,
+                request_id,
+                allow,
+            } => {
+                if self
+                    .answered
+                    .is_some_and(|answered| answered.elapsed() < ANSWER_PAUSE)
+                {
+                    return Task::none();
+                }
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                if !self.take_approval(&conversation_id, &request_id) {
+                    return Task::none();
+                }
+                self.answered = Some(Instant::now());
+                return Task::perform(
+                    async move {
+                        let result = core
+                            .agents()
+                            .respond(conversation_id.clone(), request_id, allow)
+                            .await;
+                        (conversation_id, result.err().map(|error| error.to_string()))
+                    },
+                    |(conversation_id, error)| Message::Responded {
+                        conversation_id,
+                        error,
+                    },
+                );
+            }
+            Message::Responded {
+                conversation_id,
+                error: Some(error),
+            } => {
+                if let Some(chat) = self.open_chat(&conversation_id) {
+                    chat.error = Some(format!("The answer did not reach the agent: {error}"));
+                }
+            }
+            Message::Responded { error: None, .. } => {}
             Message::SelectProject(project_id) => self.selected_project = project_id,
             // Back to the draft, with its text and its repo. An untouched one starts again, to
             // suggest the repo used last now.
@@ -1119,6 +1228,20 @@ impl App {
             .is_none_or(|chat| chat.messages.is_empty() && !self.is_running())
     }
 
+    /// Removes an approval that is answered or no longer waits; whether it was there.
+    fn take_approval(&mut self, conversation_id: &str, request_id: &str) -> bool {
+        let Some(waiting) = self.approvals.get_mut(conversation_id) else {
+            return false;
+        };
+        let before = waiting.len();
+        waiting.retain(|approval| approval.id != request_id);
+        let taken = waiting.len() < before;
+        if waiting.is_empty() {
+            self.approvals.remove(conversation_id);
+        }
+        taken
+    }
+
     /// Keeps what is typed in the message field for when its conversation or the draft is shown
     /// again; the field is left empty.
     fn keep_unsent(&mut self) {
@@ -1176,6 +1299,7 @@ impl App {
             conversation,
             messages: Vec::new(),
             activity: Vec::new(),
+            tool_lines: HashMap::new(),
             error: None,
             markdown: Vec::new(),
         });
@@ -1323,6 +1447,7 @@ impl App {
         }
         chat.parse_markdown();
         chat.activity.clear();
+        chat.tool_lines.clear();
         chat.error = None;
         self.running.insert(id.clone(), content.clone());
         Task::stream(run_agent(core, id, content, directory))
@@ -1441,7 +1566,7 @@ impl App {
     }
 
     /// Talo's `talo-sidebar`, on the window background: the fold button, the sections, then
-    /// (unfolded) `Projects` and `Recent chats`, and at the bottom the OpenCode status line and
+    /// (unfolded) `Projects` and `Recent chats`, and at the bottom the agent's status line and
     /// `Settings`. Folded, it is the column of icons.
     fn sidebar_view(&self) -> Element<'_, Message> {
         let p = self.palette;
@@ -1504,7 +1629,9 @@ impl App {
             sidebar.push(space::vertical())
         };
 
-        let dot = if self.opencode_state() == "ready" {
+        let dot = if !self.approvals.is_empty() {
+            styles::AMBER_400
+        } else if self.agent_state() == "ready" {
             styles::EMERALD_400
         } else {
             p.muted_foreground
@@ -1518,7 +1645,7 @@ impl App {
         .spacing(21)
         .align_y(Center);
         if expanded {
-            status = status.push(text(self.opencode_label()).size(12));
+            status = status.push(text(self.agent_label()).size(12));
         }
         let mut bottom = column![];
         if expanded {
@@ -1632,7 +1759,10 @@ impl App {
             self.sidebar
                 .recent_chats()
                 .into_iter()
-                .map(|conversation| chat_row(p, surface, conversation, self.selected())),
+                .map(|conversation| {
+                    let waiting = !self.approvals(&conversation.id).is_empty();
+                    chat_row(p, surface, conversation, self.selected(), waiting)
+                }),
         );
         column![projects, space().height(32), recent]
             .padding(Padding {
@@ -1721,6 +1851,7 @@ impl App {
         for banner in banners.into_iter().chain(chat.error.as_deref()) {
             bottom = bottom.push(banner_view(p, banner));
         }
+        bottom = bottom.extend(self.approval_view(&chat.conversation.id));
         bottom = bottom.push(self.composer_view());
         column![
             centered(header),
@@ -1981,6 +2112,68 @@ impl App {
         }
     }
 
+    /// The oldest thing the agent waits to be allowed to do, whole (it scrolls when it is long),
+    /// with `Decline` and `Approve`; `1 of n` when more wait behind it.
+    fn approval_view<'a>(&'a self, conversation_id: &'a str) -> Option<Element<'a, Message>> {
+        let p = self.palette;
+        let waiting = self.approvals(conversation_id);
+        let approval = waiting.first()?;
+        let answer = |allow| Message::Respond {
+            conversation_id: conversation_id.to_owned(),
+            request_id: approval.id.clone(),
+            allow,
+        };
+        let mut title = row![text(&approval.title).size(14).font(medium())]
+            .push(space::horizontal())
+            .align_y(Center);
+        if waiting.len() > 1 {
+            title = title.push(
+                text(format!("1 of {}", waiting.len()))
+                    .size(12)
+                    .color(p.muted_foreground),
+            );
+        }
+        let detail = scrollable(
+            container(
+                text(&approval.detail)
+                    .size(13)
+                    .font(font::Font::MONOSPACE)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding([8, 12])
+            .width(Fill),
+        )
+        .style(styles::scrollbar(p));
+        Some(
+            container(
+                column![
+                    title,
+                    container(detail)
+                        .max_height(160)
+                        .width(Fill)
+                        .style(styles::code_block(p)),
+                    row![
+                        space::horizontal(),
+                        button(text("Decline").size(13))
+                            .padding([6, 12])
+                            .style(styles::outline(p))
+                            .on_press(answer(false)),
+                        button(text("Approve").size(13))
+                            .padding([6, 12])
+                            .style(styles::primary(p))
+                            .on_press(answer(true)),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(12),
+            )
+            .padding(12)
+            .width(Fill)
+            .style(styles::approval(p))
+            .into(),
+        )
+    }
+
     /// Talo's composer: a card with the field on top and, below on the right, the round send
     /// button, which is a stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
@@ -2021,6 +2214,13 @@ impl App {
             .width(Fill)
             .style(styles::composer_card(p, haze.then_some(composer_haze_fill)))
             .into()
+    }
+
+    /// What the agent of a conversation waits to be allowed to do, oldest first.
+    pub fn approvals(&self, conversation_id: &str) -> &[Approval] {
+        self.approvals
+            .get(conversation_id)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// What the round button of the message field does now: stop the running reply, or send
@@ -2078,7 +2278,7 @@ impl App {
         self.chat.as_ref().map(|chat| chat.conversation.id.as_str())
     }
 
-    /// Whether the message field takes input: a conversation or a draft is open and OpenCode is
+    /// Whether the message field takes input: a conversation or a draft is open and the agent is
     /// available. It stays enabled while a run is in progress, so Esc in the field reaches `Stop`
     /// (an iced `text_editor` without `on_action` ignores every key) and the next message can be
     /// typed; [`can_send`](Self::can_send) still blocks sending it.
@@ -2114,7 +2314,7 @@ impl App {
             .is_some_and(|id| self.running.contains_key(id))
     }
 
-    /// Whether a message can be sent now: OpenCode is available, and a conversation is open,
+    /// Whether a message can be sent now: the agent is available, and a conversation is open,
     /// not running and with its messages loaded, or a draft is open and its conversation is not
     /// being created.
     pub fn can_send(&self) -> bool {
@@ -2129,7 +2329,7 @@ impl App {
             }
     }
 
-    /// The `OpenCode no está disponible: <error>` banner, if shown.
+    /// The `<agent> is not available: <reason>` banner, if shown.
     pub fn agent_error(&self) -> Option<&str> {
         self.agent_error.as_deref()
     }
@@ -2139,13 +2339,14 @@ impl App {
         self.sidebar_expanded
     }
 
-    /// The sidebar's status line, `OpenCode · <estado>`: `checking` until the startup check
-    /// answers, then `ready`, or `error` when the `OpenCode no está disponible` banner shows.
-    pub fn opencode_label(&self) -> String {
-        format!("OpenCode · {}", self.opencode_state())
+    /// The sidebar's status line, `<agent> · <state>`: `checking` until the startup check
+    /// answers, then `ready`, or `error` when the `<agent> is not available` banner shows.
+    pub fn agent_label(&self) -> String {
+        let name = self.core.as_ref().map_or("Claude", |core| core.agents().name());
+        format!("{name} · {}", self.agent_state())
     }
 
-    fn opencode_state(&self) -> &'static str {
+    fn agent_state(&self) -> &'static str {
         match (self.agent_checked, &self.agent_error) {
             (false, _) => "checking",
             (true, None) => "ready",
@@ -2392,7 +2593,7 @@ fn run_agent(
                 files: Vec::new(),
                 skills: Vec::new(),
             });
-            // The first message of a conversation needs an OpenCode session.
+            // The first message of a conversation needs an agent session.
             match core.agents().create_session(id.clone()).await {
                 Err(error) if error.kind != "constraint" => return Err(error),
                 _ => {}
@@ -2428,8 +2629,15 @@ fn run_agent(
 /// One line for the agent events shown as text (tool, task list, status, attention).
 fn activity_line(event: &AgentEvent) -> Option<String> {
     match event {
-        AgentEvent::Tool { title, name, .. } => {
-            Some(if title.is_empty() { name } else { title }.clone())
+        AgentEvent::Tool {
+            title, name, state, ..
+        } => {
+            let title = if title.is_empty() { name } else { title };
+            Some(if state == "error" {
+                format!("{title} (failed)")
+            } else {
+                title.clone()
+            })
         }
         AgentEvent::Tasks { tasks } => Some(format!(
             "Tareas: {}",
@@ -2512,20 +2720,22 @@ fn decode_haze(path: &Path) -> Result<Arc<image::RgbImage>, String> {
     )))
 }
 
-/// Banner text when OpenCode is not available, from `agents().status()`.
+/// Banner text when the agent is not available, from `agents().status()`.
 ///
-/// `status()` only reports; it fails rarely. When it says OpenCode is neither running nor
-/// installed, `models()` asks talo-core for the reason (it does not start anything when the
-/// binary is missing). An installed but stopped OpenCode is started by talo-core on first send.
+/// `status()` only reports. When it says the agent is not installed without a reason (OpenCode),
+/// `models()` asks talo-core for it (it starts nothing when the binary is missing). An installed
+/// but stopped OpenCode is started by talo-core on first send.
 async fn agent_status(core: Core) -> Option<String> {
-    let reason = match core.agents().status().await {
+    let agents = core.agents();
+    let reason = match agents.status().await {
         Err(error) => error.to_string(),
-        Ok(info) if !info.available && !info.installed => {
-            core.agents().models().await.err()?.to_string()
-        }
-        Ok(_) => return None,
+        Ok(info) => match info.problem {
+            Some(problem) => problem,
+            None if !info.available && !info.installed => agents.models().await.err()?.to_string(),
+            None => return None,
+        },
     };
-    Some(format!("OpenCode no está disponible: {reason}"))
+    Some(format!("{} is not available: {reason}", agents.name()))
 }
 
 /// Header line under the title: the repo (with `~` for `$HOME`) and the branch, e.g.
@@ -2576,6 +2786,9 @@ pub fn status_label(status: MessageStatus) -> Option<&'static str> {
 /// folded icon column (48 px).
 const SIDEBAR_EXPANDED: f32 = 224.0;
 const SIDEBAR_FOLDED: f32 = 48.0;
+
+/// The sidebar's mark on a conversation whose agent waits for an answer.
+const NEEDS_APPROVAL: &str = "Needs approval";
 
 /// Characters of a sidebar title (project, conversation, branch) before it is cut with `…`.
 pub const SIDEBAR_TITLE_CHARS: usize = 20;
@@ -2638,12 +2851,14 @@ fn nav_button<'a>(
         .into()
 }
 
-/// A `Recent chats` row: icon and title, and the branch below when it has one; a click opens it.
+/// A `Recent chats` row: icon and title, below, `Needs approval` while its agent
+/// waits for an answer, and the branch when it has one; a click opens it.
 fn chat_row<'a>(
     p: &'static theme::Palette,
     surface: styles::Surface,
     conversation: &'a Conversation,
     selected: Option<&str>,
+    needs_approval: bool,
 ) -> Element<'a, Message> {
     let active = selected == Some(conversation.id.as_str());
     let title = text(truncate(&conversation.title, SIDEBAR_TITLE_CHARS)).size(12);
@@ -2658,6 +2873,14 @@ fn chat_row<'a>(
     let mark = container(icon(mark, 12.0, surface.text(p.muted_foreground, 0.65))).center(14);
     let branch_color = surface.text(p.muted_foreground, 0.75);
     let mut content = column![row![mark, title].spacing(8).align_y(Center)].spacing(2);
+    if needs_approval {
+        content = content.push(
+            container(text(NEEDS_APPROVAL).size(11).color(styles::AMBER_400)).padding(Padding {
+                left: 22.0,
+                ..Padding::ZERO
+            }),
+        );
+    }
     if let Some(branch) = &conversation.branch {
         content = content.push(
             container(

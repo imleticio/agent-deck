@@ -1,6 +1,6 @@
 # talo-core
 
-Talo's backend as a plain Rust library: agents (OpenCode), SQLite persistence
+Talo's backend as a plain Rust library: agents (Claude Code and OpenCode), SQLite persistence
 (projects, conversations, messages), git and GitHub. It was extracted from
 Talo's original Tauri app (`src-tauri/`) so the native iced UI can call it
 directly instead of going through `invoke`.
@@ -33,6 +33,10 @@ async fn demo() -> talo_core::errors::AppResult<()> {
     Ok(())
 }
 ```
+
+An `AgentEvent::Approval` waits, with no time limit, until
+`core.agents().respond(conversation_id, approval_id, allow)` answers it. New
+conversations use Claude Code, or OpenCode with `TALO_AGENT=opencode`.
 
 `core.agents().cancel(conversation_id, callback)` delivers its events the same
 way. Git and GitHub operations are the async functions in `talo_core::git` and
