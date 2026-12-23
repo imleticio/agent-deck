@@ -174,10 +174,16 @@ impl Follow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyKey {
     Message(usize),
-    /// The `block`th code block of a message, in reading order.
+    /// The `block`th code block, in reading order, of the text at `item` of a message.
     Code {
         message: usize,
+        item: usize,
         block: usize,
+    },
+    /// The output of the command at `item` of a message.
+    Output {
+        message: usize,
+        item: usize,
     },
 }
 
@@ -432,6 +438,7 @@ pub(crate) fn copy_button<'a>(
         .id(match key {
             CopyKey::Message(_) => "copy-message",
             CopyKey::Code { .. } => "copy-code",
+            CopyKey::Output { .. } => "copy-output",
         })
         .into()
 }

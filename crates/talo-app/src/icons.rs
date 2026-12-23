@@ -52,11 +52,19 @@ pub enum Icon {
     ChevronDown,
     /// `ChevronRight`: a folded one.
     ChevronRight,
+    /// `Terminal`: the agent runs a command.
+    Command,
+    /// `FileText`: it reads a file.
+    Read,
+    /// `Pencil`: it changes one.
+    Change,
+    /// `Wrench`: it uses another tool.
+    Tool,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 19] = [
+    pub const ALL: [Icon; 23] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -76,6 +84,10 @@ impl Icon {
         Icon::Done,
         Icon::ChevronDown,
         Icon::ChevronRight,
+        Icon::Command,
+        Icon::Read,
+        Icon::Change,
+        Icon::Tool,
     ];
 }
 
@@ -117,6 +129,10 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Done => (asset!("circle-check.svg"), Look::AsIs),
         Icon::ChevronDown => (asset!("chevron-down.svg"), Look::AsIs),
         Icon::ChevronRight => (asset!("chevron-right.svg"), Look::AsIs),
+        Icon::Command => (asset!("terminal.svg"), Look::AsIs),
+        Icon::Read => (asset!("file-text.svg"), Look::AsIs),
+        Icon::Change => (asset!("pencil.svg"), Look::AsIs),
+        Icon::Tool => (asset!("wrench.svg"), Look::AsIs),
     }
 }
 

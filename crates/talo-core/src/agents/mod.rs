@@ -34,11 +34,11 @@ pub struct AgentUpdate {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     Started,
-    /// More text at the end of the reply.
+    /// More text at the end of a block of the reply.
     Delta {
         text: String,
     },
-    /// The reply's whole text: what came before changed.
+    /// A block's whole text: what came before changed.
     Rewritten {
         text: String,
     },

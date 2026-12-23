@@ -114,30 +114,31 @@ impl AgentService {
         &self,
         conversation_id: &str,
         message_id: &str,
+        part_id: Option<String>,
         event: AgentEvent,
         emit: &impl Fn(AgentNotification),
     ) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(notification) = turns.record(conversation_id, message_id, event) {
+        if let Some(notification) = turns.record(conversation_id, message_id, part_id, event) {
             emit(notification);
         }
     }
 
-    /// A thread's messages, its last turn and the number of the last event they include. Whoever
+    /// A thread's messages, its turns and the number of the last event they include. Whoever
     /// follows its events applies the ones after that number to it, and ignores the others.
     pub async fn thread(&self, conversation_id: String) -> AppResult<ThreadSnapshot> {
         let _starting = self.starting.lock().await;
         // Before the messages: an event is told after its change is saved, so what is read next
         // includes everything up to here.
-        let (last_event, turn) = self
+        let (last_event, turns) = self
             .turns
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .last(&conversation_id);
+            .of(&conversation_id);
         let messages = self
             .storage(move |db| persistence::list_messages(&db, conversation_id))
             .await?;
-        Ok(ThreadSnapshot::new(messages, last_event, turn))
+        Ok(ThreadSnapshot::new(messages, last_event, turns))
     }
 
     /// The agent of new conversations.
@@ -475,7 +476,7 @@ impl AgentService {
             ended: AtomicBool::new(false),
         });
         runs.insert(conversation_id.to_owned(), run.clone());
-        self.publish(conversation_id, &run.message_id, AgentEvent::Started, emit);
+        self.publish(conversation_id, &run.message_id, None, AgentEvent::Started, emit);
         Ok(run)
     }
 
@@ -500,7 +501,13 @@ impl AgentService {
                     .await;
                 match saved {
                     Ok(message) => {
-                        self.publish(conversation_id, &message.id, AgentEvent::Completed, emit);
+                        self.publish(
+                            conversation_id,
+                            &message.id,
+                            None,
+                            AgentEvent::Completed,
+                            emit,
+                        );
                         return Ok(message);
                     }
                     Err(error) => (error, true),
@@ -526,7 +533,7 @@ impl AgentService {
         let event = AgentEvent::Error {
             message: error.message.clone(),
         };
-        self.publish(conversation_id, &run.message_id, event, emit);
+        self.publish(conversation_id, &run.message_id, None, event, emit);
         Err(error)
     }
 
@@ -559,7 +566,8 @@ impl AgentService {
         emit: &impl Fn(AgentNotification),
     ) -> AppResult<Ended> {
         let agent = run.agent.name();
-        let tell = |event| self.publish(conversation_id, &run.message_id, event, emit);
+        let tell =
+            |part, event| self.publish(conversation_id, &run.message_id, part, event, emit);
         let limits = run.agent.limits();
         let deadline = limits.map(|limits| Instant::now() + limits.total);
         let mut text = String::new();
@@ -610,41 +618,47 @@ impl AgentService {
                     if !parts.contains_key(&id) {
                         order.push(id.clone());
                     }
-                    let part = parts.entry(id).or_default();
-                    if next.snapshot {
-                        *part = value;
-                    } else {
+                    let part = parts.entry(id.clone()).or_default();
+                    // What this block says now, as a change of what was told of it.
+                    let event = if !next.snapshot {
                         part.push_str(&value);
-                    }
+                        AgentEvent::Delta { text: value }
+                    } else {
+                        let event = match value.strip_prefix(part.as_str()) {
+                            Some(added) => AgentEvent::Delta { text: added.into() },
+                            None => AgentEvent::Rewritten {
+                                text: value.clone(),
+                            },
+                        };
+                        *part = value;
+                        event
+                    };
                     let current = order
                         .iter()
                         .filter_map(|id| parts.get(id))
                         .cloned()
                         .collect::<String>();
                     if current != text {
-                        let event = match current.strip_prefix(&text) {
-                            Some(added) => AgentEvent::Delta { text: added.into() },
-                            None => AgentEvent::Rewritten { text: current.clone() },
-                        };
                         let _saving = run.saving.lock().await;
                         if run.cancelled.load(Ordering::SeqCst) {
                             continue;
                         }
                         text = current;
-                        let id = run.message_id.clone();
+                        let reply = run.message_id.clone();
                         let updated = text.clone();
+                        let streaming = MessageStatus::Streaming;
                         self.storage(move |db| {
-                            persistence::update_message(&db, id, updated, MessageStatus::Streaming)
+                            persistence::update_message(&db, reply, updated, streaming)
                         })
                         .await?;
-                        tell(event);
+                        tell(Some(id), event);
                     }
                 }
                 AgentEvent::Tool { .. } | AgentEvent::FilesChanged { .. }
                     if assistant_id.is_some()
                         && assistant_id.as_deref() == next.message_id.as_deref() =>
                 {
-                    tell(next.event);
+                    tell(None, next.event);
                 }
                 AgentEvent::Tasks { .. }
                 | AgentEvent::Status { .. }
@@ -655,7 +669,7 @@ impl AgentService {
                         || (assistant_id.is_some()
                             && assistant_id.as_deref() == next.message_id.as_deref()) =>
                 {
-                    tell(next.event);
+                    tell(None, next.event);
                 }
                 // A late end of an earlier reply does not end this one.
                 AgentEvent::Completed | AgentEvent::Error { .. }
@@ -710,7 +724,7 @@ impl AgentService {
             (MessageStatus::Failed, AgentEvent::Error { message })
         };
         let saved = self.mark(&conversation_id, &run, status).await;
-        self.publish(&conversation_id, &run.message_id, event, &emit);
+        self.publish(&conversation_id, &run.message_id, None, event, &emit);
         run.ended.store(true, Ordering::SeqCst);
         self.runs.lock().await.remove(&conversation_id);
         stopped.and(saved)
@@ -742,7 +756,7 @@ impl AgentService {
                     return;
                 }
                 let _ = self.mark(id, run, MessageStatus::Interrupted).await;
-                self.publish(id, &run.message_id, AgentEvent::Cancelled, &|_| {});
+                self.publish(id, &run.message_id, None, AgentEvent::Cancelled, &|_| {});
             }))
             .await;
             self.shutdown_agents().await;

@@ -18,10 +18,23 @@ pub struct AgentNotification {
     pub message_id: String,
     /// Its place in the thread: 1, 2, 3, …, across turns, while the service lives.
     pub number: u64,
+    /// The block of the reply that a `Delta` or a `Rewritten` is about.
+    pub part_id: Option<String>,
     pub event: AgentEvent,
 }
 
-/// The last turn of a thread, with every event up to [`ThreadSnapshot::last_event`].
+/// Something of a turn, where it happened.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnItem {
+    /// A block of the reply's text, so far.
+    Text { part_id: Option<String>, text: String },
+    /// What the agent did, as it last was: one per tool.
+    Event(AgentEvent),
+}
+
+/// A turn of a thread. Events change it only through [`TurnSnapshot::add`], here and in whoever
+/// follows them, so both have the same.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSnapshot {
@@ -29,10 +42,8 @@ pub struct TurnSnapshot {
     pub message_id: String,
     /// `Streaming` while it runs.
     pub status: MessageStatus,
-    /// The reply's text so far.
-    pub text: String,
-    /// What the agent did, in order: one event per tool, as it last was.
-    pub activity: Vec<AgentEvent>,
+    /// In the order they began. New ones go at the end, so the place of one never changes.
+    pub items: Vec<TurnItem>,
     /// The approvals nobody answered yet, oldest first.
     pub approvals: Vec<AgentEvent>,
 }
@@ -44,7 +55,9 @@ pub struct ThreadSnapshot {
     pub messages: Vec<Message>,
     /// `0`: nothing happened since the service started.
     pub last_event: u64,
-    pub turn: Option<TurnSnapshot>,
+    /// The turns since the service started, oldest first; the last one may run, and has every
+    /// event up to `last_event`.
+    pub turns: Vec<TurnSnapshot>,
 }
 
 impl From<Vec<Message>> for ThreadSnapshot {
@@ -58,12 +71,11 @@ impl From<Vec<Message>> for ThreadSnapshot {
 }
 
 impl TurnSnapshot {
-    fn new(message_id: String) -> Self {
+    pub fn new(message_id: String) -> Self {
         Self {
             message_id,
             status: MessageStatus::Streaming,
-            text: String::new(),
-            activity: Vec::new(),
+            items: Vec::new(),
             approvals: Vec::new(),
         }
     }
@@ -72,24 +84,30 @@ impl TurnSnapshot {
         self.status == MessageStatus::Streaming
     }
 
-    fn add(&mut self, event: &AgentEvent) {
+    /// The reply's text so far.
+    pub fn text(&self) -> String {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                TurnItem::Text { text, .. } => Some(text.as_str()),
+                TurnItem::Event(_) => None,
+            })
+            .collect()
+    }
+
+    /// Adds an event; `part_id` is the block of a text.
+    pub fn add(&mut self, part_id: Option<&str>, event: &AgentEvent) {
         match event {
             AgentEvent::Started => {}
-            AgentEvent::Delta { text } => self.text.push_str(text),
-            AgentEvent::Rewritten { text } => self.text.clone_from(text),
-            AgentEvent::Tool { id, .. } => {
-                let known = self.activity.iter_mut().find(
-                    |event| matches!(event, AgentEvent::Tool { id: known, .. } if known == id),
-                );
-                match known {
-                    Some(known) => *known = event.clone(),
-                    None => self.activity.push(event.clone()),
-                }
-            }
+            AgentEvent::Delta { text } => self.block(part_id).push_str(text),
+            AgentEvent::Rewritten { text } => self.block(part_id).clone_from(text),
+            AgentEvent::Tool { id, .. } => self.put(event, |known| {
+                matches!(known, AgentEvent::Tool { id: known, .. } if known == id)
+            }),
             AgentEvent::Tasks { .. }
             | AgentEvent::Status { .. }
             | AgentEvent::Attention { .. }
-            | AgentEvent::FilesChanged { .. } => self.activity.push(event.clone()),
+            | AgentEvent::FilesChanged { .. } => self.put(event, |_| false),
             AgentEvent::Approval { .. } => self.approvals.push(event.clone()),
             AgentEvent::AttentionResolved { id } => self.approvals.retain(
                 |event| !matches!(event, AgentEvent::Approval { id: waiting, .. } if waiting == id),
@@ -100,7 +118,39 @@ impl TurnSnapshot {
         }
     }
 
-    fn end(&mut self, status: MessageStatus) {
+    /// The text of block `part_id`, new at the end if there is none.
+    fn block(&mut self, part_id: Option<&str>) -> &mut String {
+        let known = self.items.iter().position(|item| match item {
+            TurnItem::Text { part_id: known, .. } => known.as_deref() == part_id,
+            TurnItem::Event(_) => false,
+        });
+        let index = known.unwrap_or_else(|| {
+            self.items.push(TurnItem::Text {
+                part_id: part_id.map(str::to_owned),
+                text: String::new(),
+            });
+            self.items.len() - 1
+        });
+        match &mut self.items[index] {
+            TurnItem::Text { text, .. } => text,
+            TurnItem::Event(_) => unreachable!("it is a text"),
+        }
+    }
+
+    /// Puts `event` in the place of the one it updates, or at the end.
+    fn put(&mut self, event: &AgentEvent, updates: impl Fn(&AgentEvent) -> bool) {
+        let known = self.items.iter_mut().find_map(|item| match item {
+            TurnItem::Event(known) if updates(known) => Some(known),
+            _ => None,
+        });
+        match known {
+            Some(known) => known.clone_from(event),
+            None => self.items.push(TurnItem::Event(event.clone())),
+        }
+    }
+
+    /// It ended, with `status`.
+    pub fn end(&mut self, status: MessageStatus) {
         self.status = status;
         self.approvals.clear();
     }
@@ -113,7 +163,7 @@ pub(super) struct Turns(HashMap<String, Thread>);
 #[derive(Default)]
 struct Thread {
     last_event: u64,
-    turn: Option<TurnSnapshot>,
+    turns: Vec<TurnSnapshot>,
 }
 
 impl Turns {
@@ -123,50 +173,52 @@ impl Turns {
         &mut self,
         conversation_id: &str,
         message_id: &str,
+        part_id: Option<String>,
         event: AgentEvent,
     ) -> Option<AgentNotification> {
         let thread = self.0.entry(conversation_id.to_owned()).or_default();
         if matches!(event, AgentEvent::Started) {
-            thread.turn = Some(TurnSnapshot::new(message_id.to_owned()));
+            thread.turns.push(TurnSnapshot::new(message_id.to_owned()));
         }
         let turn = thread
-            .turn
-            .as_mut()
+            .turns
+            .last_mut()
             .filter(|turn| turn.message_id == message_id && turn.is_running())?;
-        turn.add(&event);
+        turn.add(part_id.as_deref(), &event);
         thread.last_event += 1;
         Some(AgentNotification {
             conversation_id: conversation_id.to_owned(),
             message_id: message_id.to_owned(),
             number: thread.last_event,
+            part_id,
             event,
         })
     }
 
-    /// The last event of a thread and its last turn.
-    pub fn last(&self, conversation_id: &str) -> (u64, Option<TurnSnapshot>) {
+    /// The last event of a thread and its turns.
+    pub fn of(&self, conversation_id: &str) -> (u64, Vec<TurnSnapshot>) {
         self.0
             .get(conversation_id)
-            .map(|thread| (thread.last_event, thread.turn.clone()))
+            .map(|thread| (thread.last_event, thread.turns.clone()))
             .unwrap_or_default()
     }
 }
 
 impl ThreadSnapshot {
-    /// `messages`, read after `turn` was taken: they may already have more text of the running
+    /// `messages`, read after `turns` were taken: they may already have more text of the running
     /// reply than its events told, or not say yet that a reply ended (it could not be saved).
     pub(super) fn new(
         mut messages: Vec<Message>,
         last_event: u64,
-        turn: Option<TurnSnapshot>,
+        turns: Vec<TurnSnapshot>,
     ) -> Self {
-        if let Some(turn) = &turn
+        if let Some(turn) = turns.last()
             && let Some(reply) = messages
                 .iter_mut()
                 .find(|message| message.id == turn.message_id)
         {
             if turn.is_running() {
-                reply.content.clone_from(&turn.text);
+                reply.content = turn.text();
                 reply.status = MessageStatus::Streaming;
             } else if reply.status == MessageStatus::Streaming {
                 reply.status = turn.status;
@@ -175,7 +227,7 @@ impl ThreadSnapshot {
         Self {
             messages,
             last_event,
-            turn,
+            turns,
         }
     }
 }

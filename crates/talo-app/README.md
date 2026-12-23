@@ -96,9 +96,16 @@ and uses dark. The colors, the state colors
 - **Messages** ([#27](https://github.com/imleticio/agent-deck/issues/27)): in order in a centered
   column of at most 736 px: mine as bubbles on the right, up to 80 % of it; the replies as markdown
   over the whole column (inline code; code blocks with their language, or `Code`);
-  `Interrupted` below an interrupted reply. The reply streams in while the agent writes it; tool,
-  task (`Tasks: a, b`), status and attention events show as one line each. A tool keeps its line
-  when it ends, with `(failed)` if it did. Errors show as a red card above the message field.
+  `Interrupted` below an interrupted reply. The reply streams in while the agent writes it. Errors
+  show as a red card above the message field.
+- **What the agent does** ([#30](https://github.com/imleticio/agent-deck/issues/30)): one row per
+  action between the texts, where it happened: `Running cargo test`, `Reading`, `Changing` or
+  `Using`, then `Ran`, `Read`, `Changed` or `Used` in the same row; with a red icon and `· failed` if
+  it failed, `Stopped cargo test` if the turn ended before it did. Actions of the same kind without
+  text between them are one row: `Read 4 files` (each file once), `Ran 3 commands · 1 failed`. Paths
+  are relative to the thread's folder. A click on a row opens it, and another folds it: each command
+  or path whole with its output, or `No output`, in at most 288 px, then it scrolls. `Copy` copies
+  the output of one command. The rows of every turn stay while the app runs, open thread or not.
 - **Reading** ([#35](https://github.com/imleticio/agent-deck/issues/35)): a thread opens at its end
   and follows the new text, as it does after sending. Scroll up more than 48 px and what you read
   stays still; `Jump to latest`, or scrolling back to the end, follows again. `Copy` under a message
@@ -227,6 +234,9 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
   that folder.
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
+- What the agent did is lost when the app closes: then a thread shows its messages only
+  ([#32](https://github.com/imleticio/agent-deck/issues/32)). Claude's outputs are cut at 8,000
+  characters.
 - The place where you were reading is not kept when you open another thread.
 - Unsent text is lost when the app closes.
 - While no agent works nothing is redrawn periodically: the times of the threads (`2m`) are updated when
@@ -269,6 +279,6 @@ drawing of the terminal are checked by hand.
 
 Talo's title-bar glow, the composer's backdrop blur, and the haze transitions (#20), and the other parts of #15's out of scope; creating, renaming or deleting projects;
 renaming or deleting conversations; model picker, skills, file mentions and the GitHub panel;
-switching branches; detailed tool/task/attention views; a daemon and sessions that survive closing
+switching branches; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications
 ([#9](https://github.com/imleticio/agent-deck/issues/9)).

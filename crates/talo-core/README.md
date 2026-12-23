@@ -40,10 +40,16 @@ conversations use Claude Code, or OpenCode with `AGENT_DECK_AGENT=opencode`;
 `AGENT_DECK_OPENCODE_ENDPOINT` points it at another OpenCode server.
 
 Each update has a `number`, 1, 2, 3, … in its thread while the app runs, and can be written to JSON
-and read back. `core.agents().thread(conversation_id)` gives the saved messages with the turn so far
-(text, tools, waiting approvals) and `last_event`, the last number they include: apply the updates
-after it and ignore the others, whichever arrives first. What a reply says after it ended is not
-delivered.
+and read back; one with text says which block of the reply it is about (`part_id`).
+`core.agents().thread(conversation_id)` gives the saved messages with the turns since the service
+started and `last_event`, the last number they include: apply the updates after it with
+`TurnSnapshot::add` and ignore the others, whichever arrives first. What a reply says after it ended
+is not delivered. A turn has its texts and what the agent did in the order they began, and the
+waiting approvals.
+
+`services::activity` says what a turn shows, without drawing it: `entries(turn, folder)` gives its
+texts and rows (`Ran 3 commands · 1 failed`), and `details(turn, row)` the actions of one, with their
+outputs.
 
 When a turn cannot be followed (the connection with the agent is lost, or its reply cannot be
 saved), the agent is told to stop, the text already saved stays and the turn ends with an

@@ -199,7 +199,7 @@ impl App {
     /// The threads as the sidebar lists them.
     pub fn threads(&self) -> Threads<'_> {
         let chats = self.sidebar.recent_chats();
-        let sections = arrange(chats.into_iter().map(|chat| (chat, self.activity(chat))));
+        let sections = arrange(chats.into_iter().map(|chat| (chat, self.thread_activity(chat))));
         let row = |(conversation, activity)| self.thread_row(conversation, &activity);
         Threads {
             active: sections.active.into_iter().map(row).collect(),
@@ -207,7 +207,7 @@ impl App {
         }
     }
 
-    fn activity(&self, conversation: &Conversation) -> Activity {
+    fn thread_activity(&self, conversation: &Conversation) -> Activity {
         let id = conversation.id.as_str();
         let stored = timestamp(&conversation.updated_at);
         Activity {

@@ -15,7 +15,7 @@ use talo_core::errors::AppResult;
 use talo_core::models::{Message, MessageStatus};
 use talo_core::services::agent::{AgentNotification, AgentService, STOP_LIMIT};
 use talo_core::services::persistence;
-use talo_core::services::turns::{ThreadSnapshot, TurnSnapshot};
+use talo_core::services::turns::{ThreadSnapshot, TurnItem, TurnSnapshot};
 use tempfile::{TempDir, tempdir};
 use tokio::sync::mpsc;
 
@@ -355,24 +355,27 @@ async fn ca1_a_snapshot_has_the_turns_tools_and_approvals() {
         .say("r1", AgentEvent::AttentionResolved { id: "a".into() });
     while !matches!(run.next().await.event, AgentEvent::AttentionResolved { .. }) {}
 
-    let turn = setup.thread().await.turn.unwrap();
+    let turn = setup.thread().await.turns.pop().unwrap();
 
     assert!(turn.is_running());
-    assert_eq!((turn.message_id, turn.text), (reply, "Voy.".to_owned()));
+    assert_eq!((&turn.message_id, turn.text()), (&reply, "Voy.".to_owned()));
     // One per tool, where it started and as it last was.
     assert_eq!(
-        turn.activity,
-        [tool("one", "completed"), tool("two", "running")]
+        turn.items[1..],
+        [
+            TurnItem::Event(tool("one", "completed")),
+            TurnItem::Event(tool("two", "running"))
+        ]
     );
     assert_eq!(turn.approvals, [approval("b")]);
 
     setup.agent.say("r1", AgentEvent::Completed);
     run.end().await.0.unwrap();
     let ended = setup.thread().await;
-    let turn = ended.turn.unwrap();
+    let turn = ended.turns.last().unwrap();
     assert_eq!(turn.status, MessageStatus::Completed);
     assert!(turn.approvals.is_empty());
-    assert_eq!(turn.activity.len(), 2);
+    assert_eq!(turn.items.len(), 3);
     assert_eq!(ended.messages[1].status, MessageStatus::Completed);
 }
 
@@ -473,7 +476,7 @@ async fn ca5_a_thread_without_events_or_waiting_for_an_approval_goes_on() {
     for (setup, run) in [(&silent, &silent_run), (&waiting, &waiting_run)] {
         assert!(!run.task.is_finished());
         let thread = setup.thread().await;
-        assert!(thread.turn.unwrap().is_running());
+        assert!(thread.turns[0].is_running());
         assert_eq!(thread.messages[1].status, MessageStatus::Streaming);
     }
 }
@@ -514,6 +517,7 @@ fn numbered_events_and_turns_can_be_written_and_read_back() {
             conversation_id: "c".into(),
             message_id: "m".into(),
             number: index as u64 + 1,
+            part_id: Some("p".into()),
             event: event.clone(),
         };
         let written = serde_json::to_string(&notification).unwrap();
@@ -523,8 +527,12 @@ fn numbered_events_and_turns_can_be_written_and_read_back() {
     let turn = TurnSnapshot {
         message_id: "m".into(),
         status: MessageStatus::Streaming,
-        text: "Hola".into(),
-        activity: events.to_vec(),
+        items: std::iter::once(TurnItem::Text {
+            part_id: Some("p".into()),
+            text: "Hola".into(),
+        })
+        .chain(events.map(TurnItem::Event))
+        .collect(),
         approvals: vec![approval("a")],
     };
     let written = serde_json::to_string(&turn).unwrap();
@@ -742,4 +750,60 @@ async fn ca3_a_message_that_starts_as_it_is_stopped_does_not_take_the_new_reply(
     setup.agent.text("r2", "Dos");
     setup.agent.say("r2", AgentEvent::Completed);
     assert_eq!(run.end().await.0.unwrap().content, "Dos");
+}
+
+/// HU #30 CA1: what is told and what is loaded later say the same, with each row between its texts.
+#[tokio::test]
+async fn hu30_ca1_the_events_alone_and_the_snapshot_give_the_same_turn() {
+    let setup = setup().await;
+    let (mut run, reply) = setup.start("hello").await;
+    setup.agent.say("r1", AgentEvent::Started);
+    setup.agent.say_part("r1", "a", "I look.");
+    setup.agent.say("r1", tool("one", "running"));
+    setup.agent.say_part("r1", "b", " Done.");
+    setup.agent.say("r1", tool("one", "completed"));
+    // An earlier block goes on after a later one began: the reply stays in order.
+    setup.agent.say_part("r1", "a", "!");
+    setup.agent.say("r1", AgentEvent::Completed);
+
+    let mut followed = TurnSnapshot::new(reply);
+    loop {
+        let told = run.next().await;
+        followed.add(told.part_id.as_deref(), &told.event);
+        if told.event == AgentEvent::Completed {
+            break;
+        }
+    }
+    let message = run.end().await.0.unwrap();
+
+    let text = |part: &str, text: &str| TurnItem::Text {
+        part_id: Some(part.into()),
+        text: text.into(),
+    };
+    let one = TurnItem::Event(tool("one", "completed"));
+    assert_eq!(followed.items, [text("a", "I look.!"), one, text("b", " Done.")]);
+    assert_eq!(message.content, "I look.! Done.");
+    assert_eq!(followed.text(), message.content);
+    assert_eq!(setup.thread().await.turns, [followed]);
+}
+
+/// HU #30: a thread keeps every turn while the service lives, not only the last one.
+#[tokio::test]
+async fn hu30_the_turns_before_the_last_one_keep_their_actions() {
+    let setup = setup().await;
+    for reply in ["r1", "r2"] {
+        let (run, _) = setup.start("hello").await;
+        setup.agent.say(reply, AgentEvent::Started);
+        setup.agent.say(reply, tool(reply, "completed"));
+        setup.agent.text(reply, "Listo");
+        setup.agent.say(reply, AgentEvent::Completed);
+        run.end().await.0.unwrap();
+    }
+    let thread = setup.thread().await;
+    let replies = [&thread.messages[1].id, &thread.messages[3].id];
+    assert_eq!(thread.turns.len(), 2);
+    for (turn, reply) in thread.turns.iter().zip(replies) {
+        assert_eq!((&turn.message_id, turn.items.len()), (reply, 2));
+        assert_eq!(turn.status, MessageStatus::Completed);
+    }
 }
