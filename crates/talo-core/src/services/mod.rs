@@ -18,5 +18,6 @@ pub fn get_app_info() -> AppInfo {
 pub mod activity;
 pub mod agent;
 pub mod prompt_context;
+mod saved_turns;
 pub mod thread_state;
 pub mod turns;

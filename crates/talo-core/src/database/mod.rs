@@ -1,3 +1,5 @@
+mod turns;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -13,6 +15,8 @@ use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, Placement, Project, RunResult,
 };
 
+pub(crate) use turns::{StoredTurn, TurnChanges, TurnRow};
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSession {
@@ -20,7 +24,7 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
@@ -28,6 +32,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("migrations/005_conversation_branch.sql"),
     include_str!("migrations/006_seen_results.sql"),
     include_str!("migrations/007_organized_threads.sql"),
+    include_str!("migrations/008_saved_turns.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
@@ -133,6 +138,7 @@ impl Database {
                 .map_err(sql_error)?;
         }
         // Only recover after confirming the schema is supported and all migrations succeed.
+        turns::recover(&transaction).map_err(sql_error)?;
         transaction
             .execute(
                 "UPDATE messages SET status = 'interrupted', updated_at = ?1 WHERE status = 'streaming'",

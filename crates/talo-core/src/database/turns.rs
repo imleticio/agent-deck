@@ -1,0 +1,243 @@
+//! The turns of the threads as they are stored (HU #32). What their JSON says is up to
+//! `services/saved_turns.rs`.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use chrono::DateTime;
+use rusqlite::{Row, Transaction, TransactionBehavior, params};
+
+use super::{Database, sql_error, stored, timestamp};
+use crate::errors::AppResult;
+
+/// An item or a request of a turn.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnRow {
+    pub position: usize,
+    pub kind: String,
+    /// Of an action.
+    pub state: Option<String>,
+    pub version: i64,
+    /// JSON.
+    pub content: String,
+}
+
+/// What changed in a turn since it was last saved.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnChanges {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub started_at: std::time::SystemTime,
+    /// `None` while it runs.
+    pub took: Option<Duration>,
+    pub items: Vec<TurnRow>,
+    /// All that wait now, if they changed.
+    pub requests: Option<Vec<TurnRow>>,
+}
+
+/// A turn as it was saved.
+#[derive(Debug, Clone)]
+pub(crate) struct StoredTurn {
+    pub message_id: String,
+    pub took: Option<Duration>,
+    pub items: Vec<TurnRow>,
+    pub requests: Vec<TurnRow>,
+}
+
+impl Database {
+    /// Saves all the `changes` or none. An error if the thread is not there any more.
+    pub(crate) fn save_turn(&self, changes: &TurnChanges) -> AppResult<()> {
+        let mut connection = self.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        let id = &changes.message_id;
+        let ended_at = changes.took.map(|took| stored(changes.started_at + took));
+        transaction
+            .execute(
+                "INSERT INTO turns (message_id, conversation_id, started_at, updated_at, ended_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (message_id) DO UPDATE \
+                 SET updated_at = excluded.updated_at, ended_at = excluded.ended_at",
+                params![
+                    id,
+                    changes.conversation_id,
+                    stored(changes.started_at),
+                    timestamp(),
+                    ended_at
+                ],
+            )
+            .map_err(sql_error)?;
+        for item in &changes.items {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO turn_items \
+                     (message_id, position, kind, state, version, content) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        id,
+                        item.position,
+                        item.kind,
+                        item.state,
+                        item.version,
+                        item.content
+                    ],
+                )
+                .map_err(sql_error)?;
+        }
+        if let Some(requests) = &changes.requests {
+            transaction
+                .execute("DELETE FROM turn_requests WHERE message_id = ?1", [id])
+                .map_err(sql_error)?;
+            for request in requests {
+                transaction
+                    .execute(
+                        "INSERT INTO turn_requests (message_id, position, kind, version, content) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            id,
+                            request.position,
+                            request.kind,
+                            request.version,
+                            request.content
+                        ],
+                    )
+                    .map_err(sql_error)?;
+            }
+        }
+        transaction.commit().map_err(sql_error)
+    }
+
+    /// The turns saved of a conversation, oldest first, without those of the messages in `known`.
+    pub(crate) fn turns(
+        &self,
+        conversation_id: &str,
+        known: &HashSet<String>,
+    ) -> AppResult<Vec<StoredTurn>> {
+        let mut connection = self.connect()?;
+        // One view of them: the thread may be deleted meanwhile.
+        let transaction = connection.transaction().map_err(sql_error)?;
+        let found = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT turns.message_id, started_at, ended_at FROM turns \
+                     JOIN messages ON messages.id = turns.message_id \
+                     WHERE turns.conversation_id = ?1 ORDER BY sequence",
+                )
+                .map_err(sql_error)?;
+            statement
+                .query_map([conversation_id], |row| {
+                    let (started, ended): (String, Option<String>) = (row.get(1)?, row.get(2)?);
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        ended.and_then(|ended| between(&started, &ended)),
+                    ))
+                })
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?
+        };
+        found
+            .into_iter()
+            .filter(|(id, _)| !known.contains(id))
+            .map(|(message_id, took)| {
+                Ok(StoredTurn {
+                    items: rows(
+                        &transaction,
+                        "SELECT position, kind, state, version, content FROM turn_items \
+                         WHERE message_id = ?1 ORDER BY position",
+                        &message_id,
+                    )?,
+                    requests: rows(
+                        &transaction,
+                        "SELECT position, kind, NULL, version, content FROM turn_requests \
+                         WHERE message_id = ?1 ORDER BY position",
+                        &message_id,
+                    )?,
+                    message_id,
+                    took,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Ends the turns that were running when the app died, at the last time that something was saved of
+/// them. Before their messages change: they say when that was.
+pub(super) fn recover(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "UPDATE turn_items SET state = 'interrupted' \
+            WHERE state NOT IN ('completed', 'error', 'declined') \
+            AND message_id IN (SELECT message_id FROM turns WHERE ended_at IS NULL);
+         UPDATE turns SET ended_at = MAX(updated_at, \
+                (SELECT updated_at FROM messages WHERE id = turns.message_id)) \
+            WHERE ended_at IS NULL;",
+    )
+}
+
+fn rows(transaction: &Transaction<'_>, query: &str, message_id: &str) -> AppResult<Vec<TurnRow>> {
+    let read = |row: &Row<'_>| {
+        Ok(TurnRow {
+            position: row.get(0)?,
+            kind: row.get(1)?,
+            state: row.get(2)?,
+            version: row.get(3)?,
+            content: row.get(4)?,
+        })
+    };
+    transaction
+        .prepare(query)
+        .and_then(|mut statement| statement.query_map([message_id], read)?.collect())
+        .map_err(sql_error)
+}
+
+/// The time from one stored time to another; `None` if one cannot be read or they are backwards.
+fn between(started: &str, ended: &str) -> Option<Duration> {
+    let time = |text| DateTime::parse_from_rfc3339(text).ok();
+    (time(ended)? - time(started)?).to_std().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The service writes nothing of a deleted thread. If it did, late, nothing would come back.
+    #[test]
+    fn hu32_ca7_a_late_write_does_not_bring_back_a_deleted_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::initialize(dir.path()).unwrap();
+        let thread = db.create_conversation(None, "Thread").unwrap();
+        let role = crate::models::MessageRole::Assistant;
+        let status = crate::models::MessageStatus::Streaming;
+        let reply = db.create_message(&thread.id, role, "", status).unwrap();
+        let mut changes = TurnChanges {
+            conversation_id: thread.id.clone(),
+            message_id: reply.id,
+            started_at: std::time::SystemTime::now(),
+            took: None,
+            items: vec![TurnRow {
+                position: 0,
+                kind: "tool".into(),
+                state: Some("running".into()),
+                version: 1,
+                content: "{}".into(),
+            }],
+            requests: None,
+        };
+        db.save_turn(&changes).unwrap();
+        db.delete_conversation(&thread.id).unwrap();
+
+        changes.took = Some(Duration::from_secs(1));
+        assert_eq!(db.save_turn(&changes).unwrap_err().kind, "constraint");
+
+        let rows: i64 = db
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM turns) + (SELECT COUNT(*) FROM turn_items)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+}

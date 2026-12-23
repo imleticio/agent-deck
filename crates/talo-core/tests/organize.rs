@@ -271,7 +271,7 @@ async fn ca5_a_version_6_database_keeps_every_thread_and_message_and_places_none
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
     }
 }
 

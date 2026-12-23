@@ -1006,6 +1006,39 @@ async fn hu31_ca4_a_request_says_which_subagent_makes_it() {
 }
 
 #[tokio::test]
+async fn hu32_ca2_what_i_approved_and_declined_says_so_after_a_restart() {
+    for (prompt, allow, expected) in [
+        ("permiso", true, vec![("touch a.txt && echo ok", "salida", true)]),
+        ("permiso", false, vec![("touch a.txt && echo ok", "salida", false)]),
+        // The three of the subagent.
+        ("encarga", true, vec![("cargo test", "interno", true); 3]),
+    ] {
+        let mut setup = setup();
+        let id = setup.conversation().await;
+        let (run, mut events) = setup.start(&id, prompt);
+        for _ in &expected {
+            let (request, ..) = approval(&mut events).await;
+            setup.service.respond(id.clone(), request, allow).await.unwrap();
+        }
+        run.await.unwrap().unwrap();
+        setup.service = service(&setup.db, &setup.bin, &setup.data);
+
+        let turn = setup.service.thread(id).await.unwrap().turns.pop().unwrap();
+        let mut found = Vec::new();
+        for entry in activity::entries(&turn, None) {
+            let activity::Entry::Row(row) = entry else { continue };
+            if row.kind == activity::Kind::Subagent {
+                continue;
+            }
+            assert_eq!(row.state == activity::State::Declined, !allow);
+            let details = activity::details(&turn, &row).into_iter();
+            found.extend(details.map(|it| (it.title, it.output.unwrap(), it.approved)));
+        }
+        assert_eq!(found, expected, "{prompt} {allow}");
+    }
+}
+
+#[tokio::test]
 async fn hu31_ca6_what_waits_when_the_agent_dies_expires_but_not_when_i_stop() {
     let setup = setup();
     let id = setup.conversation().await;

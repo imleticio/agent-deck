@@ -42,8 +42,9 @@ pub enum AgentEvent {
     Rewritten {
         text: String,
     },
-    /// `state` is `pending`, `running`, `completed`, `error`, or `declined` by the user. `action` says what it does; with
-    /// `subagent`, `title` is what it was asked for.
+    /// `state` is `pending`, `running`, `completed`, `error`, `declined` by the user, or
+    /// `interrupted`: the app ended before it did. `action` says what it does; with `subagent`,
+    /// `title` is what it was asked for.
     Tool {
         id: String,
         name: String,
@@ -58,6 +59,7 @@ pub enum AgentEvent {
         /// The files it changed.
         files: Vec<String>,
         /// The user was asked for it, and approved it.
+        #[serde(default)]
         approved: bool,
     },
     /// The whole list.
@@ -101,6 +103,10 @@ pub enum AgentEvent {
     },
     FilesChanged {
         files: Vec<String>,
+    },
+    /// What the turn did could not be saved. The service tells it, once per turn at most; no agent.
+    NotSaved {
+        reason: String,
     },
     Completed,
     Error {
