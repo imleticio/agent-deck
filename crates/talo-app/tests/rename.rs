@@ -209,3 +209,62 @@ async fn ca6_closing_waits_for_the_title_and_an_old_list_does_not_bring_the_prev
     assert_eq!(titles(&app), ["B"]);
     assert_eq!(app.composer_text().trim_end(), "typed");
 }
+
+fn command(letter: &str, code: key::Code, modifiers: Modifiers) -> keyboard::Event {
+    keyboard::Event::KeyPressed {
+        key: Key::Character(letter.into()),
+        modified_key: Key::Character(letter.into()),
+        physical_key: key::Physical::Code(code),
+        location: Location::Standard,
+        modifiers,
+        text: Some(letter.into()),
+        repeat: false,
+    }
+}
+
+/// `Rename` selects the title: a shortcut that wrote its letter would replace it.
+#[tokio::test]
+async fn ca6_the_shortcuts_work_in_the_field_and_write_nothing() {
+    let (_dir, mut window, _ids) = window(&["A"]).await;
+    window.press(RENAME).await;
+    let both = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (letter, code, modifiers) in [
+        ("b", key::Code::KeyB, Modifiers::COMMAND),
+        ("p", key::Code::KeyP, both),
+        ("s", key::Code::KeyS, both),
+        ("k", key::Code::KeyK, Modifiers::COMMAND),
+        // The field's own.
+        ("a", key::Code::KeyA, Modifiers::COMMAND),
+        ("c", key::Code::KeyC, Modifiers::COMMAND),
+    ] {
+        window.key(command(letter, code, modifiers)).await;
+        assert_eq!(window.app.title_field(), Some("A"), "{letter}");
+    }
+    assert_eq!(window.app.threads().settled.len(), 1);
+
+    window.key(command("n", key::Code::KeyN, Modifiers::COMMAND)).await;
+    assert_eq!(window.app.title_field(), None);
+    assert!(window.app.chat().is_none(), "a new thread is open");
+}
+
+/// Esc held a moment too long repeats after the field is gone.
+#[tokio::test]
+async fn ca6_holding_esc_does_not_stop_the_agent() {
+    let (_dir, mut window, _ids) = window(&["A"]).await;
+    let mut sending = start(&mut window.app, "lento");
+    for message in pull_until(&mut sending, |text| text.contains("Delta")).await {
+        let _ = window.app.update(message);
+    }
+    window.press(RENAME).await;
+    window.key(esc()).await;
+    assert_eq!(window.app.title_field(), None);
+    let mut held = esc();
+    if let keyboard::Event::KeyPressed { repeat, .. } = &mut held {
+        *repeat = true;
+    }
+    assert!(talo_app::shortcut(held).is_none());
+    assert!(talo_app::shortcut(esc()).is_some());
+    let stop = window.app.update(Message::Stop);
+    outputs(stop).collect::<Vec<_>>().await;
+    finish(&mut window.app, sending).await;
+}

@@ -7,6 +7,7 @@ use iced::widget::{button, container, operation, row, text, text_input};
 use iced::{Center, Element, Task};
 use talo_core::Core;
 
+use crate::field_keys::field_keys;
 use crate::{App, Message, Screen, Sidebar, styles};
 
 pub const RENAME: &str = "Rename";
@@ -196,7 +197,7 @@ impl App {
             .style(styles::title_field(p))
             .on_input(|text| Message::Rename(Event::Edit(text)))
             .on_submit(Message::Rename(Event::Save));
-        let mut view = row![input].spacing(12).align_y(Center);
+        let mut view = row![field_keys(input)].spacing(12).align_y(Center);
         if let Some(error) = &field.error {
             view = view.push(text(error).size(12).color(p.destructive));
         }

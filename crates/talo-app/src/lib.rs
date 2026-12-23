@@ -35,6 +35,7 @@ use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 pub mod activity;
 pub mod background;
 pub mod failed_copy;
+mod field_keys;
 pub mod close_dialog;
 pub mod delete_dialog;
 pub mod glass;
@@ -3031,7 +3032,9 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     if !repeat && let Some(message) = command_shortcut(&key, physical_key, modifiers) {
         return Some(message);
     }
-    matches!(key, keyboard::Key::Named(key::Named::Escape)).then_some(Message::Escape)
+    // Held, it repeats: the first one closed something, and the next would stop the agent.
+    let escape = matches!(key, keyboard::Key::Named(key::Named::Escape));
+    (escape && !repeat).then_some(Message::Escape)
 }
 
 /// Cmd+N, Cmd+J and Cmd+B, and with Shift Cmd+S and Cmd+P (no Alt or Ctrl), by the key's latin letter so they work on any

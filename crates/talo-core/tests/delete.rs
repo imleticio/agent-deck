@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rusqlite::Connection;
 use talo_core::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentUpdate,
     EventStream, PromptAttachments,
@@ -355,4 +356,37 @@ async fn the_name_of_a_threads_agent_is_shown_and_an_unknown_one_is_the_default(
     for agent in [None, Some("gated"), Some("gone")] {
         assert_eq!(service.name_of(agent), "Gated");
     }
+}
+
+/// The lock of the runs is held from the check to the end of the delete: with the database locked
+/// by another writer, nothing else that needs it goes on, and a send that waits gets no thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ca8_the_runs_stay_locked_until_the_delete_ends() {
+    let setup = setup(0, true);
+    let (id, other) = (setup.thread("A").await, setup.thread("B").await);
+    let mut run = setup.send(&id, "hello");
+    setup.agent.waiting.acquire().await.unwrap().forget();
+
+    let writer = Connection::open(setup.data.path().join("talo.db")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let service = setup.service.clone();
+    let gone = id.clone();
+    let deleting = tokio::spawn(async move { service.delete_conversation(gone).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!deleting.is_finished());
+    // `cancel` of a thread without a run only needs the lock.
+    let cancel = setup.service.cancel(other.clone(), |_| {});
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), cancel).await.is_err(),
+        "the lock is free between the check and the delete"
+    );
+    setup.agent.gate.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    writer.execute_batch("COMMIT").unwrap();
+    deleting.await.unwrap().unwrap();
+    assert!(run.events.recv().await.is_none(), "nothing was told");
+    assert!(run.end().await.is_err());
+    assert_eq!(setup.received(), 0);
+    assert_eq!(kind(setup.stored(&id)), "not_found");
+    assert_eq!(kind(setup.service.cancel(other, |_| {}).await), "not_found");
 }
