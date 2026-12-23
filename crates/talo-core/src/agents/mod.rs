@@ -30,11 +30,16 @@ pub struct AgentUpdate {
     pub event: AgentEvent,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     Started,
+    /// More text at the end of the reply.
     Delta {
+        text: String,
+    },
+    /// The reply's whole text: what came before changed.
+    Rewritten {
         text: String,
     },
     Tool {
@@ -82,7 +87,7 @@ pub enum AgentEvent {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AgentTask {
     pub id: String,
     pub label: String,

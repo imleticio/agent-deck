@@ -1,9 +1,8 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use futures_util::StreamExt;
-use serde::Serialize;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
@@ -16,20 +15,17 @@ use crate::errors::{AppError, AppResult};
 use crate::models::{Message, MessageRole, MessageStatus};
 use crate::services::persistence;
 use crate::services::prompt_context;
+use crate::services::turns::{ThreadSnapshot, Turns};
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentNotification {
-    pub conversation_id: String,
-    pub message_id: String,
-    pub event: AgentEvent,
-}
+pub use crate::services::turns::AgentNotification;
 
 struct ActiveRun {
     message_id: String,
     cancelled: AtomicBool,
     cancel_signal: Notify,
     terminal: Mutex<()>,
+    /// Held while text is saved and told, so a cancel keeps the last text told.
+    saving: Mutex<()>,
 }
 
 pub struct AgentService {
@@ -38,6 +34,10 @@ pub struct AgentService {
     adapters: Vec<Arc<dyn AgentAdapter>>,
     sessions: Mutex<()>,
     runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
+    turns: std::sync::Mutex<Turns>,
+    /// Held while the messages of a turn are created and its first event is told, so
+    /// [`AgentService::thread`] sees both or none.
+    starting: Mutex<()>,
 }
 
 impl AgentService {
@@ -58,6 +58,8 @@ impl AgentService {
             adapters: std::iter::once(default).chain(others).collect(),
             sessions: Mutex::new(()),
             runs: Mutex::new(HashMap::new()),
+            turns: std::sync::Mutex::default(),
+            starting: Mutex::new(()),
         }
     }
 
@@ -69,6 +71,38 @@ impl AgentService {
         tokio::task::spawn_blocking(move || operation(db))
             .await
             .map_err(|_| AppError::new("storage", "Database task failed"))?
+    }
+
+    /// Numbers `event` and tells it. The lock is held meanwhile, so events are told in the order
+    /// of their numbers: `emit` must not wait. An event of a reply that ended is dropped.
+    fn publish(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        event: AgentEvent,
+        emit: &impl Fn(AgentNotification),
+    ) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(notification) = turns.record(conversation_id, message_id, event) {
+            emit(notification);
+        }
+    }
+
+    /// A thread's messages, its last turn and the number of the last event they include. Whoever
+    /// follows its events applies the ones after that number to it, and ignores the others.
+    pub async fn thread(&self, conversation_id: String) -> AppResult<ThreadSnapshot> {
+        let _starting = self.starting.lock().await;
+        // Before the messages: an event is told after its change is saved, so what is read next
+        // includes everything up to here.
+        let (last_event, turn) = self
+            .turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last(&conversation_id);
+        let messages = self
+            .storage(move |db| persistence::list_messages(&db, conversation_id))
+            .await?;
+        Ok(ThreadSnapshot::new(messages, last_event, turn))
     }
 
     /// The agent of new conversations.
@@ -231,6 +265,7 @@ impl AgentService {
             return Err(AppError::new("busy", "Thread already has an active run"));
         }
         let events = adapter.events().await?;
+        let starting = self.starting.lock().await;
         let id = conversation_id.clone();
         let prompt = content.clone();
         self.storage(move |db| {
@@ -260,16 +295,13 @@ impl AgentService {
             cancelled: AtomicBool::new(false),
             cancel_signal: Notify::new(),
             terminal: Mutex::new(()),
+            saving: Mutex::new(()),
         });
         runs.insert(conversation_id.clone(), run.clone());
         drop(runs);
 
-        let message = draft.id.clone();
-        emit(AgentNotification {
-            conversation_id: conversation_id.clone(),
-            message_id: message.clone(),
-            event: AgentEvent::Started,
-        });
+        self.publish(&conversation_id, &draft.id, AgentEvent::Started, &emit);
+        drop(starting);
         // The stream is subscribed before prompting so even very fast responses are observed.
         let result = async {
             tokio::select! {
@@ -292,11 +324,7 @@ impl AgentService {
                                 persistence::update_message(&db, id, text, MessageStatus::Completed)
                             })
                             .await?;
-                        emit(AgentNotification {
-                            conversation_id: session.conversation_id.clone(),
-                            message_id: message.clone(),
-                            event: AgentEvent::Completed,
-                        });
+                        self.publish(&conversation_id, &draft.id, AgentEvent::Completed, &emit);
                         Ok(finished)
                     }
                     outcome => {
@@ -320,13 +348,10 @@ impl AgentService {
                             persistence::update_message(&db, id, text, MessageStatus::Failed)
                         })
                         .await?;
-                        emit(AgentNotification {
-                            conversation_id: session.conversation_id.clone(),
-                            message_id: message.clone(),
-                            event: AgentEvent::Error {
-                                message: error.message.clone(),
-                            },
-                        });
+                        let event = AgentEvent::Error {
+                            message: error.message.clone(),
+                        };
+                        self.publish(&conversation_id, &draft.id, event, &emit);
                         Err(error)
                     }
                 }
@@ -347,6 +372,7 @@ impl AgentService {
         emit: &impl Fn(AgentNotification),
     ) -> AppResult<String> {
         let agent = adapter.name();
+        let tell = |event| self.publish(&session.conversation_id, &draft.id, event, emit);
         let limits = adapter.limits();
         let deadline = limits.map(|limits| Instant::now() + limits.total);
         let mut text = String::new();
@@ -405,7 +431,14 @@ impl AgentService {
                         .cloned()
                         .collect::<String>();
                     if current != text {
-                        let delta = current.strip_prefix(&text).unwrap_or(&current).to_owned();
+                        let event = match current.strip_prefix(&text) {
+                            Some(added) => AgentEvent::Delta { text: added.into() },
+                            None => AgentEvent::Rewritten { text: current.clone() },
+                        };
+                        let _saving = run.saving.lock().await;
+                        if run.cancelled.load(Ordering::SeqCst) {
+                            continue;
+                        }
                         text = current;
                         let id = draft.id.clone();
                         let updated = text.clone();
@@ -413,22 +446,14 @@ impl AgentService {
                             persistence::update_message(&db, id, updated, MessageStatus::Streaming)
                         })
                         .await?;
-                        emit(AgentNotification {
-                            conversation_id: session.conversation_id.clone(),
-                            message_id: draft.id.clone(),
-                            event: AgentEvent::Delta { text: delta },
-                        });
+                        tell(event);
                     }
                 }
                 AgentEvent::Tool { .. } | AgentEvent::FilesChanged { .. }
                     if assistant_id.is_some()
                         && assistant_id.as_deref() == next.message_id.as_deref() =>
                 {
-                    emit(AgentNotification {
-                        conversation_id: session.conversation_id.clone(),
-                        message_id: draft.id.clone(),
-                        event: next.event,
-                    })
+                    tell(next.event);
                 }
                 AgentEvent::Tasks { .. }
                 | AgentEvent::Status { .. }
@@ -439,12 +464,11 @@ impl AgentService {
                         || (assistant_id.is_some()
                             && assistant_id.as_deref() == next.message_id.as_deref()) =>
                 {
-                    emit(AgentNotification {
-                        conversation_id: session.conversation_id.clone(),
-                        message_id: draft.id.clone(),
-                        event: next.event,
-                    })
+                    tell(next.event);
                 }
+                // A late end of an earlier reply does not end this one.
+                AgentEvent::Completed | AgentEvent::Error { .. }
+                    if next.message_id.is_some() && next.message_id != assistant_id => {}
                 AgentEvent::Completed => return Ok(text),
                 AgentEvent::Error { message } => return Err(AppError::new("unavailable", message)),
                 _ => {}
@@ -488,6 +512,7 @@ impl AgentService {
             Ok((session, adapter)) => adapter.cancel(&session.external_id).await,
             Err(error) => Err(error),
         };
+        let _saving = run.saving.lock().await;
         let id = run.message_id.clone();
         let conversation = conversation_id.clone();
         let content = self
@@ -507,17 +532,14 @@ impl AgentService {
         };
         self.storage(move |db| persistence::update_message(&db, id, content, status))
             .await?;
-        emit(AgentNotification {
-            conversation_id: conversation_id.clone(),
-            message_id: run.message_id.clone(),
-            event: if result.is_ok() {
-                AgentEvent::Cancelled
-            } else {
-                AgentEvent::Error {
-                    message: "The agent could not be stopped".to_owned(),
-                }
-            },
-        });
+        let event = if result.is_ok() {
+            AgentEvent::Cancelled
+        } else {
+            AgentEvent::Error {
+                message: "The agent could not be stopped".to_owned(),
+            }
+        };
+        self.publish(&conversation_id, &run.message_id, event, &emit);
         self.runs.lock().await.remove(&conversation_id);
         result
     }

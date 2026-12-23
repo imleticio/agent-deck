@@ -39,6 +39,12 @@ An `AgentEvent::Approval` waits, with no time limit, until
 conversations use Claude Code, or OpenCode with `AGENT_DECK_AGENT=opencode`;
 `AGENT_DECK_OPENCODE_ENDPOINT` points it at another OpenCode server.
 
+Each update has a `number`, 1, 2, 3, … in its thread while the app runs, and can be written to JSON
+and read back. `core.agents().thread(conversation_id)` gives the saved messages with the turn so far
+(text, tools, waiting approvals) and `last_event`, the last number they include: apply the updates
+after it and ignore the others, whichever arrives first. What a reply says after it ended is not
+delivered.
+
 `core.agents().cancel(conversation_id, callback)` delivers its events the same
 way. Git and GitHub operations are the async functions in `talo_core::git` and
 `talo_core::github`.

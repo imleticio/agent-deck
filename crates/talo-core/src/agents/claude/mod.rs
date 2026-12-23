@@ -31,9 +31,6 @@ use protocol::{Output, Translator};
 /// The agent as stored with each conversation.
 pub const PROVIDER: &str = "claude";
 
-/// Every update of a turn belongs to one reply.
-const REPLY: &str = "reply";
-
 /// How long `claude --version` and `claude auth status` may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -96,6 +93,8 @@ enum Ending {
 struct Turn {
     program: OsString,
     session: String,
+    /// Every update of a turn belongs to one reply.
+    reply: String,
     content: String,
     model: Option<AgentModelChoice>,
     directory: PathBuf,
@@ -264,6 +263,7 @@ impl AgentAdapter for ClaudeAdapter {
         let turn = Turn {
             program: self.program.clone(),
             session: session.to_owned(),
+            reply: uuid::Uuid::new_v4().to_string(),
             content: content.to_owned(),
             model: model.cloned(),
             directory,
@@ -318,12 +318,12 @@ impl AgentAdapter for ClaudeAdapter {
 }
 
 impl Shared {
-    fn emit(&self, session: &str, part: Option<String>, event: AgentEvent, model: Option<String>) {
+    fn emit(&self, turn: &Turn, part: Option<String>, event: AgentEvent, model: Option<String>) {
         lock(&self.subscribers).retain(|subscriber| {
             subscriber
                 .send(Ok(AgentUpdate {
-                    session_id: session.to_owned(),
-                    message_id: Some(REPLY.to_owned()),
+                    session_id: turn.session.clone(),
+                    message_id: Some(turn.reply.clone()),
                     part_id: part.clone(),
                     snapshot: false,
                     response_model: model.clone().map(|model| (PROVIDER.to_owned(), model)),
@@ -337,7 +337,7 @@ impl Shared {
 impl Turn {
     /// Runs the turn to its end, which is always reported: completed or with an error.
     async fn drive(&self, shared: &Shared, mut inputs: mpsc::UnboundedReceiver<Input>) {
-        let event = |event| shared.emit(&self.session, None, event, None);
+        let event = |event| shared.emit(self, None, event, None);
         // Before the process says anything, so what comes first is not dropped.
         event(AgentEvent::Started);
         let resume = !lock(&shared.fresh).contains(&self.session);
@@ -432,7 +432,7 @@ impl Turn {
                             if let Some(input) = waiting.remove(&id) {
                                 write(&mut stdin, &protocol::permission(&id, &input, allow)).await;
                                 let _ = taken.send(());
-                                shared.emit(&self.session, None, AgentEvent::AttentionResolved { id }, None);
+                                shared.emit(self, None, AgentEvent::AttentionResolved { id }, None);
                             }
                         }
                     }
@@ -444,10 +444,10 @@ impl Turn {
                 match output {
                     Output::Started { model } => {
                         lock(&shared.fresh).remove(&self.session);
-                        shared.emit(&self.session, None, AgentEvent::Started, model);
+                        shared.emit(self, None, AgentEvent::Started, model);
                     }
                     Output::Event { part, event } => {
-                        shared.emit(&self.session, part, event, None);
+                        shared.emit(self, part, event, None);
                     }
                     Output::Request { id, request } => {
                         if request["subtype"] != "can_use_tool" {
@@ -458,13 +458,13 @@ impl Turn {
                         } else {
                             let approval = protocol::approval(&id, &request);
                             waiting.insert(id, request["input"].clone());
-                            shared.emit(&self.session, None, approval, None);
+                            shared.emit(self, None, approval, None);
                         }
                     }
                     Output::RequestCancelled { id } => {
                         waiting.remove(&id);
                         shared.emit(
-                            &self.session,
+                            self,
                             None,
                             AgentEvent::AttentionResolved { id },
                             None,
@@ -472,7 +472,7 @@ impl Turn {
                     }
                     Output::SessionNotFound => ending = Some(Ok(Ending::SessionNotFound)),
                     Output::Finished(Ok(())) => {
-                        shared.emit(&self.session, None, AgentEvent::Completed, None);
+                        shared.emit(self, None, AgentEvent::Completed, None);
                         ending = Some(Ok(Ending::Finished));
                     }
                     Output::Finished(Err(message)) => ending = Some(Err(message)),
