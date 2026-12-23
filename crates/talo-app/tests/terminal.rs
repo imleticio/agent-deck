@@ -19,7 +19,7 @@ use iced::futures::{StreamExt, future};
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::widget::text_editor::{Binding, KeyPress, Status};
 use iced_runtime::Action;
-use talo_app::{App, Message, composer_binding, shortcut};
+use talo_app::{App, Message, composer_binding, paste_dialog, shortcut};
 use talo_core::Core;
 use talo_terminal::{Event, EventKind, SessionId};
 use tempfile::{TempDir, tempdir};
@@ -314,4 +314,106 @@ fn s5_plain_cmd_j_toggles_the_terminal_from_the_window_and_the_message_field() {
         composer_binding(in_field(Modifiers::COMMAND | Modifiers::ALT)),
         Some(Binding::Custom(Message::ToggleTerminal))
     ));
+}
+
+/// The app with an open conversation whose terminal runs `cat`, which has no bracketed paste.
+async fn app_with_cat(dir: &TempDir, pump: &mut Pump) -> (App, String, SessionId) {
+    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
+    let chat = core
+        .create_conversation(None, "pega".into(), None)
+        .await
+        .unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    let open = app.update(Message::Open(chat.id.clone()));
+    run(&mut app, open).await;
+    pump.send(&mut app, Message::ToggleTerminal);
+    let id = session_id(&app, &chat.id);
+    // `rea''dy`: the typed line does not contain the word the program prints. The shell's own
+    // bracketed paste is turned off, in case it has it.
+    type_into(
+        pump,
+        &mut app,
+        id,
+        "stty raw -echo; printf '\\033[?2004l\\033[2J\\033[H'rea''dy; cat -v\r",
+    );
+    assert!(
+        pump.until(&mut app, |app| screen(app, &chat.id) == "ready")
+            .await,
+        "{}",
+        screen(&app, &chat.id)
+    );
+    (app, chat.id, id)
+}
+
+const THREE_LINES: &str = "cd api\nnpm ci\nnpm test";
+
+fn paste(pump: &mut Pump, app: &mut App, id: SessionId, text: &str) {
+    let kind = EventKind::Paste(Some(text.into()));
+    pump.send(app, Message::Terminal(Event { id, kind }));
+}
+
+fn asks(app: &App, conversation: &str) -> Option<String> {
+    let paste = app.terminal(conversation)?.pending_paste()?;
+    Some(paste_dialog::title(paste.lines()))
+}
+
+#[test]
+fn hu45_ca4_the_question_names_the_number_of_lines() {
+    assert_eq!(paste_dialog::title(3), "Paste 3 lines?");
+    assert_eq!(paste_dialog::title(1), "Paste 1 line?");
+    assert_eq!(paste_dialog::BODY, "Each line may run as a command.");
+}
+
+#[tokio::test]
+async fn hu45_ca4_several_lines_ask_first_and_cancel_or_esc_send_nothing() {
+    env();
+    let dir = tempdir().unwrap();
+    let mut pump = Pump::default();
+    let (mut app, chat, id) = app_with_cat(&dir, &mut pump).await;
+    let terminal = app.terminal(&chat).unwrap();
+    assert!(paste_dialog::cancel(terminal).is_none());
+    assert!(paste_dialog::confirm(terminal).is_none());
+
+    paste(&mut pump, &mut app, id, THREE_LINES);
+    assert_eq!(asks(&app, &chat).as_deref(), Some("Paste 3 lines?"));
+    let cancel = paste_dialog::cancel(app.terminal(&chat).unwrap()).unwrap();
+    pump.send(&mut app, cancel);
+    assert_eq!(asks(&app, &chat), None);
+
+    // Esc, with the keyboard elsewhere (the message field maps it to `Stop` too).
+    paste(&mut pump, &mut app, id, "ls\n");
+    assert_eq!(asks(&app, &chat).as_deref(), Some("Paste 1 line?"));
+    pump.send(
+        &mut app,
+        Message::Terminal(Event {
+            id,
+            kind: EventKind::Blur,
+        }),
+    );
+    pump.send(&mut app, Message::Stop);
+    assert_eq!(asks(&app, &chat), None);
+
+    type_into(&mut pump, &mut app, id, "end");
+    assert!(
+        pump.until(&mut app, |app| screen_has(app, &chat, "end"))
+            .await
+    );
+    assert_eq!(screen(&app, &chat), "readyend");
+}
+
+#[tokio::test]
+async fn hu45_ca4_paste_sends_the_text() {
+    env();
+    let dir = tempdir().unwrap();
+    let mut pump = Pump::default();
+    let (mut app, chat, id) = app_with_cat(&dir, &mut pump).await;
+    paste(&mut pump, &mut app, id, THREE_LINES);
+    let confirm = paste_dialog::confirm(app.terminal(&chat).unwrap()).unwrap();
+    pump.send(&mut app, confirm);
+    assert_eq!(asks(&app, &chat), None);
+    assert!(
+        pump.until(&mut app, |app| screen_has(app, &chat, "npm test"))
+            .await
+    );
+    assert_eq!(screen(&app, &chat), "readycd api^Mnpm ci^Mnpm test");
 }

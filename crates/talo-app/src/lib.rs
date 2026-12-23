@@ -33,6 +33,7 @@ pub mod background;
 pub mod glass;
 pub mod haze;
 pub mod icons;
+pub mod paste_dialog;
 pub mod styles;
 pub mod title_bar;
 
@@ -712,6 +713,9 @@ impl App {
             Message::Edit(action) => self.composer.perform(action),
             Message::Send => return self.send(),
             Message::Stop => {
+                if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
+                    return self.handle(cancel);
+                }
                 // Esc in a focused terminal belongs to its shell (vim, less, …).
                 if self.terminal_focused() {
                     return Task::none();
@@ -1420,11 +1424,14 @@ impl App {
 
     /// The panel is shown and the open conversation's terminal has the keyboard.
     fn terminal_focused(&self) -> bool {
-        self.terminal_visible
-            && self
-                .selected()
-                .and_then(|id| self.terminals.get(id))
-                .is_some_and(TerminalSession::is_focused)
+        self.shown_terminal()
+            .is_some_and(TerminalSession::is_focused)
+    }
+
+    /// The open conversation's terminal, if the panel is shown.
+    fn shown_terminal(&self) -> Option<&TerminalSession> {
+        let id = self.selected().filter(|_| self.terminal_visible)?;
+        self.terminals.get(id)
     }
 
     /// The open chat, if it is `conversation_id`; results for another conversation are dropped.
@@ -1878,6 +1885,7 @@ impl App {
                 })
                 .height(Fill)
         ];
+        let mut dialog = None;
         if let Some(session) = self
             .selected()
             .filter(|_| {
@@ -1885,6 +1893,7 @@ impl App {
             })
             .and_then(|id| self.terminals.get(id))
         {
+            dialog = paste_dialog::view(p, session);
             let mut terminal = column![].spacing(6);
             if session.is_closed() {
                 terminal = terminal.push(text(TERMINAL_CLOSED).size(12).color(p.muted_foreground));
@@ -1901,7 +1910,7 @@ impl App {
                 )
                 .push(container(terminal).padding([12, 18]));
         }
-        panel.into()
+        paste_dialog::over(panel.into(), dialog)
     }
 
     /// The top bar over the chat: its title, then its repo and branch; `Settings` over Settings.
