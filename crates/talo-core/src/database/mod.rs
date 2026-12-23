@@ -26,6 +26,20 @@ const MIGRATIONS: [&str; 5] = [
     include_str!("migrations/005_conversation_branch.sql"),
 ];
 
+/// The database file in the data directory.
+pub(crate) const FILE: &str = "talo.db";
+
+/// The newest `user_version` this application understands.
+pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// The error for a database written by a newer application.
+pub(crate) fn unsupported_schema(version: u32) -> AppError {
+    AppError::new(
+        "unsupported_schema",
+        format!("Database schema version {version} is newer than this application"),
+    )
+}
+
 #[derive(Clone)]
 pub struct Database {
     path: PathBuf,
@@ -84,7 +98,7 @@ impl Database {
         fs::create_dir_all(directory)
             .map_err(|error| AppError::new("storage", error.to_string()))?;
         let database = Self {
-            path: directory.join("talo.db"),
+            path: directory.join(FILE),
         };
         let mut connection = database.connect()?;
         // Acquire the writer lock before inspecting the schema version so two startups
@@ -95,11 +109,8 @@ impl Database {
         let version: u32 = transaction
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(sql_error)?;
-        if version as usize > MIGRATIONS.len() {
-            return Err(AppError::new(
-                "unsupported_schema",
-                format!("Database schema version {version} is newer than this application"),
-            ));
+        if version > SCHEMA_VERSION {
+            return Err(unsupported_schema(version));
         }
         for (index, migration) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             transaction.execute_batch(migration).map_err(sql_error)?;

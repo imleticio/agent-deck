@@ -16,9 +16,6 @@ use crate::models::{Conversation, Message, MessageRole, MessageStatus, Project};
 use crate::services::agent::AgentService;
 use crate::services::{chat_background, persistence};
 
-/// Same identifier as the original desktop app, so the old and new Talo share data.
-const APP_IDENTIFIER: &str = "app.talo.desktop";
-
 // Error kinds returned by Core itself. Values match the original desktop commands
 // (`commands/persistence.rs`, `commands/chat_background.rs`), so UIs keep the same contract.
 /// A blocking storage task failed to join.
@@ -27,13 +24,6 @@ const STORAGE_ERROR: &str = "storage";
 const GIT_ERROR: &str = "git";
 /// The blocking chat-background copy task failed to join.
 const BACKGROUND_STORAGE_ERROR: &str = "background_storage";
-
-/// Default data directory: `dirs::data_dir()/app.talo.desktop`.
-///
-/// Returns `None` when the platform has no user data directory.
-pub fn default_data_dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|directory| directory.join(APP_IDENTIFIER))
-}
 
 /// Talo backend handle. Cheap to clone; clones share the database and agent service.
 #[derive(Clone)]
@@ -45,13 +35,13 @@ pub struct Core {
 
 impl Core {
     /// Opens (and migrates) the database in `data_dir` and starts the agent service. New
-    /// conversations use Claude Code, or OpenCode with `TALO_AGENT=opencode`; each one goes on
+    /// conversations use Claude Code, or OpenCode with `AGENT_DECK_AGENT=opencode`; each one goes on
     /// with the agent it started with.
     pub fn initialize(data_dir: PathBuf) -> AppResult<Self> {
         let database = Database::initialize(&data_dir)?;
         let claude: Arc<dyn AgentAdapter> = Arc::new(ClaudeAdapter::new(data_dir.join("scratch")));
         let opencode: Arc<dyn AgentAdapter> = Arc::new(OpenCodeAdapter::new(data_dir.clone())?);
-        let (default, other) = if std::env::var_os("TALO_AGENT")
+        let (default, other) = if std::env::var_os("AGENT_DECK_AGENT")
             .is_some_and(|agent| agent == opencode::PROVIDER)
         {
             (opencode, claude)

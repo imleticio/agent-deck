@@ -48,7 +48,7 @@ pub struct OpenCodeAdapter {
 impl OpenCodeAdapter {
     pub fn new(directory: PathBuf) -> AppResult<Self> {
         let endpoint =
-            std::env::var("TALO_OPENCODE_ENDPOINT").unwrap_or_else(|_| DEFAULT_ENDPOINT.to_owned());
+            std::env::var("AGENT_DECK_OPENCODE_ENDPOINT").unwrap_or_else(|_| DEFAULT_ENDPOINT.to_owned());
         Self::with_endpoint(directory, endpoint)
     }
 

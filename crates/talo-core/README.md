@@ -14,7 +14,7 @@ to clone and every clone shares the same database and agent service.
 use talo_core::{Core, default_data_dir};
 
 async fn demo() -> talo_core::errors::AppResult<()> {
-    // Same data dir as the old app (`<data_dir>/app.talo.desktop`).
+    // agent-deck's own folder (`<data_dir>/agent-deck`), not the original Talo's.
     let data_dir = default_data_dir().expect("no user data directory");
     let core = Core::initialize(data_dir)?;
 
@@ -36,11 +36,25 @@ async fn demo() -> talo_core::errors::AppResult<()> {
 
 An `AgentEvent::Approval` waits, with no time limit, until
 `core.agents().respond(conversation_id, approval_id, allow)` answers it. New
-conversations use Claude Code, or OpenCode with `TALO_AGENT=opencode`.
+conversations use Claude Code, or OpenCode with `AGENT_DECK_AGENT=opencode`;
+`AGENT_DECK_OPENCODE_ENDPOINT` points it at another OpenCode server.
 
 `core.agents().cancel(conversation_id, callback)` delivers its events the same
 way. Git and GitHub operations are the async functions in `talo_core::git` and
 `talo_core::github`.
+
+## Data folder
+
+`Core::initialize` marks every streaming reply as interrupted, so only one process at a time may
+open a folder. `data_dir::FolderLock::acquire(folder)` takes its lock (`app.lock`, released by the
+system when the process ends) or returns `None` when another process has it. Take it before opening
+the data.
+
+`data_dir::copy_from_talo(talo, &lock)` copies the original Talo's `talo.db` (with what is only in
+its `-wal`), `preferences.json` and `backgrounds/` into the locked folder, unless that has a
+`talo.db` or Talo has none. It opens Talo's database read-only and never writes Talo's files; SQLite
+may leave an empty `-wal` and a `-shm` next to them. `talo.db` is moved into place last, so a copy
+that fails or is cut leaves none and starts again from scratch.
 
 ## Left out on purpose
 
