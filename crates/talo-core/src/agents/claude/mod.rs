@@ -25,8 +25,8 @@ use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout};
 
 use crate::agents::{
-    AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentUpdate,
-    EventStream, PromptAttachments,
+    AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentTask,
+    AgentUpdate, EventStream, PromptAttachments,
 };
 use crate::errors::{AppError, AppResult};
 use processes::Tree;
@@ -48,11 +48,13 @@ const MAX_STDERR: usize = 2_000;
 const DISALLOWED_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
 
 /// Set when this app itself was started from a Claude Code session; the child is not part of it.
-const INHERITED_ENV: [&str; 5] = [
+const INHERITED_ENV: [&str; 6] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_CHILD_SESSION",
+    // With it, every thread would share that session's task list.
+    "CLAUDE_CODE_TASK_LIST_ID",
     "CLAUDE_PROJECT_DIR",
 ];
 
@@ -70,6 +72,9 @@ struct Shared {
     runs: Mutex<HashMap<String, Run>>,
     /// Sessions given an id but not started yet, so there is nothing to resume.
     fresh: Mutex<HashSet<String>>,
+    /// The tasks of each session: Claude Code keeps them from one message to the next, and only
+    /// tells what changes.
+    tasks: Mutex<HashMap<String, Vec<AgentTask>>>,
 }
 
 #[derive(Clone)]
@@ -456,7 +461,8 @@ impl Turn {
         let tree = &self.tree;
         let stderr = tokio::spawn(tail(stderr));
         let mut lines = BufReader::new(stdout).lines();
-        let mut translator = Translator::default();
+        let tasks = lock(&shared.tasks).get(&self.session).cloned();
+        let mut translator = Translator::new(tasks.unwrap_or_default());
         // Requests waiting for the user, with the input to approve.
         let mut waiting: HashMap<String, Value> = HashMap::new();
         let mut deadline: Option<Instant> = None;
@@ -498,6 +504,9 @@ impl Turn {
                         shared.emit(self, None, AgentEvent::Started, model);
                     }
                     Output::Event { part, event } => {
+                        if let AgentEvent::Tasks { tasks } = &event {
+                            lock(&shared.tasks).insert(self.session.clone(), tasks.clone());
+                        }
                         shared.emit(self, part, event, None);
                     }
                     Output::Request { id, request } => {

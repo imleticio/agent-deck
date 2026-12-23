@@ -4,14 +4,18 @@
 mod common;
 
 use common::boot;
+use std::time::{Duration, SystemTime};
+
 use common::claude::{chats, finish, open, pull_until, start};
 use common::window::Window;
 use iced::Size;
+use iced::futures::StreamExt;
+use iced::futures::stream::BoxStream;
 use iced_test::selector::id;
 use talo_app::Message;
 use talo_app::reading::JUMP;
 use talo_core::Core;
-use talo_core::agents::AgentEvent;
+use talo_core::agents::{AgentEvent, AgentTask};
 use talo_core::models::{Message as ChatMessage, MessageRole, MessageStatus};
 use talo_core::services::turns::{ThreadSnapshot, TurnSnapshot};
 use tempfile::{TempDir, tempdir};
@@ -128,9 +132,44 @@ impl Thread {
         self.event(None, event).await;
     }
 
+    /// Change `id`, of `path`, that failed or not.
+    async fn change(&mut self, id: &str, path: &str, failed: bool) {
+        let event = AgentEvent::Tool {
+            id: id.into(),
+            name: "Edit".into(),
+            state: if failed { "error" } else { "completed" }.into(),
+            action: "edit".into(),
+            title: path.into(),
+            path: Some(path.into()),
+            command: None,
+            output: None,
+            exit_code: None,
+            files: (!failed).then(|| path.into()).into_iter().collect(),
+        };
+        self.event(None, event).await;
+    }
+
+    async fn tasks(&mut self, tasks: &[(&str, &str)]) {
+        let task = |(n, (label, state)): (usize, &(&str, &str))| AgentTask {
+            id: n.to_string(),
+            label: (*label).into(),
+            state: (*state).into(),
+        };
+        let tasks = tasks.iter().enumerate().map(task).collect();
+        self.event(None, AgentEvent::Tasks { tasks }).await;
+    }
+
+    /// The turn ends, as the history says it.
+    async fn end(&mut self, status: MessageStatus) {
+        self.turn.end(status);
+        let last = self.window.app.chat().unwrap().last_event();
+        self.load(last + 1).await;
+    }
+
     /// `file` in the folder where a thread without a repo runs.
     fn path(&self, file: &str) -> String {
-        let folder = self.dir.path().join("scratch");
+        // The agent says its folder without links, as `getcwd` does.
+        let folder = self.dir.path().canonicalize().unwrap().join("scratch");
         folder.join(file).display().to_string()
     }
 
@@ -325,7 +364,7 @@ async fn ca1_a_command_in_progress_when_i_stop_says_stopped() {
     assert_eq!(app.activity(), ["Running touch a.txt && echo ok"]);
     let stop = app.update(Message::Stop);
     common::run(&mut app, stop).await;
-    while let Some(message) = iced::futures::StreamExt::next(&mut sending).await {
+    while let Some(message) = sending.next().await {
         let ended = matches!(message, Message::Finished { .. });
         let task = app.update(message);
         if ended {
@@ -341,5 +380,290 @@ async fn ca1_a_command_in_progress_when_i_stop_says_stopped() {
     assert!(app.activity().is_empty());
     open(&mut app, &ids[0]).await;
     let mut window = Window::open(app, SIZE).await;
+    window.press("Stopped after 0s").await;
     assert!(window.visible("Stopped touch a.txt && echo ok").is_some());
+}
+
+/// A thread whose fake `claude` was sent `text`, in a window.
+struct Run {
+    _dir: TempDir,
+    window: Window,
+    sending: BoxStream<'static, Message>,
+    /// Just after it was sent.
+    started: SystemTime,
+}
+
+async fn run(text: &str) -> Run {
+    let (dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    let sending = start(&mut app, text);
+    let started = SystemTime::now();
+    Run {
+        _dir: dir,
+        window: Window::open(app, SIZE).await,
+        sending,
+        started,
+    }
+}
+
+impl Run {
+    async fn until(&mut self, last: &str) {
+        for message in pull_until(&mut self.sending, |text| text.contains(last)).await {
+            self.window.send(message).await;
+        }
+    }
+
+    async fn end(&mut self) {
+        while let Some(message) = self.sending.next().await {
+            self.window.send(message).await;
+        }
+        self.window.wait(Duration::from_millis(500)).await;
+    }
+
+    /// `seconds` passed since it was sent.
+    async fn pass(&mut self, seconds: u64) {
+        let now = self.started + Duration::from_secs(seconds);
+        self.window.send(Message::Tick(now)).await;
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.window.visible(text).is_some()
+    }
+
+    fn texts(&mut self) -> Vec<bool> {
+        (0..6)
+            .map(|item| self.window.visible(id(format!("text-{item}"))).is_some())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn ca4_the_time_advances_with_each_second_and_only_while_it_runs() {
+    let mut run = run("corre").await;
+    assert!(run.shows("Working for 0s"));
+    run.until("Tool").await;
+    run.pass(45).await;
+    assert!(run.shows("Working for 45s"));
+    run.pass(130).await;
+    assert!(run.shows("Working for 2m 10s"));
+    assert!(run.window.app.ticks());
+
+    run.window.send(Message::Stop).await;
+    run.end().await;
+    assert!(!run.window.app.ticks());
+    assert!(!run.shows("Working for 2m 10s"));
+}
+
+#[tokio::test]
+async fn ca5_what_it_did_folds_and_a_click_opens_it() {
+    let mut run = run("trabaja").await;
+    run.until("README.md").await;
+    run.pass(130).await;
+    run.end().await;
+
+    let line = "Worked for 2m 10s · 1 failed";
+    assert!(run.shows(line));
+    // The last text, once: the one of the history is the same.
+    assert_eq!(run.texts(), [false, false, false, false, true, false]);
+    assert!(run.window.visible(id("reply")).is_some());
+    assert!(!run.shows("Read a.rs"));
+
+    run.window.press(line).await;
+    assert_eq!(run.texts(), [true, false, false, false, true, false]);
+    assert!(run.shows("Read a.rs"));
+    run.window.press(line).await;
+    assert_eq!(run.texts(), [false, false, false, false, true, false]);
+    assert!(!run.shows("Read a.rs"));
+}
+
+#[tokio::test]
+async fn ca5_a_stopped_turn_says_when_and_its_command_is_not_running() {
+    let mut run = run("corre").await;
+    run.until("Tool").await;
+    run.pass(45).await;
+    run.window.send(Message::Stop).await;
+    run.end().await;
+    run.window.press("Stopped after 45s").await;
+    assert!(run.shows("Stopped sleep 20"));
+    assert_eq!(run.window.app.activity(), ["Stopped sleep 20"]);
+}
+
+#[tokio::test]
+async fn ca5_a_turn_that_failed_says_it() {
+    let mut thread = running(0).await;
+    thread.act("1", "command", "ls", None).await;
+    thread.end(MessageStatus::Failed).await;
+    assert!(thread.shows("Failed after 0s"));
+    assert!(!thread.shows("Ran ls"));
+}
+
+#[tokio::test]
+async fn ca5_a_turn_without_tools_has_no_line() {
+    let mut run = run("hola").await;
+    run.end().await;
+    assert!(run.window.visible(id("reply")).is_some());
+    assert!(!run.shows("Worked for 0s"));
+}
+
+#[tokio::test]
+async fn ca6_the_tasks_are_one_row_that_opens() {
+    let mut thread = running(0).await;
+    let (done, active, pending) = ("completed", "active", "pending");
+    thread.tasks(&[("a", active), ("b", pending)]).await;
+    let place = thread.y("Tasks 0/2 · a");
+    thread.act("1", "command", "ls", None).await;
+    thread
+        .tasks(&[
+            ("a", done),
+            ("b", done),
+            ("c", active),
+            ("d", pending),
+            ("e", pending),
+        ])
+        .await;
+    assert_eq!(thread.y("Tasks 2/5 · c"), place);
+    assert_eq!(thread.window.app.activity(), ["Tasks 2/5 · c", "Ran ls"]);
+    assert!(!thread.shows("In progress"));
+
+    thread.window.press("Tasks 2/5 · c").await;
+    for text in [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "Completed",
+        "In progress",
+        "Pending",
+    ] {
+        assert!(thread.shows(text), "{text}");
+    }
+    assert!(thread.window.visible(id("copy-output")).is_none());
+}
+
+#[tokio::test]
+async fn ca7_the_files_are_shown_when_the_turn_ends() {
+    let mut thread = running(0).await;
+    let (a, b) = (thread.path("src/a.rs"), thread.path("b.rs"));
+    thread.change("1", &a, false).await;
+    thread.change("2", &a, false).await;
+    thread.change("3", &b, true).await;
+    thread.change("4", "/elsewhere/c.rs", false).await;
+    assert!(thread.window.visible(id("changed")).is_none());
+    thread.say("t", "Done.").await;
+    thread.end(MessageStatus::Completed).await;
+    let text = thread.text_y(4);
+    assert!(thread.y("Changed 2 files") > text);
+    assert!(thread.shows("src/a.rs"));
+    assert!(thread.shows("/elsewhere/c.rs"));
+    assert!(!thread.shows("b.rs"));
+}
+
+#[tokio::test]
+async fn ca7_the_files_of_a_real_run_are_relative_to_its_folder() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    assert!(run.shows("Changed 1 file"));
+    assert!(run.shows("src/lib.rs"));
+}
+
+#[tokio::test]
+async fn ca8_a_subagent_is_a_row_with_its_state() {
+    let mut thread = running(0).await;
+    let name = "Review the tests";
+    thread.act_as("1", "subagent", name, "running", None).await;
+    let place = thread.y("Review the tests · Running");
+    thread
+        .act_as("1", "subagent", name, "completed", Some("All good."))
+        .await;
+    assert_eq!(thread.y("Review the tests · Done"), place);
+    thread.act_as("2", "subagent", "Other", "error", None).await;
+    assert!(thread.shows("Other · Failed"));
+    thread.window.press("Review the tests · Done").await;
+    assert!(thread.shows("All good."));
+}
+
+/// #28: the end told by the events and by a history that has it all look the same.
+#[tokio::test]
+async fn hu28_the_history_of_an_ended_turn_shows_what_its_events_did() {
+    let mut thread = running(1).await;
+    thread.say("a", "I look.").await;
+    thread.tasks(&[("a", "completed")]).await;
+    thread.change("1", "/c.rs", false).await;
+    thread.say("b", "\n\nDone.").await;
+    thread.event(None, AgentEvent::Completed).await;
+    let line = "Worked for 0s";
+    let places =
+        |thread: &mut Thread| [thread.y(line), thread.text_y(3), thread.y("Changed 1 file")];
+    let live = places(&mut thread);
+    assert!(live.is_sorted(), "{live:?}");
+
+    let id = thread.id.clone();
+    let last = thread.window.app.chat().unwrap().last_event();
+    thread.window.send(Message::NewConversation).await;
+    thread.window.send(Message::Open(id)).await;
+    thread.load(last).await;
+    assert_eq!(places(&mut thread), live);
+}
+
+#[tokio::test]
+async fn hu35_the_end_stays_in_sight_when_the_turn_folds() {
+    let mut thread = running(40).await;
+    for n in 0..30 {
+        thread.say(&n.to_string(), "\n\nI go on.").await;
+        thread.act(&format!("c{n}"), "command", "ls", None).await;
+    }
+    thread.say("end", "\n\nDone.").await;
+    thread.end(MessageStatus::Completed).await;
+    assert!(thread.window.at_end());
+    assert!(!thread.shows(JUMP));
+    assert!(thread.shows("Worked for 0s"));
+}
+
+#[tokio::test]
+async fn hu35_what_is_read_does_not_move_when_the_turn_ends() {
+    let mut thread = running(10).await;
+    for n in 0..40 {
+        thread.say(&n.to_string(), "\n\nI go on.").await;
+        thread
+            .act(&n.to_string(), "command", &format!("ls {n}"), None)
+            .await;
+    }
+    thread.say("end", "\n\nDone.").await;
+    thread.window.wheel(600.0).await;
+    let row = (0..40)
+        .map(|n| format!("Ran ls {n}"))
+        .find(|row| {
+            let bounds = thread.window.visible(row.as_str());
+            bounds.is_some_and(|bounds| bounds.y > 100.0)
+        })
+        .unwrap();
+    let place = thread.y(&row);
+    thread.end(MessageStatus::Completed).await;
+    assert_eq!(thread.y(&row), place);
+
+    // Back at the end it folds.
+    thread.window.press(JUMP).await;
+    assert!(thread.shows("Worked for 0s"));
+    assert!(thread.window.at_end());
+}
+
+#[tokio::test]
+async fn hu35_what_i_open_in_an_ended_turn_stays_where_i_clicked() {
+    let mut thread = running(40).await;
+    let output = "out\n".repeat(200);
+    for n in 0..5 {
+        thread.say(&n.to_string(), "\n\nI go on.").await;
+        thread
+            .act(&n.to_string(), "command", "ls", Some(&output))
+            .await;
+    }
+    thread.say("end", &"\n\nDone.".repeat(8)).await;
+    thread.end(MessageStatus::Completed).await;
+    let place = thread.y("Worked for 0s");
+    thread.window.press("Worked for 0s").await;
+    assert_eq!(thread.y("Worked for 0s"), place);
+    thread.window.press("Worked for 0s").await;
+    assert!(thread.window.at_end());
+    assert!(!thread.shows(JUMP));
 }

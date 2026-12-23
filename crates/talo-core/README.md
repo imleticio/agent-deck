@@ -49,7 +49,14 @@ waiting approvals.
 
 `services::activity` says what a turn shows, without drawing it: `entries(turn, folder)` gives its
 texts and rows (`Ran 3 commands · 1 failed`), and `details(turn, row)` the actions of one, with their
-outputs.
+outputs, or the tasks with their states. `outcome(turn, took)` is the line of an ended turn that
+used tools (`Worked for 2m 10s · 1 failed`), `last_text(entries)` what is left when it folds, and
+`changed(turn, folder)` the files it changed.
+
+From Claude Code, `TaskCreate`, `TaskUpdate` and `TaskList` become one list
+(`AgentEvent::Tasks`), kept per session while the service runs. A subagent is one tool with the
+action `subagent`; of what it does only the files it changed are told. The app removes
+`CLAUDE_CODE_TASK_LIST_ID` from the agent's environment: every thread would share that list.
 
 When a turn cannot be followed (the connection with the agent is lost, or its reply cannot be
 saved), the agent is told to stop, the text already saved stays and the turn ends with an

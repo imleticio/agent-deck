@@ -22,7 +22,7 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Length, Padding, Pixels, Subscription, Task, border, font};
 use talo_core::Core;
-use talo_core::agents::PromptContext;
+use talo_core::agents::{AgentEvent, PromptContext};
 use talo_core::errors::AppError;
 use talo_core::models::{
     Conversation, Message as ChatMessage, MessageRole, MessageStatus, Project,
@@ -479,6 +479,8 @@ struct Run {
     /// The text sent, given back if the send fails.
     sent: String,
     started: SystemTime,
+    /// The id of its reply, once the agent starts.
+    reply: Option<String>,
 }
 
 pub struct App {
@@ -501,6 +503,10 @@ pub struct App {
     loading: HashMap<String, usize>,
     /// Conversations with a run in progress.
     running: HashMap<String, Run>,
+    /// How long each run that ended took, by the id of its reply. Kept while the app runs.
+    took: HashMap<String, Duration>,
+    /// The folder of the threads without a repo, without links, as their agents say it.
+    scratch: Option<PathBuf>,
     /// The time of the last [`Message::Tick`] or start of a run, for the times on screen. Without
     /// runs, that of the last message.
     now: SystemTime,
@@ -644,6 +650,8 @@ impl App {
             unsent: HashMap::new(),
             loading: HashMap::new(),
             running: HashMap::new(),
+            took: HashMap::new(),
+            scratch: None,
             now: SystemTime::now(),
             answered: None,
             agent_error: None,
@@ -718,6 +726,9 @@ impl App {
                     self.background_missing = true;
                     self.settings_error = Some(background::MISSING.to_owned());
                 }
+                let folder = core.data_dir();
+                let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
+                self.scratch = Some(folder.join("scratch"));
                 self.core = Some(core);
                 self.draft = Some(Draft::default());
                 task
@@ -739,6 +750,9 @@ impl App {
         let mut task = self.handle(message);
         if let Some(seen) = self.see() {
             task = Task::batch([task, seen]);
+        }
+        if let Some(chat) = &mut self.chat {
+            chat.work.hold(self.reading.following());
         }
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
@@ -836,6 +850,11 @@ impl App {
             Message::Agent(notification) => {
                 self.attention.follow(&notification);
                 let id = notification.conversation_id.clone();
+                if notification.event == AgentEvent::Started
+                    && let Some(run) = self.running.get_mut(&id)
+                {
+                    run.reply = Some(notification.message_id.clone());
+                }
                 let open = self.selected() == Some(id.as_str());
                 let Some(chat) = self.chat_mut(&id) else {
                     return Task::none();
@@ -852,7 +871,10 @@ impl App {
                 conversation_id,
                 error,
             } => {
+                let took = self.elapsed(&conversation_id);
                 let sent = self.running.remove(&conversation_id);
+                let reply = sent.as_ref().and_then(|run| run.reply.clone());
+                self.took.extend(reply.zip(took));
                 let failed = error.is_some();
                 self.attention.ended(&conversation_id, error.as_deref());
                 // Before closing, if it was the last one: it waits until this is stored.
@@ -1085,7 +1107,7 @@ impl App {
             }
             Message::Startup(message) => return self.handle_startup(message),
             Message::Link(link) => return self.open_link(&link),
-            Message::Activity(event) => self.work(event),
+            Message::Activity(event) => return self.work(event),
             Message::Reading(event) => return self.read(event),
             Message::GlassInstalled(Ok(())) => {}
             Message::GlassInstalled(Err(reason)) => {
@@ -1751,6 +1773,7 @@ impl App {
         let run = Run {
             sent: content.clone(),
             started: self.now,
+            reply: None,
         };
         self.running.insert(id.clone(), run);
         self.attention.started(&id);
@@ -2193,6 +2216,7 @@ impl App {
         {
             bottom = bottom.push(banner_view(p, banner));
         }
+        bottom = bottom.extend(self.working_view(&chat.conversation.id));
         bottom = bottom.extend(self.approval_view(&chat.conversation.id));
         bottom = bottom.push(self.composer_view());
         column![
@@ -2482,10 +2506,9 @@ impl App {
         message: &'a ChatMessage,
     ) -> Element<'a, Message> {
         let p = self.palette;
-        let body: Element<'a, Message> = match chat.body(index) {
-            _ if let Some(turn) = chat.work.rows_of(&message.id) => {
-                self.work_view(chat, index, turn)
-            }
+        let turn = chat.work.rows_of(&message.id);
+        let work = turn.map(|turn| self.work_view(chat, index, turn));
+        let body = work.unwrap_or_else(|| match chat.body(index) {
             Body::Bubble(content) => row![
                 // The bubble takes 4 of 5 parts of the column at most, whatever its width.
                 space().width(Length::FillPortion(1)),
@@ -2500,7 +2523,7 @@ impl App {
             .into(),
             Body::Markdown(items) => self.prose_view(index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
-        };
+        });
         let mut footer = row![].spacing(12).align_y(Center);
         let label = status_label(message.status);
         if let Some(label) = label {

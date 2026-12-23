@@ -42,6 +42,8 @@ pub enum AgentEvent {
     Rewritten {
         text: String,
     },
+    /// `state` is `pending`, `running`, `completed` or `error`. `action` says what it does; with
+    /// `subagent`, `title` is what it was asked for.
     Tool {
         id: String,
         name: String,
@@ -53,8 +55,10 @@ pub enum AgentEvent {
         output: Option<String>,
         #[serde(rename = "exitCode")]
         exit_code: Option<i64>,
+        /// The files it changed.
         files: Vec<String>,
     },
+    /// The whole list.
     Tasks {
         tasks: Vec<AgentTask>,
     },
@@ -91,6 +95,7 @@ pub enum AgentEvent {
 pub struct AgentTask {
     pub id: String,
     pub label: String,
+    /// `pending`, `active`, `completed` or `cancelled`.
     pub state: String,
 }
 

@@ -101,6 +101,13 @@ impl Follow {
         };
     }
 
+    /// Stays here until a return to the end.
+    fn stay(&mut self) {
+        self.following = false;
+        self.up = 0.0;
+        self.returning = false;
+    }
+
     /// The messages moved, or they or their space changed size. `true`: go to the end again.
     pub fn moved(&mut self, now: Position) -> bool {
         let last = self.last.replace(now);
@@ -129,9 +136,7 @@ impl Follow {
         }
         // Each new line returns to the end, so what was scrolled up between them adds up.
         if self.up > END_MARGIN || (!resized && distance > END_MARGIN) {
-            self.following = false;
-            self.up = 0.0;
-            self.returning = false;
+            self.stay();
             return false;
         }
         if resized && distance > 0.0 {
@@ -250,6 +255,19 @@ impl Reading {
 
     pub(crate) fn link_error(&self) -> Option<&str> {
         self.link_error.as_deref()
+    }
+
+    pub(crate) fn following(&self) -> bool {
+        self.follow.following()
+    }
+
+    /// What is on screen stays there, whatever changes below. A scrollable sent to its end goes
+    /// with it until it is told another place.
+    pub(crate) fn stay(&mut self) -> Task<Message> {
+        self.follow.stay();
+        let end = (self.follow.content - self.follow.view).max(0.0);
+        let y = self.follow.last.map_or(end, |last| last.offset);
+        operation::scroll_to(SCROLL, AbsoluteOffset { x: 0.0, y })
     }
 
     /// Another thread opens: at its end, without the notices of the previous one.

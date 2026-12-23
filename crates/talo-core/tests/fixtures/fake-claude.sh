@@ -11,7 +11,7 @@ esac
 
 echo "args $*" >>"$here/log"
 echo "cwd $(pwd -P)" >>"$here/log"
-echo "env ${CLAUDECODE:-none} ${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-none}" >>"$here/log"
+echo "env ${CLAUDECODE:-none} ${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-none} ${CLAUDE_CODE_TASK_LIST_ID:-none}" >>"$here/log"
 while [ $# -gt 0 ]; do
     case "$1" in
     --resume) session=$2; [ -e "$here/session-$2" ] || {
@@ -71,6 +71,29 @@ ask() { # id, tool name, input, extra fields; the answer is left in $answer
     esac
 }
 
+# What follows is recorded from Claude Code 2.1.352, without what the app does not read.
+answered() { # id of a tool, its text, is_error, what the tool itself gives
+    say "{\"type\":\"user\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"$1\",\"type\":\"tool_result\",\"content\":\"$2\",\"is_error\":$3}]},\"tool_use_result\":$4}"
+}
+create() { # id of the tool, id of the task, subject
+    use "$1" TaskCreate "{\"subject\":\"$3\",\"description\":\"$3\"}"
+    answered "$1" "Task #$2 created successfully: $3" false "{\"task\":{\"id\":\"$2\",\"subject\":\"$3\",\"description\":\"$3\"}}"
+}
+update() { # id of the tool, id of the task, field, value
+    use "$1" TaskUpdate "{\"taskId\":\"$2\",\"$3\":\"$4\"}"
+    answered "$1" "Updated task #$2 $3" false "{\"success\":true,\"taskId\":\"$2\",\"updatedFields\":[\"$3\"]}"
+}
+delegate() { # id of the tool, description
+    use "$1" Agent "{\"description\":\"$2\",\"prompt\":\"Do it.\",\"subagent_type\":\"general-purpose\"}"
+    say "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a1\",\"tool_use_id\":\"$1\",\"description\":\"$2\",\"subagent_type\":\"general-purpose\",\"is_backgrounded\":false,\"spawn_depth\":1,\"task_type\":\"local_agent\",\"prompt\":\"Do it.\"}"
+    say "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Do it.\"}]},\"parent_tool_use_id\":\"$1\",\"agent_id\":\"a1\"}"
+}
+nested() { # id of the subagent's tool, id, tool name, input, is_error
+    say "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"a1\",\"tool_use_id\":\"$1\",\"description\":\"Running it\",\"last_tool_name\":\"$3\"}"
+    say "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_$2\",\"content\":[{\"type\":\"text\",\"text\":\"interno\"},{\"type\":\"tool_use\",\"id\":\"$2\",\"name\":\"$3\",\"input\":$4}]},\"parent_tool_use_id\":\"$1\",\"agent_id\":\"a1\"}"
+    say "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"$2\",\"type\":\"tool_result\",\"content\":\"interno\",\"is_error\":$5}]},\"parent_tool_use_id\":\"$1\",\"agent_id\":\"a1\"}"
+}
+
 case "$prompt" in
 *permiso*)
     text "Voy a " "probar."
@@ -116,6 +139,53 @@ case "$prompt" in
 *subagente*)
     say '{"type":"stream_event","parent_tool_use_id":"toolu_9","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"interno"}}}'
     text "Lis" "to" ;;
+*tareas*)
+    use t0 ToolSearch '{"query":"select:TaskCreate,TaskUpdate"}'
+    result t0 false
+    create t1 1 "Read the code"
+    create t2 2 "Write the test"
+    create t3 3 "Tidy up"
+    update t4 1 status in_progress
+    update t5 1 status completed
+    update t6 2 status in_progress
+    # One that does not exist: it is not an error of the tool.
+    use t7 TaskUpdate '{"taskId":"9","status":"completed"}'
+    answered t7 "Task not found" false '{"success":false,"taskId":"9","updatedFields":[],"error":"Task not found"}'
+    update t8 3 status deleted
+    text "Lis" "to" ;;
+*retoma*)
+    update t1 2 status completed
+    update t2 2 subject "Write it all"
+    text "Lis" "to" ;;
+*lista*)
+    use t1 TaskList '{}'
+    answered t1 "#4 [pending] Ship it" false '{"tasks":[{"id":"4","subject":"Ship it","status":"pending","blockedBy":[]}]}'
+    text "Lis" "to" ;;
+*delega*)
+    delegate a1 "Review the tests"
+    nested a1 b1 Bash '{"command":"echo hi"}' false
+    nested a1 b2 Edit "{\"file_path\":\"$(pwd -P)/nested.rs\",\"old_string\":\"a\",\"new_string\":\"b\"}" false
+    nested a1 b3 Edit "{\"file_path\":\"$(pwd -P)/not.rs\",\"old_string\":\"a\",\"new_string\":\"b\"}" true
+    answered a1 "[Subagent hand-back] The report follows:\\n  done" false '{"status":"completed","content":[{"type":"text","text":"done"}],"totalToolUseCount":1}'
+    use a2 Agent '{"description":"Review B","prompt":"Do it.","subagent_type":"nonexistent-type"}'
+    answered a2 "Agent type 'nonexistent-type' not found." true '"Error: not found"'
+    text "Lis" "to" ;;
+*trabaja*)
+    text "Voy a " "mirar."
+    use w1 Read "{\"file_path\":\"$(pwd -P)/a.rs\"}"
+    result w1 false
+    use w2 Edit "{\"file_path\":\"$(pwd -P)/src/lib.rs\",\"old_string\":\"a\",\"new_string\":\"b\"}"
+    result w2 false
+    use w3 Edit "{\"file_path\":\"$(pwd -P)/README.md\",\"old_string\":\"a\",\"new_string\":\"b\"}"
+    result w3 true
+    text "Todo " "listo." ;;
+*corre*)
+    use c1 Bash '{"command":"sleep 20","description":"Wait"}'
+    read -r answer
+    answered c1 "The user doesn't want to proceed with this tool use." true '"User rejected tool use"'
+    say '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"parent_tool_use_id":null}'
+    say '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["interrupted"]}'
+    exit 1 ;;
 *) text "Hola" " mundo" ;;
 esac
 say '{"type":"result","subtype":"success","is_error":false,"result":"fin"}'

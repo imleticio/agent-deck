@@ -212,7 +212,7 @@ async fn hu27_ca8_the_texts_of_a_run_and_of_the_terminal_are_in_english() {
     let tasks = vec![task("a"), task("b")];
     let tasks = common::next_event(&app, AgentEvent::Tasks { tasks });
     update(&mut app, tasks).await;
-    assert!(text_at(&app, "Tasks: a, b").is_some());
+    assert!(text_at(&app, "Tasks 0/2").is_some());
     let failed = Message::Cancelled {
         conversation_id: id,
         error: Some("gone".into()),

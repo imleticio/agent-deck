@@ -2,10 +2,11 @@
 //! `talo_core::services::activity`; here it is drawn, opened and folded.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::Path;
+use std::time::Duration;
 
 use iced::widget::{button, column, container, markdown, row, scrollable, text};
-use iced::{Center, Element, Fill, Padding, font};
+use iced::{Center, Element, Fill, Padding, Task, font};
 use talo_core::services::activity::{self, Detail, Entry, Kind, Row, State};
 use talo_core::services::turns::{TurnItem, TurnSnapshot};
 
@@ -18,17 +19,18 @@ pub const DETAIL_HEIGHT: f32 = 288.0;
 
 pub const NO_OUTPUT: &str = "No output";
 
-/// Something of a turn: the place where it starts among the turn's items.
+/// Something of a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
     /// The id of the reply.
     turn: String,
-    item: usize,
+    /// The place where it starts among the turn's items; `None`: all that the turn did.
+    item: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// A click on a row: opens or folds it.
+    /// A click on a row, or on the line of an ended turn: opens or folds it.
     Toggle(Key),
 }
 
@@ -36,8 +38,11 @@ pub enum Event {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Work {
     turns: Vec<TurnSnapshot>,
-    /// The open rows.
+    /// The open rows, and the ended turns that show all they did.
     open: HashSet<Key>,
+    /// The turn that ran when the reader left the end. It does not fold when it ends, but when
+    /// they are back: it would move what they read.
+    held: Option<String>,
     /// The parsed markdown of the texts of the turns with rows.
     texts: HashMap<Key, Parsed>,
 }
@@ -68,6 +73,15 @@ impl Work {
 
     pub(crate) fn last_mut(&mut self) -> Option<&mut TurnSnapshot> {
         self.turns.last_mut()
+    }
+
+    /// The messages follow the new text, or are being read somewhere else.
+    pub(crate) fn hold(&mut self, following: bool) {
+        if following {
+            self.held = None;
+        } else if let Some(turn) = self.last().filter(|turn| turn.is_running()) {
+            self.held = Some(turn.message_id.clone());
+        }
     }
 
     /// The turn of reply `id` if it has anything else than text.
@@ -111,7 +125,7 @@ fn parse_texts(turn: &TurnSnapshot, texts: &mut HashMap<Key, Parsed>) {
         let Entry::Text { item, text } = entry else {
             continue;
         };
-        let key = key(turn, item);
+        let key = key(turn, Some(item));
         if texts
             .get(&key)
             .is_none_or(|parsed| parsed.source_len != text.len())
@@ -125,7 +139,7 @@ fn parse_texts(turn: &TurnSnapshot, texts: &mut HashMap<Key, Parsed>) {
     }
 }
 
-fn key(turn: &TurnSnapshot, item: usize) -> Key {
+fn key(turn: &TurnSnapshot, item: Option<usize>) -> Key {
     Key {
         turn: turn.message_id.clone(),
         item,
@@ -133,15 +147,23 @@ fn key(turn: &TurnSnapshot, item: usize) -> Key {
 }
 
 impl App {
-    pub(crate) fn work(&mut self, event: Event) {
+    pub(crate) fn work(&mut self, event: Event) -> Task<Message> {
         let Event::Toggle(key) = event;
         let Some(chat) = &mut self.chat else {
-            return;
+            return Task::none();
+        };
+        let runs = |turn: &TurnSnapshot| turn.message_id == key.turn && turn.is_running();
+        // Following is for what the agent adds: this would hide what was clicked.
+        let place = if chat.work.last().is_some_and(runs) {
+            Task::none()
+        } else {
+            self.reading.stay()
         };
         let open = &mut chat.work.open;
         if !open.remove(&key) {
             open.insert(key);
         }
+        place
     }
 
     /// The rows and notes of the open thread's last turn, as they read.
@@ -153,7 +175,7 @@ impl App {
         else {
             return Vec::new();
         };
-        activity::entries(turn, self.folder(chat).as_deref())
+        activity::entries(turn, self.folder(chat))
             .into_iter()
             .filter_map(|entry| match entry {
                 Entry::Text { .. } => None,
@@ -165,36 +187,106 @@ impl App {
 
     /// Where the agent of `chat` runs: its repo, or the folder talo-core gives to the threads
     /// without one.
-    fn folder(&self, chat: &Chat) -> Option<PathBuf> {
+    fn folder<'a>(&'a self, chat: &'a Chat) -> Option<&'a Path> {
         match &chat.conversation.repository_path {
-            Some(path) => Some(path.into()),
-            None => Some(self.core.as_ref()?.data_dir().join("scratch")),
+            Some(path) => Some(Path::new(path)),
+            None => self.scratch.as_deref(),
         }
     }
 
+    /// `Working for 2m 10s`, while the thread `id` runs.
+    pub(crate) fn working_view<'a>(&self, id: &str) -> Option<Element<'a, Message>> {
+        let time = activity::duration(self.elapsed(id)?);
+        let label = text(format!("Working for {time}")).size(12);
+        Some(label.color(self.palette.muted_foreground).into())
+    }
+
+    /// How long `turn` of `chat` took, or has until now.
+    fn took(&self, chat: &Chat, turn: &TurnSnapshot) -> Duration {
+        let took = self.took.get(&turn.message_id).copied();
+        took.or_else(|| self.elapsed(&chat.conversation.id))
+            .unwrap_or_default()
+    }
+
     /// The reply of `turn`, message `message` of `chat`: its texts with the rows between them.
+    /// Once it ends, only its last text, below the line that opens the rest, and its files.
     pub(crate) fn work_view<'a>(
         &'a self,
         chat: &'a Chat,
         message: usize,
         turn: &'a TurnSnapshot,
     ) -> Element<'a, Message> {
-        let p = self.palette;
-        let entries = activity::entries(turn, self.folder(chat).as_deref());
-        column(entries.into_iter().map(|entry| match entry {
+        let folder = self.folder(chat);
+        let mut entries = activity::entries(turn, folder);
+        let mut reply = column![].spacing(10).width(Fill);
+        let held = chat.work.held.as_ref() == Some(&turn.message_id);
+        let outcome = activity::outcome(turn, self.took(chat, turn));
+        if let Some(outcome) = outcome.filter(|_| !held) {
+            let key = key(turn, None);
+            let open = chat.work.open.contains(&key);
+            if !open {
+                entries = entries.drain(activity::last_text(&entries)).collect();
+            }
+            let p = self.palette;
+            let glyph = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+            let glyph = icon(glyph, 14.0, p.muted_foreground);
+            let label = text(outcome).color(p.muted_foreground);
+            reply = reply.push(self.line(glyph, label, key));
+        }
+        let entries = entries.into_iter().map(|entry| match entry {
             Entry::Text { item, text: source } => {
-                let content = match chat.work.texts.get(&key(turn, item)) {
+                let content = match chat.work.texts.get(&key(turn, Some(item))) {
                     Some(parsed) => self.prose_view(message, item, &parsed.items),
                     None => text(source).size(14).into(),
                 };
                 container(content).id(format!("text-{item}")).into()
             }
-            Entry::Note(note) => text(note).size(12).color(p.muted_foreground).into(),
+            Entry::Note(note) => {
+                let note = text(note).size(12);
+                note.color(self.palette.muted_foreground).into()
+            }
             Entry::Row(row) => self.row_view(chat, message, turn, row),
-        }))
-        .spacing(10)
-        .width(Fill)
-        .into()
+        });
+        reply = reply.extend(entries);
+        let changed = activity::changed(turn, folder);
+        if !held && !changed.is_empty() {
+            reply = reply.push(self.changed_view(changed));
+        }
+        reply.into()
+    }
+
+    /// The files that a turn changed.
+    fn changed_view<'a>(&'a self, files: Vec<String>) -> Element<'a, Message> {
+        let p = self.palette;
+        let head = row![
+            icon(Icon::Change, 14.0, p.muted_foreground),
+            text(activity::changed_label(files.len())).size(13)
+        ]
+        .spacing(8)
+        .align_y(Center);
+        let files = files.into_iter().map(|file| {
+            let file = text(file).size(12).font(font::Font::MONOSPACE);
+            file.wrapping(text::Wrapping::WordOrGlyph).into()
+        });
+        let content = column![head, self.detail_box(column(files).spacing(4))].spacing(6);
+        container(content).id("changed").into()
+    }
+
+    /// A line that opens and folds `key`.
+    fn line<'a>(
+        &self,
+        glyph: Element<'a, Message>,
+        label: iced::widget::Text<'a>,
+        key: Key,
+    ) -> Element<'a, Message> {
+        let label = label.size(13).wrapping(text::Wrapping::None);
+        button(row![glyph, label].spacing(8).align_y(Center))
+            .padding([2, 0])
+            .width(Fill)
+            .clip(true)
+            .style(styles::ghost(self.palette))
+            .on_press(Message::Activity(Event::Toggle(key)))
+            .into()
     }
 
     /// One row; open, with its actions below it.
@@ -211,33 +303,23 @@ impl App {
             Kind::Read => Icon::Read,
             Kind::Change => Icon::Change,
             Kind::Tool => Icon::Tool,
+            Kind::Subagent => Icon::Subagent,
+            Kind::Tasks => Icon::Tasks,
         };
         let color = match row.state {
             State::Failed => p.failed,
             State::Running => p.working,
             State::Done | State::Stopped => p.muted_foreground,
         };
-        let key = key(turn, row.item);
+        let key = key(turn, Some(row.item));
         let details = chat
             .work
             .open
             .contains(&key)
             .then(|| activity::details(turn, &row));
-        let line = button(
-            row![
-                icon(glyph, 14.0, color),
-                text(row.label).size(13).wrapping(text::Wrapping::None)
-            ]
-            .spacing(8)
-            .align_y(Center),
-        )
-        .padding([2, 0])
-        .width(Fill)
-        .clip(true)
-        .style(styles::ghost(p))
-        .on_press(Message::Activity(Event::Toggle(key)));
+        let line = self.line(icon(glyph, 14.0, color), text(row.label), key);
         let Some(details) = details else {
-            return line.into();
+            return line;
         };
         let details = details
             .into_iter()
@@ -259,7 +341,7 @@ impl App {
             .into()
     }
 
-    /// An action: its command or path, whole, and its output.
+    /// An action: its command or path, whole, and its output. Or a task and its state.
     fn detail_view<'a>(
         &'a self,
         message: usize,
@@ -273,6 +355,15 @@ impl App {
         } else {
             p.foreground
         });
+        if kind == Kind::Tasks {
+            let state = text(detail.output.unwrap_or_default()).size(12);
+            return row![
+                container(title).width(Fill),
+                state.color(p.muted_foreground)
+            ]
+            .spacing(8)
+            .into();
+        }
         let mut head = row![container(title).width(Fill)].spacing(8);
         if let Some(output) = detail.output.filter(|_| kind == Kind::Command) {
             let item = detail.item;

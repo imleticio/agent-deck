@@ -14,8 +14,9 @@ latest`, the threads' states and the agent's work.
 | `copy.svg`, `check.svg` | Lucide | `Copy`, `Copied` |
 | `arrow-down.svg` | Lucide | `Jump to latest` |
 | `circle-alert.svg`, `circle-question-mark.svg`, `circle-x.svg`, `loader-circle.svg`, `circle-check.svg` | Lucide | a thread's `Approval`, `Question`, `Failed`, `Working`, `Done` |
-| `chevron-down.svg`, `chevron-right.svg` | Lucide | `Working` open / folded |
+| `chevron-down.svg`, `chevron-right.svg` | Lucide | `Working`, or what a turn did, open / folded |
 | `terminal.svg`, `file-text.svg`, `pencil.svg`, `wrench.svg` | Lucide | a command, a read, a change, another tool of the agent |
+| `bot.svg`, `list-checks.svg` | Lucide | a subagent, the agent's tasks |
 | `square.svg` | Lucide | stop (drawn filled) |
 | `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
 | `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |

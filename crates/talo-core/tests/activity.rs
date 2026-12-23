@@ -1,8 +1,9 @@
 //! HU #30: the summary of what an agent does in a turn, without a window.
 
 use std::path::Path;
+use std::time::Duration;
 
-use talo_core::agents::AgentEvent;
+use talo_core::agents::{AgentEvent, AgentTask};
 use talo_core::models::MessageStatus;
 use talo_core::services::activity::{self, Entry, Kind, Row, State};
 use talo_core::services::turns::TurnSnapshot;
@@ -269,4 +270,215 @@ fn ca3_an_empty_output_is_none() {
     }
     let turn = turn([(part, event)]);
     assert_eq!(activity::details(&turn, &rows(&turn)[0])[0].output, None);
+}
+
+#[test]
+fn ca4_times_read_as_in_the_issue() {
+    for (seconds, text) in [
+        (0, "0s"),
+        (45, "45s"),
+        (59, "59s"),
+        (60, "1m 0s"),
+        (130, "2m 10s"),
+        (3_599, "59m 59s"),
+        (3_900, "1h 5m"),
+        (90_000, "25h 0m"),
+    ] {
+        assert_eq!(activity::duration(Duration::from_secs(seconds)), text);
+    }
+    assert_eq!(activity::duration(Duration::from_millis(45_999)), "45s");
+}
+
+#[test]
+fn ca5_the_end_says_how_it_went_how_long_and_what_failed() {
+    let took = Duration::from_secs(130);
+    let work = || {
+        turn([
+            action("1", "command", "a", "error"),
+            action("2", "read", "/b", "completed"),
+        ])
+    };
+    let message = "lost".to_owned();
+    assert_eq!(activity::outcome(&work(), took), None);
+    for (end, label) in [
+        (AgentEvent::Completed, "Worked for 2m 10s · 1 failed"),
+        (AgentEvent::Cancelled, "Stopped after 2m 10s · 1 failed"),
+        (
+            AgentEvent::Error { message },
+            "Failed after 2m 10s · 1 failed",
+        ),
+    ] {
+        let label = Some(label.to_owned());
+        assert_eq!(activity::outcome(&ended(work(), end), took), label);
+    }
+    let fine = turn([action("1", "command", "a", "completed")]);
+    assert_eq!(
+        activity::outcome(&ended(fine, AgentEvent::Completed), took).unwrap(),
+        "Worked for 2m 10s"
+    );
+}
+
+#[test]
+fn ca5_a_turn_without_tools_says_nothing_at_its_end() {
+    let status = AgentEvent::Status {
+        text: "Thinking".into(),
+    };
+    let turn = ended(
+        turn([text("a", "Hi"), (None, status)]),
+        AgentEvent::Completed,
+    );
+    assert_eq!(activity::outcome(&turn, Duration::ZERO), None);
+}
+
+#[test]
+fn ca5_only_the_last_text_is_left_when_it_folds() {
+    let status = |text: &str| (None, AgentEvent::Status { text: text.into() });
+    let work = |id| action(id, "command", "ls", "completed");
+    let left = |turn: TurnSnapshot| {
+        let entries = entries(&turn);
+        let left = activity::last_text(&entries);
+        let texts: Vec<String> = entries[left]
+            .iter()
+            .map(|entry| match entry {
+                Entry::Text { text, .. } => text.clone(),
+                Entry::Note(note) => note.clone(),
+                Entry::Row(row) => panic!("{row:?}"),
+            })
+            .collect();
+        texts
+    };
+    assert_eq!(
+        left(turn([text("a", "one"), work("1"), text("b", "two")])),
+        ["two"]
+    );
+    // The work after it folds too.
+    assert_eq!(
+        left(turn([
+            text("a", "one"),
+            work("1"),
+            text("b", "two"),
+            work("2")
+        ])),
+        ["two"]
+    );
+    assert!(left(turn([work("1")])).is_empty());
+    // A note in the middle of the answer does not hide its beginning.
+    let answer = turn([
+        work("1"),
+        status("Thinking"),
+        text("a", "one"),
+        status("Waiting"),
+        text("b", "two"),
+    ]);
+    assert_eq!(left(answer), ["one", "Waiting", "two"]);
+}
+
+fn tasks(states: &[(&str, &str)]) -> (Option<&'static str>, AgentEvent) {
+    let tasks = states
+        .iter()
+        .enumerate()
+        .map(|(id, (label, state))| AgentTask {
+            id: id.to_string(),
+            label: (*label).into(),
+            state: (*state).into(),
+        })
+        .collect();
+    (None, AgentEvent::Tasks { tasks })
+}
+
+#[test]
+fn ca6_the_tasks_are_one_row_updated_in_its_place() {
+    let turn = turn([
+        tasks(&[("a", "active"), ("b", "pending")]),
+        text("t", "Going on."),
+        action("1", "command", "ls", "completed"),
+        tasks(&[
+            ("a", "completed"),
+            ("b", "completed"),
+            ("c", "active"),
+            ("d", "pending"),
+            ("e", "cancelled"),
+        ]),
+    ]);
+    assert_eq!(lines(&turn), ["Tasks 2/5 · c", "“Going on.”", "Ran ls"]);
+    let row = &rows(&turn)[0];
+    assert_eq!(row.kind, Kind::Tasks);
+    let states: Vec<_> = activity::details(&turn, row)
+        .into_iter()
+        .map(|detail| (detail.title, detail.output.unwrap()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("a", "Completed"),
+            ("b", "Completed"),
+            ("c", "In progress"),
+            ("d", "Pending"),
+            ("e", "Cancelled")
+        ]
+    );
+}
+
+#[test]
+fn ca6_without_a_task_in_progress_only_the_count_shows() {
+    let done = turn([tasks(&[("a", "completed")])]);
+    assert_eq!(lines(&done), ["Tasks 1/1"]);
+    // They were all deleted.
+    assert!(lines(&turn([tasks(&[])])).is_empty());
+}
+
+/// The example of the issue, and what else counts.
+#[test]
+fn ca7_the_changed_files_are_the_ones_that_were_changed_once_each() {
+    let work = turn([
+        action("1", "edit", "/proyecto/src/lib.rs", "completed"),
+        action("2", "edit", "/proyecto/README.md", "error"),
+    ]);
+    let changed = |turn: &TurnSnapshot| activity::changed(turn, Some(Path::new(FOLDER)));
+    assert!(changed(&work).is_empty(), "it has not ended");
+    let work = ended(work, AgentEvent::Completed);
+    assert_eq!(changed(&work), ["src/lib.rs"]);
+    assert_eq!(activity::changed_label(1), "Changed 1 file");
+
+    let files = vec!["src/lib.rs".to_owned(), "/proyecto-2/a.rs".into()];
+    let work = turn([
+        action("1", "write", "/proyecto/src/lib.rs", "completed"),
+        action("2", "edit", "/etc/hosts", "completed"),
+        action("3", "read", "/proyecto/b.rs", "completed"),
+        (None, AgentEvent::FilesChanged { files }),
+        action("4", "edit", "/proyecto/../fuera.rs", "completed"),
+    ]);
+    let work = ended(work, AgentEvent::Cancelled);
+    assert_eq!(
+        changed(&work),
+        [
+            "src/lib.rs",
+            "/etc/hosts",
+            "/proyecto-2/a.rs",
+            "/proyecto/../fuera.rs"
+        ]
+    );
+    assert_eq!(activity::changed_label(2), "Changed 2 files");
+}
+
+#[test]
+fn ca8_each_subagent_has_its_row_with_its_state() {
+    let agents = |state| {
+        turn([
+            action("1", "subagent", "Review the tests", "completed"),
+            action("2", "subagent", "Review the docs", state),
+        ])
+    };
+    for (state, last) in [
+        ("running", "Review the docs · Running"),
+        ("completed", "Review the docs · Done"),
+        ("error", "Review the docs · Failed"),
+    ] {
+        assert_eq!(lines(&agents(state)), ["Review the tests · Done", last]);
+    }
+    let stopped = ended(agents("running"), AgentEvent::Cancelled);
+    assert_eq!(lines(&stopped)[1], "Review the docs · Stopped");
+    let failed = ended(agents("error"), AgentEvent::Completed);
+    let outcome = activity::outcome(&failed, Duration::from_secs(45));
+    assert_eq!(outcome.unwrap(), "Worked for 45s · 1 failed");
 }

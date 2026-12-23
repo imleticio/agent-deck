@@ -2,9 +2,12 @@
 //! them, in the order they happened. Pure: a UI only draws it.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
-use crate::agents::AgentEvent;
+use crate::agents::{AgentEvent, AgentTask};
+use crate::models::MessageStatus;
 use crate::services::turns::{TurnItem, TurnSnapshot};
 
 /// What an action does; actions of one kind in a row are one [`Row`].
@@ -14,6 +17,10 @@ pub enum Kind {
     Read,
     Change,
     Tool,
+    /// One subagent: they are not grouped.
+    Subagent,
+    /// The agent's list of tasks.
+    Tasks,
 }
 
 /// How an action is, or the worst of a group.
@@ -52,13 +59,13 @@ pub struct Row {
     pub actions: Vec<usize>,
 }
 
-/// An action in an open row.
+/// An action, or a task, in an open row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail<'a> {
     pub item: usize,
-    /// The command or the path, whole.
+    /// The command, the path or the task, whole.
     pub title: &'a str,
-    /// `None`: it said nothing (yet).
+    /// `None`: it said nothing (yet). Of a task, its state.
     pub output: Option<&'a str>,
     pub state: State,
 }
@@ -69,6 +76,9 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
     for (item, content) in turn.items.iter().enumerate() {
         let event = match content {
             TurnItem::Text { text, .. } => {
+                if text.is_empty() {
+                    continue;
+                }
                 match entries.last_mut() {
                     Some(Entry::Text { text: before, .. }) => before.push_str(text),
                     _ => entries.push(Entry::Text {
@@ -83,9 +93,8 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
         match event {
             AgentEvent::Status { text } => entries.push(Entry::Note(text.clone())),
             AgentEvent::Attention { title, .. } => entries.push(Entry::Note(title.clone())),
-            AgentEvent::Tasks { tasks } => {
-                let labels: Vec<&str> = tasks.iter().map(|task| task.label.as_str()).collect();
-                entries.push(Entry::Note(format!("Tasks: {}", labels.join(", "))));
+            AgentEvent::Tasks { tasks } if !tasks.is_empty() => {
+                entries.push(Entry::Row(Row::new(item, Kind::Tasks)));
             }
             AgentEvent::Tool { action, .. } => {
                 let kind = kind(action);
@@ -95,14 +104,10 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
                     .rev()
                     .find(|entry| !matches!(entry, Entry::Note(_)));
                 match last {
-                    Some(Entry::Row(row)) if row.kind == kind => row.actions.push(item),
-                    _ => entries.push(Entry::Row(Row {
-                        item,
-                        kind,
-                        state: State::Done,
-                        label: String::new(),
-                        actions: vec![item],
-                    })),
+                    Some(Entry::Row(row)) if row.kind == kind && kind != Kind::Subagent => {
+                        row.actions.push(item);
+                    }
+                    _ => entries.push(Entry::Row(Row::new(item, kind))),
                 }
             }
             _ => {}
@@ -116,8 +121,118 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
     entries
 }
 
-/// The actions of `row`, for when it is open.
+/// Which of the `entries` of an ended turn are left when its work folds: its last text, whole.
+pub fn last_text(entries: &[Entry]) -> Range<usize> {
+    let is_text = |entry: &Entry| matches!(entry, Entry::Text { .. });
+    let Some(last) = entries.iter().rposition(is_text) else {
+        return 0..0;
+    };
+    let work = entries[..last]
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::Row(_)));
+    let after = work.map_or(0, |work| work + 1);
+    let first = entries[after..=last].iter().position(is_text);
+    after + first.unwrap_or_default()..last + 1
+}
+
+/// How a turn that used tools ended, after `took`: `Worked for 2m 10s · 1 failed`. `None` while it
+/// runs, or without tools.
+pub fn outcome(turn: &TurnSnapshot, took: Duration) -> Option<String> {
+    let how = match turn.status {
+        MessageStatus::Streaming => return None,
+        MessageStatus::Completed => "Worked for",
+        MessageStatus::Interrupted => "Stopped after",
+        MessageStatus::Failed => "Failed after",
+    };
+    let mut worked = false;
+    let mut failed = 0;
+    for (item, content) in turn.items.iter().enumerate() {
+        match content {
+            TurnItem::Event(AgentEvent::Tool { .. }) => {
+                worked = true;
+                failed += usize::from(state(turn, item) == State::Failed);
+            }
+            TurnItem::Event(AgentEvent::Tasks { .. }) => worked = true,
+            _ => {}
+        }
+    }
+    let failed = match failed {
+        0 => String::new(),
+        failed => format!(" · {failed} failed"),
+    };
+    worked.then(|| format!("{how} {}{failed}", duration(took)))
+}
+
+/// The files that an ended turn changed, once each, as the agent told them: what its commands
+/// changed is not there. Relative to `folder` inside it.
+pub fn changed(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<String> {
+    let mut changed = Vec::new();
+    if turn.is_running() {
+        return changed;
+    }
+    for item in &turn.items {
+        // A tool that failed has none; a subagent that failed has what it did change.
+        let TurnItem::Event(AgentEvent::Tool { files, .. } | AgentEvent::FilesChanged { files }) =
+            item
+        else {
+            continue;
+        };
+        for file in files {
+            let file = shown_path(file, folder);
+            if !changed.contains(&file) {
+                changed.push(file);
+            }
+        }
+    }
+    changed
+}
+
+/// `Changed 2 files`.
+pub fn changed_label(files: usize) -> String {
+    format!("Changed {}", count_files(files))
+}
+
+/// `45s`, `2m 10s` or `1h 5m`.
+pub fn duration(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {}s", seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+impl Row {
+    fn new(item: usize, kind: Kind) -> Self {
+        Self {
+            item,
+            kind,
+            state: State::Done,
+            label: String::new(),
+            actions: vec![item],
+        }
+    }
+}
+
+/// The actions of `row`, or its tasks, for when it is open.
 pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
+    if let Some(AgentEvent::Tasks { tasks }) = event(turn, row.item) {
+        let detail = |task: &'a AgentTask| Detail {
+            item: row.item,
+            title: &task.label,
+            output: Some(match task.state.as_str() {
+                "active" => "In progress",
+                "completed" => "Completed",
+                "cancelled" => "Cancelled",
+                _ => "Pending",
+            }),
+            state: State::Done,
+        };
+        return tasks.iter().map(detail).collect();
+    }
     row.actions
         .iter()
         .filter_map(|&item| {
@@ -153,6 +268,7 @@ fn kind(action: &str) -> Kind {
         "command" => Kind::Command,
         "read" => Kind::Read,
         "edit" | "write" | "create" | "delete" => Kind::Change,
+        "subagent" => Kind::Subagent,
         _ => Kind::Tool,
     }
 }
@@ -183,16 +299,33 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     } else {
         State::Done
     };
+    match row.kind {
+        Kind::Tasks => {
+            row.label = tasks_label(turn, row.item);
+            return;
+        }
+        Kind::Subagent => {
+            let how = match row.state {
+                State::Running => "Running",
+                State::Done => "Done",
+                State::Failed => "Failed",
+                State::Stopped => "Stopped",
+            };
+            row.label = format!("{} · {how}", name(turn, row.item));
+            return;
+        }
+        _ => {}
+    }
     let verb = match (row.state, row.kind) {
         _ if stopped == states.len() => "Stopped",
         (State::Running, Kind::Command) => "Running",
         (State::Running, Kind::Read) => "Reading",
         (State::Running, Kind::Change) => "Changing",
-        (State::Running, Kind::Tool) => "Using",
+        (State::Running, _) => "Using",
         (_, Kind::Command) => "Ran",
         (_, Kind::Read) => "Read",
         (_, Kind::Change) => "Changed",
-        (_, Kind::Tool) => "Used",
+        _ => "Used",
     };
     let several = states.len() > 1;
     row.label = format!("{verb} {}", subject(turn, row, folder));
@@ -214,7 +347,7 @@ fn subject(turn: &TurnSnapshot, row: &Row, folder: Option<&Path>) -> String {
     match row.kind {
         Kind::Command if several => format!("{} commands", row.actions.len()),
         Kind::Tool if several => format!("{} tools", row.actions.len()),
-        Kind::Command | Kind::Tool => name(turn, row.item),
+        Kind::Command | Kind::Tool | Kind::Subagent | Kind::Tasks => name(turn, row.item),
         Kind::Read | Kind::Change => {
             let mut files = BTreeSet::new();
             for &item in &row.actions {
@@ -240,6 +373,20 @@ fn subject(turn: &TurnSnapshot, row: &Row, folder: Option<&Path>) -> String {
             }
         }
     }
+}
+
+/// `Tasks 2/5`, and the one in progress.
+fn tasks_label(turn: &TurnSnapshot, item: usize) -> String {
+    let Some(AgentEvent::Tasks { tasks }) = event(turn, item) else {
+        return String::new();
+    };
+    let done = tasks
+        .iter()
+        .filter(|task| task.state == "completed")
+        .count();
+    let active = tasks.iter().find(|task| task.state == "active");
+    let active = active.map_or(String::new(), |task| format!(" · {}", task.label));
+    format!("Tasks {done}/{}{active}", tasks.len())
 }
 
 fn count_files(count: usize) -> String {

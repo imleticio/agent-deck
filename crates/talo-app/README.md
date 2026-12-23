@@ -106,6 +106,15 @@ and uses dark. The colors, the state colors
   are relative to the thread's folder. A click on a row opens it, and another folds it: each command
   or path whole with its output, or `No output`, in at most 288 px, then it scrolls. `Copy` copies
   the output of one command. The rows of every turn stay while the app runs, open thread or not.
+  - While a thread runs, `Working for 2m 10s` is over the message field, once per second.
+  - A turn that used tools folds when it ends: `Worked for 2m 10s · 1 failed` (`Stopped after`,
+    `Failed after`) and its last text. A click on the line opens the rest. If you were reading
+    further up, it folds when you go back to the end, so what you read does not move.
+  - The agent's tasks are one row, `Tasks 2/5 · Write the test`, that opens with all of them and
+    their state. Each subagent is one row, `Review the tests · Running`, then `Done` or `Failed`;
+    what it writes and does is not shown, and opened it gives its report.
+  - `Changed 2 files` closes the turn, with the files the agent's own tools changed, once each. What
+    a command changed is not there.
 - **Reading** ([#35](https://github.com/imleticio/agent-deck/issues/35)): a thread opens at its end
   and follows the new text, as it does after sending. Scroll up more than 48 px and what you read
   stays still; `Jump to latest`, or scrolling back to the end, follows again. `Copy` under a message
@@ -236,7 +245,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
 - What the agent did is lost when the app closes: then a thread shows its messages only
   ([#32](https://github.com/imleticio/agent-deck/issues/32)). Claude's outputs are cut at 8,000
-  characters.
+  characters. Claude only says what changes in its tasks, so one from before the app was opened is
+  `Task #2` until it says its name.
 - The place where you were reading is not kept when you open another thread.
 - Unsent text is lost when the app closes.
 - While no agent works nothing is redrawn periodically: the times of the threads (`2m`) are updated when

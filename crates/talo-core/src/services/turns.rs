@@ -29,7 +29,7 @@ pub struct AgentNotification {
 pub enum TurnItem {
     /// A block of the reply's text, so far.
     Text { part_id: Option<String>, text: String },
-    /// What the agent did, as it last was: one per tool.
+    /// What the agent did, as it last was: one per tool, and one for its tasks.
     Event(AgentEvent),
 }
 
@@ -104,8 +104,10 @@ impl TurnSnapshot {
             AgentEvent::Tool { id, .. } => self.put(event, |known| {
                 matches!(known, AgentEvent::Tool { id: known, .. } if known == id)
             }),
-            AgentEvent::Tasks { .. }
-            | AgentEvent::Status { .. }
+            AgentEvent::Tasks { .. } => {
+                self.put(event, |known| matches!(known, AgentEvent::Tasks { .. }));
+            }
+            AgentEvent::Status { .. }
             | AgentEvent::Attention { .. }
             | AgentEvent::FilesChanged { .. } => self.put(event, |_| false),
             AgentEvent::Approval { .. } => self.approvals.push(event.clone()),
