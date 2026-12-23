@@ -1,9 +1,10 @@
 //! The shell process in a PTY (`portable-pty`). Output is read on its own
-//! thread and handed to a callback, so the UI thread never blocks on it.
+//! thread and handed to a callback, so the UI thread never blocks on it. Input is written
+//! on another one, for the same reason.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -98,7 +99,8 @@ impl std::fmt::Display for ShellError {
 pub struct Pty {
     // Dropping the master closes the PTY.
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// To the writer thread, which ends when this is dropped.
+    input: mpsc::Sender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -169,7 +171,7 @@ impl Pty {
         drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().map_err(|e| fail(format!("{e:#}")))?;
-        let writer = pair.master.take_writer().map_err(|e| fail(format!("{e:#}")))?;
+        let mut writer = pair.master.take_writer().map_err(|e| fail(format!("{e:#}")))?;
 
         std::thread::Builder::new()
             .name("pty-reader".into())
@@ -185,9 +187,23 @@ impl Pty {
             })
             .map_err(|e| fail(os_reason(&e)))?;
 
+        // A write blocks while the program does not read (a long paste into `sleep`), so it
+        // cannot be on the UI thread.
+        let (input, pending) = mpsc::channel::<Vec<u8>>();
+        std::thread::Builder::new()
+            .name("pty-writer".into())
+            .spawn(move || {
+                for bytes in pending {
+                    if writer.write_all(&bytes).and_then(|()| writer.flush()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| fail(os_reason(&e)))?;
+
         Ok(Pty {
             master: pair.master,
-            writer,
+            input,
             child,
         })
     }
@@ -204,10 +220,12 @@ impl Pty {
             .map_err(|e| io::Error::other(format!("{e:#}")))
     }
 
-    /// Sends bytes to the shell (keyboard input, terminal replies).
+    /// Sends bytes to the shell (keyboard input, terminal replies), in order and without waiting
+    /// for it to read them. An error means the shell is gone.
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.writer.write_all(bytes)?;
-        self.writer.flush()
+        self.input
+            .send(bytes.to_vec())
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 }
 
