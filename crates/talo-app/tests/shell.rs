@@ -38,15 +38,15 @@ fn project(id: &str) -> Project {
 }
 
 #[tokio::test]
-async fn s3_the_sidebar_starts_expanded_and_its_button_folds_and_unfolds_it() {
+async fn s3_the_sidebar_starts_visible_and_its_button_hides_and_shows_it() {
     let dir = tempdir().unwrap();
     let mut app = boot(dir.path().to_path_buf()).await;
 
-    assert!(app.sidebar_expanded());
+    assert!(app.sidebar_width().is_some());
     send(&mut app, Message::ToggleSidebar).await;
-    assert!(!app.sidebar_expanded());
+    assert!(!app.sidebar_width().is_some());
     send(&mut app, Message::ToggleSidebar).await;
-    assert!(app.sidebar_expanded());
+    assert!(app.sidebar_width().is_some());
 }
 
 #[tokio::test]

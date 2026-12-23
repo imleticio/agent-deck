@@ -306,7 +306,7 @@ fn write_preference(dir: &Path, image: &Path, scope: &str) {
     fs::write(
         dir.join("preferences.json"),
         format!(
-            r#"{{"imagePath":{},"scope":"{scope}","emptyOpacity":24,"sessionOpacity":14}}"#,
+            r#"{{"imagePath":{},"scope":"{scope}","emptyOpacity":24,"sessionOpacity":14,"haze":true}}"#,
             serde_json::to_string(image.to_str().unwrap()).unwrap()
         ),
     )

@@ -1,13 +1,13 @@
-//! Widget styles from Talo's tokens ([`crate::theme`]), so no widget keeps iced's default look.
+//! Widget styles from the app's tokens ([`crate::theme`]), so no widget keeps iced's default look.
 //!
 //! Each function takes the app's [`Palette`] and returns the style closure for one widget kind,
 //! after the Tailwind classes of Talo's `app-shell.tsx` and `src/index.css`.
 
 use iced::overlay::menu;
-use iced::widget::{button, container, pick_list, rule, scrollable, slider, text_editor};
+use iced::widget::{button, container, pick_list, rule, scrollable, slider, text_editor, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, border};
 
-use crate::theme::{Palette, RADIUS, RADIUS_2XL, RADIUS_XL};
+use crate::theme::{Palette, RADIUS, RADIUS_2XL, RADIUS_SM, RADIUS_XL};
 
 /// `color` with its alpha scaled by `a` (Tailwind's opacity modifier, as in `/75`).
 fn faded(color: Color, a: f32) -> Color {
@@ -85,8 +85,7 @@ pub fn tinted(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The window: `talo-shell`'s `bg-sidebar` (or the glass tint), under the sidebar and around the
-/// central card.
+/// The window under the sidebar: `sidebar`, or the glass tint.
 pub fn shell(p: &'static Palette, surface: Surface) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.sidebar_foreground),
@@ -95,20 +94,13 @@ pub fn shell(p: &'static Palette, surface: Surface) -> impl Fn(&Theme) -> contai
     }
 }
 
-/// The central panel: `talo-body`, `rounded-2xl border border-border bg-background`.
-pub fn card(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+/// The chat's side of the window: flat, opaque also over the glass.
+pub fn pane(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
         background: Some(p.background.into()),
-        border: border::rounded(RADIUS_2XL)
-            .width(1)
-            .color(over(p.background, p.border)),
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
-            offset: iced::Vector::new(0.0, 12.0),
-            blur_radius: 36.0,
-        },
         snap: true,
+        ..container::Style::default()
     }
 }
 
@@ -124,7 +116,7 @@ pub fn banner(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The agent's status dot: green when ready, amber when it waits for me, else `muted-foreground` (Talo's `bg-emerald-400`).
+/// The agent's status dot, in its state's color.
 pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(color.into()),
@@ -133,34 +125,44 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// Tailwind's `emerald-400`, the ready dot.
-pub const EMERALD_400: Color = Color::from_rgb8(0, 212, 146);
-
-/// Tailwind's `amber-400`: something waits for me.
-pub const AMBER_400: Color = Color::from_rgb8(255, 185, 0);
-
-/// The card of an approval over the message field: an amber border on a faint amber fill.
-pub fn approval(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+/// A state tag on `surface` (`Needs approval`): `color`'s text on a faint fill of the same color.
+pub fn tag(
+    p: &'static Palette,
+    surface: Surface,
+    color: Color,
+) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        text_color: Some(p.foreground),
-        background: Some(mix(p.background, AMBER_400, 0.06).into()),
-        border: border::rounded(RADIUS_XL)
-            .width(1)
-            .color(mix(p.background, AMBER_400, 0.35)),
+        text_color: Some(color),
+        background: Some(surface.mix(color, p.tag_fill).into()),
+        border: border::rounded(RADIUS_SM),
         ..container::Style::default()
     }
 }
 
-/// The main button of a card (`Approve`): `foreground` with `background` text.
+/// The card of an approval over the message field: an `approval` border on a faint fill of it.
+pub fn approval(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.approval, 0.06).into()),
+        border: border::rounded(RADIUS_XL)
+            .width(1)
+            .color(mix(p.background, p.approval, 0.35)),
+        ..container::Style::default()
+    }
+}
+
+/// The main button of a card (`Approve`): white text on the accent, darker on hover.
 pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let fade = match status {
-            button::Status::Hovered | button::Status::Pressed => 0.9,
-            button::Status::Active | button::Status::Disabled => 1.0,
+        let fill = match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                mix(Color::BLACK, p.primary, 0.88)
+            }
+            button::Status::Active | button::Status::Disabled => p.primary,
         };
         button::Style {
-            background: Some(mix(p.background, p.foreground, fade).into()),
-            text_color: p.background,
+            background: Some(fill.into()),
+            text_color: p.primary_foreground,
             border: border::rounded(RADIUS),
             shadow: Shadow::default(),
             snap: true,
@@ -168,7 +170,35 @@ pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button
     }
 }
 
-/// A sidebar section, the fold button and `Settings`: `rounded-xl`; the active one on
+/// A Settings switch: the accent when on, `muted` with a border when off.
+pub fn toggle(p: &'static Palette) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
+    move |_, status| {
+        let on = match status {
+            toggler::Status::Active { is_toggled }
+            | toggler::Status::Hovered { is_toggled }
+            | toggler::Status::Disabled { is_toggled } => is_toggled,
+        };
+        let (background, border, foreground) = if on {
+            (p.primary, p.primary, p.primary_foreground)
+        } else {
+            let base = settings_fill(p);
+            (p.muted, over(base, p.border), p.muted_foreground)
+        };
+        toggler::Style {
+            background: background.into(),
+            background_border_width: 1.0,
+            background_border_color: border,
+            foreground: foreground.into(),
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+            text_color: Some(p.foreground),
+            border_radius: None,
+            padding_ratio: 0.15,
+        }
+    }
+}
+
+/// The sidebar button and `Settings`: `rounded-xl`; the active one on
 /// `sidebar-accent`, the rest `muted-foreground` with `sidebar-accent/60` on hover.
 pub fn nav_item(
     p: &'static Palette,
@@ -227,7 +257,7 @@ pub fn list_item(
     }
 }
 
-/// A text button on the card (the draft's repository control): no background, `muted-foreground`,
+/// A text button on the chat (the draft's repository control): no background, `muted-foreground`,
 /// `foreground` on hover (Talo's `text-muted-foreground hover:text-foreground`).
 pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {

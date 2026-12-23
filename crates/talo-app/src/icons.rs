@@ -14,18 +14,12 @@ use iced::{Color, Element};
 /// One icon of the app, named after what it shows (Talo's lucide-react name in each comment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    /// `PanelLeftClose`: folds the sidebar.
+    /// `PanelLeftClose`: hides the sidebar.
     PanelClose,
-    /// `PanelLeftOpen`: unfolds it.
+    /// `PanelLeftOpen`: shows it.
     PanelOpen,
-    /// `MessageSquare`: the `Chat` section and a chat without an agent.
+    /// `MessageSquare`: `New chat` and a chat without an agent.
     Chat,
-    /// `GitFork`.
-    Repository,
-    /// `Bot`.
-    Agents,
-    /// `FolderKanban`.
-    Projects,
     /// `FolderClosed`: a project row.
     Folder,
     /// Talo's `BranchIcon`.
@@ -42,13 +36,10 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 12] = [
+    pub const ALL: [Icon; 9] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
-        Icon::Repository,
-        Icon::Agents,
-        Icon::Projects,
         Icon::Folder,
         Icon::Branch,
         Icon::Settings,
@@ -80,9 +71,6 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::PanelClose => (asset!("panel-left-close.svg"), sidebar),
         Icon::PanelOpen => (asset!("panel-left-open.svg"), sidebar),
         Icon::Chat => (asset!("message-square.svg"), sidebar),
-        Icon::Repository => (asset!("git-fork.svg"), sidebar),
-        Icon::Agents => (asset!("bot.svg"), sidebar),
-        Icon::Projects => (asset!("folder-kanban.svg"), sidebar),
         Icon::Folder => (asset!("folder-closed.svg"), sidebar),
         Icon::Branch => (asset!("branch.svg"), Look::AsIs),
         Icon::Settings => (asset!("settings-2.svg"), sidebar),

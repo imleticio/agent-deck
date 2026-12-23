@@ -1,5 +1,6 @@
 //! The chat background preference (HU #20), after Talo's `use-chat-background.ts`: the image,
-//! where it shows and its two opacities, kept in `<data_dir>/preferences.json`.
+//! where it shows and its two opacities, and the window's look (HU #26), kept in
+//! `<data_dir>/preferences.json`.
 
 use std::fmt;
 use std::fs;
@@ -11,14 +12,18 @@ use serde_json::Value;
 /// Highest opacity of either slider (Talo's `MAX_CHAT_BACKGROUND_OPACITY`).
 pub const MAX_OPACITY: u8 = 70;
 
+/// The sidebar's width in a new installation, and the least it can have.
+pub const SIDEBAR_WIDTH: u16 = 256;
+pub const SIDEBAR_MIN: u16 = 208;
+
 /// The preference file in the data dir.
 pub const FILE: &str = "preferences.json";
 
 /// Settings' message when the saved image no longer exists.
 pub const MISSING: &str = "The saved background image could not be found.";
 
-/// Settings' message when the preference changed but could not be written (Talo's text).
-pub const NOT_SAVED: &str = "Background changed, but the preference could not be saved.";
+/// Settings' message when the preference changed but could not be written.
+pub const NOT_SAVED: &str = "The change could not be saved: it is lost when the app closes.";
 
 /// Settings' message for an image that cannot be read or saved.
 pub fn load_error(error: impl fmt::Display) -> String {
@@ -55,7 +60,8 @@ impl fmt::Display for Scope {
     }
 }
 
-/// The preference as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity"}`.
+/// The preferences as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity", "haze",
+/// "translucentWindow", "sidebarWidth", "sidebarVisible"}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
     /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
@@ -65,6 +71,14 @@ pub struct Preference {
     pub empty_opacity: u8,
     /// Opacity in a chat with messages, 0 to [`MAX_OPACITY`].
     pub session_opacity: u8,
+    /// `Haze background`: the image is drawn. Off by default, also with an image saved before
+    /// this option existed.
+    pub haze: bool,
+    /// `Translucent window`: the macOS glass from the next start ([`crate::glass::backdrop`]).
+    pub translucent: bool,
+    /// The sidebar's last valid width ([`SIDEBAR_WIDTH`] at first), kept while it is hidden.
+    pub sidebar_width: u16,
+    pub sidebar_visible: bool,
 }
 
 impl Default for Preference {
@@ -74,6 +88,10 @@ impl Default for Preference {
             scope: Scope::All,
             empty_opacity: 24,
             session_opacity: 14,
+            haze: false,
+            translucent: false,
+            sidebar_width: SIDEBAR_WIDTH,
+            sidebar_visible: true,
         }
     }
 }
@@ -113,6 +131,7 @@ pub fn load(data_dir: &Path) -> Preference {
             .and_then(Value::as_f64)
             .map_or(fallback, clamp_opacity)
     };
+    let flag = |key: &str| stored.get(key).and_then(Value::as_bool).unwrap_or(false);
     Preference {
         image_path: stored
             .get("imagePath")
@@ -124,19 +143,36 @@ pub fn load(data_dir: &Path) -> Preference {
         },
         empty_opacity: opacity("emptyOpacity", defaults.empty_opacity),
         session_opacity: opacity("sessionOpacity", defaults.session_opacity),
+        haze: flag("haze"),
+        translucent: flag("translucentWindow"),
+        sidebar_width: stored
+            .get("sidebarWidth")
+            .and_then(Value::as_f64)
+            // The cast saturates.
+            .map_or(defaults.sidebar_width, |width| {
+                (width.round() as u16).max(SIDEBAR_MIN)
+            }),
+        sidebar_visible: stored
+            .get("sidebarVisible")
+            .and_then(Value::as_bool)
+            .unwrap_or(defaults.sidebar_visible),
     }
 }
 
 /// Writes `preference` to `data_dir` atomically: a temporary file in the same folder, then a
-/// rename over `preferences.json`, so a reader never sees half a file. One line, keys in the
-/// issue's order: `{"imagePath":…,"scope":"all","emptyOpacity":24,"sessionOpacity":14}`.
+/// rename over `preferences.json`, so a reader never sees half a file. One line, keys in
+/// [`Preference`]'s order.
 pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
     let json = format!(
-        r#"{{"imagePath":{},"scope":"{}","emptyOpacity":{},"sessionOpacity":{}}}"#,
+        r#"{{"imagePath":{},"scope":"{}","emptyOpacity":{},"sessionOpacity":{},"haze":{},"translucentWindow":{},"sidebarWidth":{},"sidebarVisible":{}}}"#,
         Value::from(preference.image_path.clone()),
         preference.scope.key(),
         preference.empty_opacity,
         preference.session_opacity,
+        preference.haze,
+        preference.translucent,
+        preference.sidebar_width,
+        preference.sidebar_visible,
     );
     let temporary = data_dir.join(format!("{FILE}.tmp"));
     fs::write(&temporary, json)?;

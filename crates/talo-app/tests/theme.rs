@@ -1,220 +1,120 @@
-//! HU #15 CA1 and CA2: Talo's tokens converted from OKLCH to sRGB, the radii, and `TALO_THEME`.
+//! HU #26 CA1 and CA2: the flat palettes, the state colors and the radii; HU #15 CA2: `TALO_THEME`.
+
+mod common;
 
 use std::ffi::OsStr;
 
 use iced::Color;
+use iced::widget::button;
 use talo_app::theme::{self, Mode, Palette};
+use talo_app::{Message, styles};
 
-/// ±1/255 per channel (CA1).
-const TOLERANCE: f32 = 1.0 / 255.0 + 1e-6;
+fn hex(rgb: u32) -> Color {
+    Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
 
-fn assert_close(name: &str, actual: Color, expected: [f32; 4]) {
-    let actual = [actual.r, actual.g, actual.b, actual.a];
-    for (channel, (a, e)) in actual.iter().zip(expected).enumerate() {
-        assert!(
-            (a - e).abs() <= TOLERANCE,
-            "{name} channel {channel}: {a} (×255 = {}) vs expected {e} (×255 = {})",
-            a * 255.0,
-            e * 255.0,
+#[test]
+fn h26_ca1_the_dark_palette_is_flat_black() {
+    let p = &theme::DARK;
+    assert_eq!(p.background, hex(0x000000));
+    assert_eq!(p.sidebar, hex(0x000000));
+    assert_eq!(p.card, hex(0x111111));
+    assert_eq!(p.foreground, hex(0xf5f5f5));
+    assert_eq!(p.sidebar_foreground, hex(0xf5f5f5));
+    assert_eq!(p.muted_foreground, hex(0xa1a1a1));
+    assert_eq!(p.border, Color::from_rgba8(255, 255, 255, 0.08));
+    assert_eq!(p.sidebar_border, p.border);
+}
+
+#[test]
+fn h26_ca1_the_light_palette() {
+    let p = &theme::LIGHT;
+    assert_eq!(p.background, hex(0xfcfcfc));
+    assert_eq!(p.sidebar, hex(0xfafafa));
+    assert_eq!(p.card, hex(0xffffff));
+    assert_eq!(p.foreground, hex(0x18181b));
+    assert_eq!(p.sidebar_foreground, hex(0x18181b));
+    assert_eq!(p.muted_foreground, hex(0x71717b));
+    assert_eq!(p.border, hex(0xe4e4e7));
+    assert_eq!(p.sidebar_border, p.border);
+}
+
+/// WCAG contrast of two opaque colors.
+fn contrast(a: Color, b: Color) -> f32 {
+    let luminance = |c: Color| c.relative_luminance();
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn h26_ca1_approve_is_the_accent_with_white_text() {
+    for p in [&theme::DARK, &theme::LIGHT] {
+        let style = styles::primary(p)(&iced::Theme::Dark, button::Status::Active);
+        assert_eq!(style.background, Some(hex(0x7c3aed).into()));
+        assert_eq!(style.text_color, Color::WHITE);
+        assert!(contrast(hex(0x7c3aed), Color::WHITE) >= 4.5);
+        // Readable on hover too.
+        let hovered = styles::primary(p)(&iced::Theme::Dark, button::Status::Hovered);
+        let Some(iced::Background::Color(fill)) = hovered.background else {
+            panic!("a solid fill");
+        };
+        assert_ne!(fill, hex(0x7c3aed));
+        assert!(contrast(fill, Color::WHITE) >= 4.5);
+    }
+}
+
+#[test]
+fn h26_ca2_the_state_colors_of_both_palettes() {
+    let states = |p: &Palette| [p.approval, p.question, p.working, p.done, p.failed];
+    assert_eq!(
+        states(&theme::DARK),
+        [0xffb900, 0x7c86ff, 0x51a2ff, 0x00d492, 0xff6467].map(hex)
+    );
+    assert_eq!(
+        states(&theme::LIGHT),
+        [0xbb4d00, 0x432dd7, 0x1447e6, 0x007a55, 0xc10007].map(hex)
+    );
+}
+
+#[test]
+fn h26_ca2_a_tag_is_filled_with_its_color_at_16_percent_in_dark_and_8_in_light() {
+    for (p, alpha) in [(&theme::DARK, 0.16), (&theme::LIGHT, 0.08)] {
+        let surface = styles::Surface {
+            color: p.sidebar,
+            alpha: 1.0,
+        };
+        let style = styles::tag(p, surface, p.approval)(&iced::Theme::Dark);
+        assert_eq!(style.text_color, Some(p.approval));
+        assert_eq!(
+            style.background,
+            Some(styles::mix(p.sidebar, p.approval, alpha).into())
         );
     }
 }
 
-fn rgba8(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
-    [r / 255.0, g / 255.0, b / 255.0, a]
-}
-
-/// Expected sRGB values computed independently with the CSS Color 4 reference path
-/// (OKLab → LMS → XYZ D65 → linear sRGB → sRGB gamma, clipped), written here as numbers.
-#[test]
-fn s1_background_foreground_sidebar_and_border_match_srgb_in_both_palettes() {
-    // :root
-    assert_close(
-        "light background",
-        theme::LIGHT.background,
-        rgba8(255.0, 255.0, 255.0, 1.0),
-    );
-    assert_close(
-        "light foreground",
-        theme::LIGHT.foreground,
-        rgba8(10.04, 10.04, 10.04, 1.0),
-    );
-    assert_close(
-        "light sidebar",
-        theme::LIGHT.sidebar,
-        rgba8(249.97, 249.97, 249.97, 1.0),
-    );
-    assert_close(
-        "light border",
-        theme::LIGHT.border,
-        rgba8(229.03, 229.03, 229.03, 1.0),
-    );
-    // .dark
-    assert_close(
-        "dark background",
-        theme::DARK.background,
-        rgba8(9.93, 12.41, 15.61, 1.0),
-    );
-    assert_close(
-        "dark foreground",
-        theme::DARK.foreground,
-        rgba8(232.45, 235.35, 239.15, 1.0),
-    );
-    assert_close(
-        "dark sidebar",
-        theme::DARK.sidebar,
-        rgba8(6.00, 7.40, 9.48, 1.0),
-    );
-    // oklch(1 0 0 / 9%)
-    assert_close(
-        "dark border",
-        theme::DARK.border,
-        rgba8(255.0, 255.0, 255.0, 0.09),
-    );
-}
-
-/// OKLCH → sRGB with Björn Ottosson's direct OKLab → linear sRGB matrices
-/// (<https://bottosson.github.io/posts/oklab/>), a different path from the expected numbers above.
-fn oklch(l: f32, c: f32, h: f32, alpha: f32) -> [f32; 4] {
-    let (l, c, h) = (f64::from(l), f64::from(c), f64::from(h).to_radians());
-    let (a, b) = (c * h.cos(), c * h.sin());
-    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
-    let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
-    let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
-    let linear = [
-        4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
-        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
-        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701_0 * s_,
-    ];
-    let gamma = |x: f64| {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.003_130_8 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        }
-    };
-    [
-        gamma(linear[0]) as f32,
-        gamma(linear[1]) as f32,
-        gamma(linear[2]) as f32,
-        alpha,
-    ]
-}
-
-/// Every CA1 token of `src/index.css` (Talo `ab2ebb1`), with its OKLCH source.
-fn tokens(palette: &Palette, dark: bool) -> Vec<(&'static str, Color, [f32; 4])> {
-    let p = palette;
-    if dark {
-        vec![
-            ("background", p.background, oklch(0.155, 0.008, 255.0, 1.0)),
-            ("foreground", p.foreground, oklch(0.94, 0.006, 255.0, 1.0)),
-            ("card", p.card, oklch(0.21, 0.009, 255.0, 1.0)),
-            ("primary", p.primary, oklch(0.92, 0.006, 255.0, 1.0)),
-            (
-                "primary-foreground",
-                p.primary_foreground,
-                oklch(0.17, 0.008, 255.0, 1.0),
-            ),
-            ("secondary", p.secondary, oklch(0.26, 0.009, 255.0, 1.0)),
-            ("muted", p.muted, oklch(0.245, 0.009, 255.0, 1.0)),
-            (
-                "muted-foreground",
-                p.muted_foreground,
-                oklch(0.72, 0.008, 255.0, 1.0),
-            ),
-            ("accent", p.accent, oklch(0.26, 0.009, 255.0, 1.0)),
-            (
-                "destructive",
-                p.destructive,
-                oklch(0.704, 0.191, 22.216, 1.0),
-            ),
-            ("border", p.border, oklch(1.0, 0.0, 0.0, 0.09)),
-            ("input", p.input, oklch(1.0, 0.0, 0.0, 0.13)),
-            ("ring", p.ring, oklch(0.72, 0.008, 255.0, 1.0)),
-            ("sidebar", p.sidebar, oklch(0.13, 0.006, 255.0, 1.0)),
-            (
-                "sidebar-foreground",
-                p.sidebar_foreground,
-                oklch(0.94, 0.006, 255.0, 1.0),
-            ),
-            (
-                "sidebar-accent",
-                p.sidebar_accent,
-                oklch(0.23, 0.009, 255.0, 1.0),
-            ),
-            (
-                "sidebar-border",
-                p.sidebar_border,
-                oklch(1.0, 0.0, 0.0, 0.08),
-            ),
-        ]
-    } else {
-        vec![
-            ("background", p.background, oklch(1.0, 0.0, 0.0, 1.0)),
-            ("foreground", p.foreground, oklch(0.145, 0.0, 0.0, 1.0)),
-            ("card", p.card, oklch(1.0, 0.0, 0.0, 1.0)),
-            ("primary", p.primary, oklch(0.205, 0.0, 0.0, 1.0)),
-            (
-                "primary-foreground",
-                p.primary_foreground,
-                oklch(0.985, 0.0, 0.0, 1.0),
-            ),
-            ("secondary", p.secondary, oklch(0.97, 0.0, 0.0, 1.0)),
-            ("muted", p.muted, oklch(0.97, 0.0, 0.0, 1.0)),
-            (
-                "muted-foreground",
-                p.muted_foreground,
-                oklch(0.556, 0.0, 0.0, 1.0),
-            ),
-            ("accent", p.accent, oklch(0.97, 0.0, 0.0, 1.0)),
-            (
-                "destructive",
-                p.destructive,
-                oklch(0.577, 0.245, 27.325, 1.0),
-            ),
-            ("border", p.border, oklch(0.922, 0.0, 0.0, 1.0)),
-            ("input", p.input, oklch(0.922, 0.0, 0.0, 1.0)),
-            ("ring", p.ring, oklch(0.708, 0.0, 0.0, 1.0)),
-            ("sidebar", p.sidebar, oklch(0.985, 0.0, 0.0, 1.0)),
-            (
-                "sidebar-foreground",
-                p.sidebar_foreground,
-                oklch(0.145, 0.0, 0.0, 1.0),
-            ),
-            (
-                "sidebar-accent",
-                p.sidebar_accent,
-                oklch(0.97, 0.0, 0.0, 1.0),
-            ),
-            (
-                "sidebar-border",
-                p.sidebar_border,
-                oklch(0.922, 0.0, 0.0, 1.0),
-            ),
-        ]
+#[tokio::test]
+async fn h26_ca2_the_agent_dot_uses_the_palette_of_the_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    for mode in [Mode::Dark, Mode::Light] {
+        let p = mode.palette();
+        let mut app = common::boot(dir.path().to_path_buf()).await.with_theme(mode);
+        assert_eq!(app.agent_dot(), p.muted_foreground, "checking");
+        let task = app.update(Message::AgentStatus(None));
+        common::run(&mut app, task).await;
+        assert_eq!(app.agent_dot(), p.done);
+        let task = app.update(Message::AgentStatus(Some("no".into())));
+        common::run(&mut app, task).await;
+        assert_eq!(app.agent_dot(), p.failed);
     }
 }
 
 #[test]
-fn s1_every_token_is_its_oklch_source_converted_to_srgb() {
-    for (palette, dark, name) in [
-        (&theme::LIGHT, false, "light"),
-        (&theme::DARK, true, "dark"),
-    ] {
-        for (token, actual, expected) in tokens(palette, dark) {
-            assert_close(&format!("{name} {token}"), actual, expected);
-        }
-    }
-}
-
-#[test]
-fn s1_radius_is_10_px_with_its_variants() {
-    assert_eq!(theme::RADIUS, 10.0);
-    assert_eq!(theme::RADIUS_SM, 6.0);
-    assert_eq!(theme::RADIUS_MD, 8.0);
-    assert_eq!(theme::RADIUS_XL, 14.0);
-    assert_eq!(theme::RADIUS_2XL, 18.0);
+fn h26_the_radii_are_4_6_8_12_and_16() {
+    assert_eq!(theme::RADIUS_SM, 4.0);
+    assert_eq!(theme::RADIUS_MD, 6.0);
+    assert_eq!(theme::RADIUS, 8.0);
+    assert_eq!(theme::RADIUS_XL, 12.0);
+    assert_eq!(theme::RADIUS_2XL, 16.0);
 }
 
 #[test]

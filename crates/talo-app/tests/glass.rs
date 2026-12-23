@@ -5,14 +5,15 @@ use talo_app::glass::{self, Backdrop};
 use talo_app::theme::{self, Mode};
 
 #[test]
-fn s6_glass_only_on_macos_in_dark_without_reduce_transparency() {
-    assert_eq!(glass::backdrop(true, Mode::Dark, false), Backdrop::Glass);
-    // "Reducir transparencia" on: the solid sidebar color.
-    assert_eq!(glass::backdrop(true, Mode::Dark, true), Backdrop::Solid);
-    // Talo turns its glass on only in dark mode.
-    assert_eq!(glass::backdrop(true, Mode::Light, false), Backdrop::Solid);
-    assert_eq!(glass::backdrop(false, Mode::Dark, false), Backdrop::Solid);
-    assert_eq!(glass::backdrop(false, Mode::Light, true), Backdrop::Solid);
+fn h26_ca7_glass_only_when_asked_for_on_macos_in_dark_without_reduce_transparency() {
+    let backdrop = glass::backdrop;
+    assert_eq!(backdrop(true, true, Mode::Dark, false), Backdrop::Glass);
+    // `Translucent window` off (the default): opaque.
+    assert_eq!(backdrop(false, true, Mode::Dark, false), Backdrop::Solid);
+    // On, but without effect: Reduce Transparency, the light theme, other systems.
+    assert_eq!(backdrop(true, true, Mode::Dark, true), Backdrop::Solid);
+    assert_eq!(backdrop(true, true, Mode::Light, false), Backdrop::Solid);
+    assert_eq!(backdrop(true, false, Mode::Dark, false), Backdrop::Solid);
 }
 
 fn app(backdrop: Option<Backdrop>) -> (tempfile::TempDir, talo_app::App) {
@@ -39,8 +40,8 @@ fn s6_without_glass_the_window_and_sidebar_are_the_solid_sidebar_color() {
 fn s6_with_glass_the_window_is_transparent_and_the_sidebar_lets_it_through() {
     let (_dir, app) = app(Some(Backdrop::Glass));
     assert_eq!(app.window_style().background_color, Color::TRANSPARENT);
-    // Talo's `html.window-glass.dark .talo-shell`: rgb(13 15 20 / 0.85).
-    assert_eq!(app.shell_fill(), Color::from_rgba8(13, 15, 20, 0.85));
+    // The sidebar's black, at 85 %.
+    assert_eq!(app.shell_fill(), Color::from_rgba8(0, 0, 0, 0.85));
     assert_eq!(app.window_style().text_color, theme::DARK.foreground);
 }
 
@@ -62,6 +63,6 @@ fn s6_if_the_glass_cannot_be_installed_the_app_falls_back_to_solid() {
 fn s6_once_installed_the_glass_stays() {
     let (_dir, mut app) = app(Some(Backdrop::Glass));
     let _ = app.update(talo_app::Message::GlassInstalled(Ok(())));
-    assert_eq!(app.shell_fill(), Color::from_rgba8(13, 15, 20, 0.85));
+    assert_eq!(app.shell_fill(), Color::from_rgba8(0, 0, 0, 0.85));
     assert_eq!(app.window_style().background_color, Color::TRANSPARENT);
 }

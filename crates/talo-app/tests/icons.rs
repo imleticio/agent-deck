@@ -9,9 +9,6 @@ fn every_variant() -> Vec<Icon> {
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
-        Icon::Repository,
-        Icon::Agents,
-        Icon::Projects,
         Icon::Folder,
         Icon::Branch,
         Icon::Settings,
@@ -24,9 +21,6 @@ fn every_variant() -> Vec<Icon> {
             Icon::PanelClose
             | Icon::PanelOpen
             | Icon::Chat
-            | Icon::Repository
-            | Icon::Agents
-            | Icon::Projects
             | Icon::Folder
             | Icon::Branch
             | Icon::Settings
