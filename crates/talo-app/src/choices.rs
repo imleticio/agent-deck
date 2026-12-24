@@ -6,11 +6,12 @@ use std::collections::{HashMap, HashSet};
 use iced::widget::{button, column, container, operation, row, scrollable, space, text, text_input};
 use iced::{Center, Element, Fill, Task};
 use talo_core::Core;
+use talo_core::agents::claude;
 use talo_core::agents::{AgentModel, AgentModelChoice, PermissionLevel};
 
 use crate::icons::{Icon, icon};
 use crate::popover::{Key, popover};
-use crate::{App, Message, Screen, Sidebar, background, styles};
+use crate::{App, Message, Screen, Sidebar, background, styles, theme};
 
 pub const SEARCH_MODELS: &str = "Search models";
 pub const NO_MODELS: &str = "No models found";
@@ -198,6 +199,19 @@ impl App {
                 model.map_or(&choice.model_id, |model| &model.name).clone()
             }
         })
+    }
+
+    /// The mark of the agent whose models these are, next to each; `None` if it has none.
+    pub fn model_mark(&self) -> Option<Icon> {
+        let agents = self.core.as_ref()?.agents();
+        match agents.id_of(self.agent_id()) {
+            claude::PROVIDER => Some(Icon::Claude),
+            _ => None,
+        }
+    }
+
+    fn mark_view(&self) -> Option<Element<'_, Message>> {
+        self.model_mark().map(|mark| icon(mark, 14.0, theme::CLAUDE))
     }
 
     /// `Default effort`, or the chosen level; `None` if the model has none.
@@ -547,14 +561,16 @@ impl App {
         // It can do harm without a word, so it is always in sight.
         let warns = control == Control::Permission
             && self.permission() == Some(PermissionLevel::FullAccess);
+        let mark = (control == Control::Model).then(|| self.mark_view()).flatten();
         let content = row![
+            mark,
             text(label)
                 .size(12)
                 .wrapping(text::Wrapping::None)
                 .color_maybe(warns.then_some(p.approval)),
             icon(Icon::ChevronDown, 12.0, p.muted_foreground),
         ]
-        .spacing(4)
+        .spacing(6)
         .align_y(Center);
         let press = Message::Choices(Event::Toggle(control));
         let button = button(content)
@@ -588,7 +604,8 @@ impl App {
                 let description = text(level.description()).size(12).color(p.muted_foreground);
                 words = words.push(description);
             }
-            button(row![check, words].spacing(8).align_y(Center).height(Fill))
+            let mark = (menu.control == Control::Model).then(|| self.mark_view()).flatten();
+            button(row![check, mark, words].spacing(8).align_y(Center).height(Fill))
                 .width(Fill)
                 .height(height)
                 .padding([0, 8])

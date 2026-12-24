@@ -43,6 +43,9 @@ pub struct Palette {
 /// The accent, in both palettes: 5.7:1 against white.
 const VIOLET: Color = Color::from_rgb8(0x7c, 0x3a, 0xed);
 
+/// Claude's own color, for its mark, in both palettes.
+pub const CLAUDE: Color = Color::from_rgb8(0xd9, 0x77, 0x57);
+
 pub const LIGHT: Palette = Palette {
     background: Color::from_rgb8(0xfc, 0xfc, 0xfc),
     foreground: Color::from_rgb8(0x18, 0x18, 0x1b),

@@ -9,6 +9,7 @@ use common::{boot, claude};
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::{Point, Size};
 use talo_app::choices::{Control, DEFAULT_EFFORT, Event, NO_MODELS, Pick, SEARCH_MODELS};
+use talo_app::icons::Icon;
 use talo_app::{App, Message, background};
 use talo_core::Core;
 use tokio::sync::{Mutex, MutexGuard};
@@ -102,6 +103,7 @@ async fn ca1_the_control_opens_a_menu_with_the_models_and_marks_the_one_in_use()
         assert!(window.visible(label.to_owned()).is_some(), "{label}");
     }
     assert_eq!(SEARCH_MODELS, "Search models");
+    assert_eq!(window.app.model_mark(), Some(Icon::Claude));
     assert_eq!(window.app.marked_option().as_deref(), Some("Claude default"));
 
     window.press("Opus".to_owned()).await;

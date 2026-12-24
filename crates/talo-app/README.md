@@ -183,7 +183,8 @@ and uses dark. The colors, the state colors
   text written. Esc stops the reply only when the field is empty (spaces do not count), so typing
   the next message cannot stop it by accident.
 - **Model and effort** ([#33](https://github.com/imleticio/agent-deck/issues/33)): under the message
-  field, `Claude default` opens a menu with a search and the models that your Claude Code gives. With a
+  field, `Claude default` opens a menu with a search and the models that your Claude Code gives, each with
+  Claude's logo. With a
   model that has levels, `Default effort` is next to it. They are the thread's own, also after a restart,
   and count from its next message; a new thread starts with the last ones chosen. With `Claude default`
   no `--model` nor `--effort` is passed. If the models cannot be loaded, the menu says so, with `Retry`.
