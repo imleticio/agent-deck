@@ -556,7 +556,7 @@ fn everything(connection: &Connection) -> Vec<String> {
         let columns = statement
             .column_names()
             .iter()
-            .position(|name| ["chosen_provider_id", "model_id"].contains(name))
+            .position(|name| ["chosen_provider_id", "model_id", "root_path"].contains(name))
             .unwrap_or(statement.column_count());
         let read = statement.query_map([], |row| {
             (0..columns)

@@ -143,6 +143,7 @@ fn rows(connection: &Connection) -> Vec<String> {
                     "settled_at",
                     "permission_level",
                     "model_id",
+                    "root_path",
                 ]
                 .contains(&name.as_str());
                 if !new && !name.starts_with("chosen_") {
