@@ -27,6 +27,7 @@ fn conversation(id: &str, project_id: Option<&str>, updated_at: &str) -> Convers
         unseen: None,
         pinned_at: None,
         settled_at: None,
+        model: None,
     }
 }
 

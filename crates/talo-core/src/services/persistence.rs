@@ -1,8 +1,11 @@
 use uuid::Uuid;
 
+use crate::agents::AgentModelChoice;
 use crate::database::{Database, TurnChanges};
 use crate::errors::{AppError, AppResult};
-use crate::models::{Conversation, Message, MessageRole, MessageStatus, Placement, Project};
+use crate::models::{
+    Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
+};
 
 fn id(value: &str) -> AppResult<()> {
     Uuid::parse_str(value)
@@ -115,15 +118,26 @@ pub fn create_conversation_with_repository(
     repository_path: Option<&str>,
     branch: Option<&str>,
 ) -> AppResult<Conversation> {
-    if let Some(ref project_id) = project_id {
+    let new = NewConversation {
+        project_id,
+        title,
+        repository_path: repository_path.map(str::to_owned),
+        ..NewConversation::default()
+    };
+    insert_conversation(db, new, branch)
+}
+
+/// Any new conversation; the repository and the branch are already resolved.
+pub fn insert_conversation(
+    db: &Database,
+    mut new: NewConversation,
+    branch: Option<&str>,
+) -> AppResult<Conversation> {
+    if let Some(project_id) = &new.project_id {
         id(project_id)?;
     }
-    db.create_conversation_with_repository(
-        project_id.as_deref(),
-        &required(&title, "title")?,
-        repository_path,
-        branch,
-    )
+    new.title = required(&new.title, "title")?;
+    db.insert_conversation(new, branch)
 }
 
 // No filter means all conversations, including those not assigned to a project.
@@ -149,6 +163,15 @@ pub fn rename_conversation(
 ) -> AppResult<Conversation> {
     id(&conversation_id)?;
     db.rename_conversation(&conversation_id, &required(&title, "title")?)
+}
+
+pub fn choose_model(
+    db: &Database,
+    conversation_id: String,
+    model: Option<AgentModelChoice>,
+) -> AppResult<()> {
+    id(&conversation_id)?;
+    db.choose_model(&conversation_id, model.as_ref())
 }
 
 pub fn mark_seen(db: &Database, conversation_id: String) -> AppResult<()> {

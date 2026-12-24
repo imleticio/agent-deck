@@ -22,10 +22,10 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Length, Padding, Pixels, Subscription, Task, border, font};
 use talo_core::Core;
-use talo_core::agents::{AgentEvent, PromptContext};
+use talo_core::agents::{AgentEvent, AgentModelChoice, PromptContext};
 use talo_core::errors::AppError;
 use talo_core::models::{
-    Conversation, Message as ChatMessage, MessageRole, MessageStatus, Project,
+    Conversation, Message as ChatMessage, MessageRole, MessageStatus, NewConversation, Project,
 };
 use talo_core::services::agent::{AgentNotification, STOP_LIMIT};
 use talo_core::services::turns::ThreadSnapshot;
@@ -35,6 +35,7 @@ use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 pub mod activity;
 pub mod background;
 pub mod failed_copy;
+pub mod choices;
 mod field_keys;
 pub mod close_dialog;
 pub mod delete_dialog;
@@ -45,6 +46,7 @@ pub mod instance;
 mod live;
 pub mod menu;
 pub mod organize;
+pub mod popover;
 pub mod paste_dialog;
 pub mod reading;
 pub mod rename;
@@ -222,6 +224,8 @@ pub struct Draft {
     pub repository: Option<DraftRepository>,
     /// The user picked or removed the repo, so it is not suggested any more.
     chosen: bool,
+    /// The model picked in it; `None`: the last one chosen for a thread.
+    model: Option<Option<AgentModelChoice>>,
 }
 
 /// A git repo as talo-core resolves it: its root and its branch (or short revision, detached).
@@ -429,6 +433,8 @@ pub enum Message {
     Rename(rename::Event),
     /// Deleting it (HU #36).
     Delete(delete_dialog::Event),
+    /// Choosing the model and its effort (HU #33).
+    Choices(choices::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -466,6 +472,9 @@ pub const CHOOSE_REPOSITORY: &str = "Choose repository";
 
 /// What an empty thread asks; with a repo, `… in <its folder>?`.
 const QUESTION: &str = "What do you want to work on";
+
+/// The id of the message field.
+const FIELD: &str = "message-field";
 
 /// What the empty message field shows.
 pub const PLACEHOLDER: &str = "Ask anything…";
@@ -615,6 +624,8 @@ pub struct App {
     organized: organize::Organized,
     renaming: rename::Renaming,
     deletion: delete_dialog::Deletion,
+    /// The models chosen for the threads, and the menus to choose them (HU #33).
+    choices: choices::Choices,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -721,6 +732,7 @@ impl App {
             organized: organize::Organized::default(),
             renaming: rename::Renaming::default(),
             deletion: delete_dialog::Deletion::default(),
+            choices: choices::Choices::default(),
         }
     }
 
@@ -768,6 +780,7 @@ impl App {
             self.now = SystemTime::now();
         }
         let place = self.thread_place();
+        let shown = self.selected().map(str::to_owned);
         let put_back = self.put_back_if_asked(&message);
         let mut task = self.handle(message);
         if let Some(put_back) = put_back {
@@ -780,6 +793,7 @@ impl App {
         if let Some(chat) = &mut self.chat {
             chat.work.hold(self.reading.following());
         }
+        self.leave_menu(shown.as_deref());
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
         }
@@ -806,6 +820,7 @@ impl App {
             Message::SidebarLoaded(Ok(mut sidebar)) => {
                 self.renaming.apply(&mut sidebar);
                 self.deletion.apply(&mut sidebar);
+                self.choices.apply(&mut sidebar);
                 self.attention.load(&sidebar);
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
@@ -821,6 +836,10 @@ impl App {
             Message::AgentStatus(error) => {
                 self.agent_checked = true;
                 self.agent_error = error;
+                // Ready for when the menu opens: it takes some seconds.
+                if self.agent_error.is_none() {
+                    return self.load_models();
+                }
             }
             Message::Open(id) => {
                 let Some(conversation) = self.sidebar.conversation(&id).cloned() else {
@@ -851,6 +870,7 @@ impl App {
             Message::Edit(action) => self.composer.perform(action),
             Message::Send => return self.send(),
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
+            Message::Escape if self.choices.is_open() => return self.close_menu(),
             Message::Escape if self.deletion.has_dialog() => {
                 return self.delete(delete_dialog::Event::Cancel);
             }
@@ -954,6 +974,7 @@ impl App {
                 return self.respond(conversation_id, request_id, allow.into());
             }
             Message::Question(event) => return self.question_event(event),
+            Message::Choices(event) => return self.choose(event),
             Message::Responded {
                 conversation_id,
                 request_id,
@@ -1474,6 +1495,7 @@ impl App {
             || self.organized.is_storing()
             || self.renaming.is_storing()
             || self.deletion.is_deleting()
+            || self.choices.is_storing()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1757,14 +1779,15 @@ impl App {
             // The draft's first message creates its conversation, then runs in it.
             let project_id = self.selected_project.clone();
             let repository = draft.repository.as_ref().map(|repo| repo.path.clone());
-            let title = conversation_title(&content);
+            let new = NewConversation {
+                project_id,
+                title: conversation_title(&content),
+                repository_path: repository,
+                model: self.model().cloned(),
+            };
             self.creating = Some(content);
             return Task::perform(
-                async move {
-                    core.create_conversation(project_id, title, repository)
-                        .await
-                        .map_err(|error| error.to_string())
-                },
+                async move { core.create(new).await.map_err(|error| error.to_string()) },
                 Message::ConversationCreated,
             );
         }
@@ -1778,6 +1801,7 @@ impl App {
         };
         let id = chat.conversation.id.clone();
         let directory = chat.conversation.repository_path.clone();
+        let model = chat.conversation.model.clone();
         // My message and the empty reply show at once; storage replaces them when the run ends.
         let next = chat
             .messages
@@ -1820,7 +1844,7 @@ impl App {
         self.running.insert(id.clone(), run);
         self.attention.started(&id);
         let put_back = self.put_back(&id);
-        let run = Task::stream(run_agent(core, id, content, directory));
+        let run = Task::stream(run_agent(core, id, content, model, directory));
         Task::batch([end, run].into_iter().chain(put_back))
     }
 
@@ -2617,8 +2641,8 @@ impl App {
         column![body, footer].spacing(8).into()
     }
 
-    /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below on the
-    /// right, the round send button, which is a red stop button while the reply runs.
+    /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below, the model on
+    /// the left and on the right the round send button, which is a red stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
         let p = self.palette;
         // `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
@@ -2630,6 +2654,7 @@ impl App {
             0.72
         };
         let mut field = iced::widget::text_editor(&self.composer)
+            .id(FIELD)
             .placeholder(PLACEHOLDER)
             .size(14)
             .line_height(BODY_LINE_HEIGHT)
@@ -2658,8 +2683,8 @@ impl App {
             button(circle).style(styles::send(p))
         };
         let action = container(action.padding(0).on_press_maybe(on_press)).id("composer-action");
-        let field = container(field).id("composer-field");
-        container(column![field, row![space::horizontal(), action].align_y(Center)].spacing(8))
+        let field = container(field_keys::message_field(field)).id("composer-field");
+        container(column![field, row![self.choices_view(), space::horizontal(), action].align_y(Center)].spacing(8))
             .id("composer")
             .padding(12)
             .width(Fill)
@@ -3037,7 +3062,7 @@ pub fn drag_event(
 }
 
 /// Window shortcuts, for the keys that the [`menu`] did not take: Cmd+N opens a new draft, Cmd+J
-/// shows or hides the terminal, Cmd+B the sidebar, Cmd+, Settings, Cmd+Shift+S settles the open thread and Cmd+Shift+P pins it (not on key repeat); Esc is [`Message::Escape`].
+/// shows or hides the terminal, Cmd+B the sidebar, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -3057,7 +3082,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     (escape && !repeat).then_some(Message::Escape)
 }
 
-/// Cmd+N, Cmd+J, Cmd+B and Cmd+, and with Shift Cmd+S and Cmd+P (no Alt or Ctrl), by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J, Cmd+B and Cmd+, and with Shift Cmd+S, Cmd+P and Cmd+M (no Alt or Ctrl), by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
@@ -3079,6 +3104,7 @@ fn command_shortcut(
         match key {
             's' => Some(Message::Organize(organize::Event::SettleOpen)),
             'p' => Some(Message::Organize(organize::Event::PinOpen)),
+            'm' => Some(Message::Choices(choices::Event::Toggle(choices::Control::Model))),
             _ => None,
         }
     } else {
@@ -3116,6 +3142,7 @@ fn run_agent(
     core: Core,
     conversation_id: String,
     content: String,
+    model: Option<AgentModelChoice>,
     directory: Option<String>,
 ) -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(100, async move |mut output: mpsc::Sender<Message>| {
@@ -3140,7 +3167,7 @@ fn run_agent(
                 skills: Vec::new(),
             });
             core.agents()
-                .send_with_context(id, content, None, context, move |update| {
+                .send_with_context(id, content, model, context, move |update| {
                     let _ = events.unbounded_send(Message::Agent(update));
                 })
                 .await

@@ -10,6 +10,9 @@ use talo_core::models::{Conversation, MessageRole, MessageStatus, Placement, Run
 use talo_core::services::thread_state::timestamp;
 use tempfile::tempdir;
 
+/// The schema version of this application.
+const SCHEMA: u32 = 9;
+
 const VERSION_6: [&str; 6] = [
     include_str!("../src/database/migrations/001_core.sql"),
     include_str!("../src/database/migrations/002_external_sessions.sql"),
@@ -271,7 +274,7 @@ async fn ca5_a_version_6_database_keeps_every_thread_and_message_and_places_none
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, SCHEMA);
     }
 }
 

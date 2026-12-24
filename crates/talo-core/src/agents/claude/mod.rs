@@ -4,6 +4,7 @@
 //! folder, and resumes the chat's session. The process stays open while the turn runs, so it can
 //! be asked for permission and be interrupted.
 
+mod models;
 mod permissions;
 mod processes;
 mod protocol;
@@ -64,6 +65,8 @@ pub struct ClaudeAdapter {
     /// Where chats without a repository run.
     scratch: PathBuf,
     shared: Arc<Shared>,
+    /// What Claude Code said, once it did. Held while it is asked, so it is asked once.
+    models: tokio::sync::Mutex<Option<Vec<AgentModel>>>,
 }
 
 #[derive(Default)]
@@ -135,6 +138,7 @@ impl ClaudeAdapter {
             program,
             scratch,
             shared: Arc::default(),
+            models: tokio::sync::Mutex::default(),
         }
     }
 
@@ -164,6 +168,14 @@ impl ClaudeAdapter {
             .is_some_and(|status| status["loggedIn"] == false)
     }
 
+    /// The folder of the threads without a repository.
+    async fn scratch(&self) -> AppResult<PathBuf> {
+        tokio::fs::create_dir_all(&self.scratch)
+            .await
+            .map_err(|_| AppError::new("storage", "Could not create the thread's folder"))?;
+        Ok(self.scratch.clone())
+    }
+
     fn run(&self, session: &str) -> Option<Run> {
         lock(&self.shared.runs).get(session).cloned()
     }
@@ -185,6 +197,10 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn name(&self) -> &'static str {
         "Claude"
+    }
+
+    fn picks_models(&self) -> bool {
+        true
     }
 
     async fn info(&self) -> AppResult<AgentInfo> {
@@ -217,7 +233,12 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     async fn models(&self) -> AppResult<Vec<AgentModel>> {
-        Ok(Vec::new())
+        let mut models = self.models.lock().await;
+        if let Some(models) = &*models {
+            return Ok(models.clone());
+        }
+        let list = models::ask(&self.program, &self.scratch().await?).await?;
+        Ok(models.insert(list).clone())
     }
 
     async fn skills(&self, _directory: Option<&str>) -> AppResult<Vec<AgentSkill>> {
@@ -268,14 +289,7 @@ impl AgentAdapter for ClaudeAdapter {
         }
         let directory = match &attachments.directory {
             Some(directory) => PathBuf::from(directory),
-            None => {
-                tokio::fs::create_dir_all(&self.scratch)
-                    .await
-                    .map_err(|_| {
-                        AppError::new("storage", "Could not create the thread's folder")
-                    })?;
-                self.scratch.clone()
-            }
+            None => self.scratch().await?,
         };
         let (input, inputs) = mpsc::unbounded_channel();
         let (end, ended) = watch::channel(false);

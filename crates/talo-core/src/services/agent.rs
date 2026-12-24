@@ -11,7 +11,7 @@ use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 use crate::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, Answer,
-    EventStream, PromptAttachments, PromptContext,
+    EventStream, MODELS_UNKNOWN, PromptAttachments, PromptContext,
 };
 use crate::database::{Database, ExternalSession};
 use crate::errors::{AppError, AppResult};
@@ -284,8 +284,22 @@ impl AgentService {
     /// The agent of a conversation by the name to show, from its
     /// [`agent_id`](crate::models::Conversation::agent_id); without one, that of new ones.
     pub fn name_of(&self, agent_id: Option<&str>) -> &'static str {
+        self.agent_of(agent_id).name()
+    }
+
+    /// As [`AgentService::name_of`], the id that is stored with each conversation.
+    pub fn id_of(&self, agent_id: Option<&str>) -> &'static str {
+        self.agent_of(agent_id).provider()
+    }
+
+    /// As [`AgentService::name_of`], whether its threads can choose their model.
+    pub fn picks_models(&self, agent_id: Option<&str>) -> bool {
+        self.agent_of(agent_id).picks_models()
+    }
+
+    fn agent_of(&self, agent_id: Option<&str>) -> &Arc<dyn AgentAdapter> {
         let agent = |id| self.adapters.iter().find(|agent| agent.provider() == id);
-        agent_id.and_then(agent).unwrap_or(self.adapter()).name()
+        agent_id.and_then(agent).unwrap_or(self.adapter())
     }
 
     /// Deletes a conversation and its messages, for good; not while its agent works or waits for an
@@ -323,9 +337,16 @@ impl AgentService {
         self.adapter().info().await
     }
 
+    /// The models of the agent of new conversations.
     pub async fn models(&self) -> AppResult<Vec<AgentModel>> {
-        self.adapter().ensure_available().await?;
-        self.adapter().models().await
+        self.models_of(None).await
+    }
+
+    /// The models of an agent, by the id that [`AgentService::name_of`] takes.
+    pub async fn models_of(&self, agent_id: Option<&str>) -> AppResult<Vec<AgentModel>> {
+        let agent = self.agent_of(agent_id);
+        agent.ensure_available().await?;
+        agent.models().await
     }
 
     pub async fn skills(&self, directory: Option<String>) -> AppResult<Vec<AgentSkill>> {
@@ -527,15 +548,21 @@ impl AgentService {
             PromptAttachments::default()
         };
         if let Some(choice) = model {
-            let models = adapter.models().await?;
-            if !models.iter().any(|available| {
+            let offered = |available: &AgentModel| {
                 available.provider_id == choice.provider_id
                     && available.model_id == choice.model_id
                     && choice
                         .variant
                         .as_ref()
                         .is_none_or(|variant| available.variants.contains(variant))
-            }) {
+            };
+            let gone = match adapter.models().await {
+                Ok(models) => !models.iter().any(offered),
+                // The agent itself says if it does not have it.
+                Err(error) if error.kind == MODELS_UNKNOWN => false,
+                Err(error) => return Err(error),
+            };
+            if gone {
                 return Err(AppError::new(
                     "validation",
                     format!("Selected {} model is no longer available", adapter.name()),

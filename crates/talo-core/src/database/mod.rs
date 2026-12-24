@@ -10,9 +10,11 @@ use rusqlite::{
 };
 use uuid::Uuid;
 
+use crate::agents::AgentModelChoice;
 use crate::errors::{AppError, AppResult};
 use crate::models::{
-    Conversation, Message, MessageRole, MessageStatus, Placement, Project, RunResult,
+    Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
+    RunResult,
 };
 
 pub(crate) use turns::{StoredTurn, TurnChanges, TurnRow};
@@ -24,7 +26,7 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
@@ -33,6 +35,7 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("migrations/006_seen_results.sql"),
     include_str!("migrations/007_organized_threads.sql"),
     include_str!("migrations/008_saved_turns.sql"),
+    include_str!("migrations/009_chosen_model.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
@@ -257,25 +260,41 @@ impl Database {
         repository_path: Option<&str>,
         branch: Option<&str>,
     ) -> AppResult<Conversation> {
+        let new = NewConversation {
+            project_id: project_id.map(str::to_owned),
+            title: title.to_owned(),
+            repository_path: repository_path.map(str::to_owned),
+            ..NewConversation::default()
+        };
+        self.insert_conversation(new, branch)
+    }
+
+    pub fn insert_conversation(
+        &self,
+        new: NewConversation,
+        branch: Option<&str>,
+    ) -> AppResult<Conversation> {
         let now = timestamp();
         let conversation = Conversation {
             id: Uuid::new_v4().to_string(),
-            project_id: project_id.map(str::to_owned),
-            title: title.to_owned(),
+            project_id: new.project_id,
+            title: new.title,
             created_at: now.clone(),
             updated_at: now,
             last_provider_id: None,
             last_model_id: None,
-            repository_path: repository_path.map(str::to_owned),
+            repository_path: new.repository_path,
             branch: branch.map(str::to_owned),
             agent_id: None,
             unseen: None,
             pinned_at: None,
             settled_at: None,
+            model: new.model,
         };
+        let model = conversation.model.as_ref();
         self.connect()?
             .execute(
-                "INSERT INTO conversations (id, project_id, title, created_at, updated_at, repository_path, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO conversations (id, project_id, title, created_at, updated_at, repository_path, branch, chosen_provider_id, chosen_model_id, chosen_effort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     conversation.id,
                     conversation.project_id,
@@ -283,7 +302,10 @@ impl Database {
                     conversation.created_at,
                     conversation.updated_at,
                     conversation.repository_path,
-                    conversation.branch
+                    conversation.branch,
+                    model.map(|model| &model.provider_id),
+                    model.map(|model| &model.model_id),
+                    model.and_then(|model| model.variant.as_ref()),
                 ],
             )
             .map_err(sql_error)?;
@@ -331,6 +353,28 @@ impl Database {
         self.get_conversation(id)
     }
 
+    /// It is not activity: `updated_at` stays.
+    pub fn choose_model(&self, id: &str, model: Option<&AgentModelChoice>) -> AppResult<()> {
+        let changed = self
+            .connect()?
+            .execute(
+                "UPDATE conversations SET chosen_provider_id = ?2, chosen_model_id = ?3, \
+                    chosen_effort = ?4 WHERE id = ?1",
+                params![
+                    id,
+                    model.map(|model| &model.provider_id),
+                    model.map(|model| &model.model_id),
+                    model.and_then(|model| model.variant.as_ref()),
+                ],
+            )
+            .map_err(sql_error)?;
+        if changed == 0 {
+            return Err(not_found("Thread"));
+        }
+        Ok(())
+    }
+
+    /// The one that answered last.
     pub fn set_conversation_model(
         &self,
         id: &str,
@@ -575,6 +619,9 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
 }
 
 fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
+    let provider: Option<String> = row.get("chosen_provider_id")?;
+    let model: Option<String> = row.get("chosen_model_id")?;
+    let variant = row.get("chosen_effort")?;
     Ok(Conversation {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -594,6 +641,13 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         // After `seen_sequence` (9), which only `result` needs.
         pinned_at: row.get(10)?,
         settled_at: row.get(11)?,
+        model: provider
+            .zip(model)
+            .map(|(provider_id, model_id)| AgentModelChoice {
+                provider_id,
+                model_id,
+                variant,
+            }),
     })
 }
 

@@ -182,6 +182,11 @@ and uses dark. The colors, the state colors
   scrolls. Its round button sends, with text; while a reply runs it is red and stops it, also with
   text written. Esc stops the reply only when the field is empty (spaces do not count), so typing
   the next message cannot stop it by accident.
+- **Model and effort** ([#33](https://github.com/imleticio/agent-deck/issues/33)): under the message
+  field, `Claude default` opens a menu with a search and the models that your Claude Code gives. With a
+  model that has levels, `Default effort` is next to it. They are the thread's own, also after a restart,
+  and count from its next message; a new thread starts with the last ones chosen. With `Claude default`
+  no `--model` nor `--effort` is passed. If the models cannot be loaded, the menu says so, with `Retry`.
 - **Claude Code** ([#25](https://github.com/imleticio/agent-deck/issues/25)): each message runs your
   `claude` command in the chat's repo folder (or `<data_dir>/scratch` without one) and goes on with
   the chat's session, also after a restart. It uses the CLI's own sign-in; the app neither reads nor
@@ -314,6 +319,8 @@ and uses dark. The colors, the state colors
 | Cmd+, | anywhere | opens or closes Settings |
 | Cmd+Shift+S | an open thread (not a focused terminal) | settles it |
 | Cmd+Shift+P | an open thread (not a focused terminal) | pins it, or unpins it |
+| Cmd+Shift+M | anywhere (not a focused terminal) | opens or closes the models of the thread |
+| ↑, ↓, Enter, Esc | an open menu | moves, chooses, closes it; that Esc does not stop the reply |
 | Cmd+C | terminal | copies the selection (without one, nothing) |
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
@@ -330,7 +337,12 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 
 ## Known limits
 
-- No model, effort or permission level picker, no "always allow", no plan mode, and no work in the background between messages.
+- The models are asked for once: if you update Claude Code, restart the app to see the new ones. A thread
+  with a chosen model of a version that does not have it says so when you send.
+- Going back to `Claude default` in a thread that already answered goes on with the model it had: without
+  `--model`, Claude Code 2.1.352 keeps the one of the session.
+- Threads of OpenCode cannot choose their model ([#49](https://github.com/imleticio/agent-deck/issues/49)).
+- No permission level picker, no "always allow", no plan mode, and no work in the background between messages.
 - The project's own Claude settings apply, as in the CLI: what its `permissions` allow does not ask,
   and its hooks run.
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
@@ -381,7 +393,7 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/rename.rs`, `tests/delete.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/choices.rs`, `tests/rename.rs`, `tests/delete.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. `tests/bundle_script.rs` runs `scripts/bundle-macos.sh` with a `cargo` that does not build, and
 `tests/menu_bar.rs` presses the keys of the real menu bar, without a window. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
@@ -389,7 +401,7 @@ drawing of the terminal are checked by hand.
 ## Out of scope
 
 Talo's title-bar glow, the composer's backdrop blur, and the haze transitions (#20), and the other parts of #15's out of scope; creating, renaming or deleting projects;
-model picker, skills, file mentions and the GitHub panel;
+skills, file mentions and the GitHub panel;
 switching branches; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications
 ([#9](https://github.com/imleticio/agent-deck/issues/9)).

@@ -2,12 +2,14 @@
 //! where it shows and its two opacities, and the window's look (HU #26), kept in
 //! `<data_dir>/preferences.json`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use talo_core::agents::AgentModelChoice;
 
 /// Highest opacity of either slider (Talo's `MAX_CHAT_BACKGROUND_OPACITY`).
 pub const MAX_OPACITY: u8 = 70;
@@ -61,7 +63,7 @@ impl fmt::Display for Scope {
 }
 
 /// The preferences as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity", "haze",
-/// "translucentWindow", "sidebarWidth", "sidebarVisible"}`.
+/// "translucentWindow", "sidebarWidth", "sidebarVisible"}`, and `"lastModels"` if there is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
     /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
@@ -79,6 +81,9 @@ pub struct Preference {
     /// The sidebar's last valid width ([`SIDEBAR_WIDTH`] at first), kept while it is hidden.
     pub sidebar_width: u16,
     pub sidebar_visible: bool,
+    /// The model chosen last for a thread of each agent, by its id, with its effort: the next thread
+    /// starts with it. None: the agent's own (HU #33).
+    pub last_models: BTreeMap<String, AgentModelChoice>,
 }
 
 impl Default for Preference {
@@ -92,6 +97,7 @@ impl Default for Preference {
             translucent: false,
             sidebar_width: SIDEBAR_WIDTH,
             sidebar_visible: true,
+            last_models: BTreeMap::new(),
         }
     }
 }
@@ -156,6 +162,16 @@ pub fn load(data_dir: &Path) -> Preference {
             .get("sidebarVisible")
             .and_then(Value::as_bool)
             .unwrap_or(defaults.sidebar_visible),
+        last_models: stored
+            .get("lastModels")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(agent, model)| {
+                let model = serde_json::from_value(model.clone()).ok()?;
+                Some((agent.clone(), model))
+            })
+            .collect(),
     }
 }
 
@@ -163,8 +179,8 @@ pub fn load(data_dir: &Path) -> Preference {
 /// rename over `preferences.json`, so a reader never sees half a file. One line, keys in
 /// [`Preference`]'s order.
 pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
-    let json = format!(
-        r#"{{"imagePath":{},"scope":"{}","emptyOpacity":{},"sessionOpacity":{},"haze":{},"translucentWindow":{},"sidebarWidth":{},"sidebarVisible":{}}}"#,
+    let mut json = format!(
+        r#"{{"imagePath":{},"scope":"{}","emptyOpacity":{},"sessionOpacity":{},"haze":{},"translucentWindow":{},"sidebarWidth":{},"sidebarVisible":{}"#,
         Value::from(preference.image_path.clone()),
         preference.scope.key(),
         preference.empty_opacity,
@@ -174,6 +190,11 @@ pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
         preference.sidebar_width,
         preference.sidebar_visible,
     );
+    if !preference.last_models.is_empty() {
+        let models = serde_json::to_string(&preference.last_models)?;
+        json.push_str(&format!(r#","lastModels":{models}"#));
+    }
+    json.push('}');
     let temporary = data_dir.join(format!("{FILE}.tmp"));
     fs::write(&temporary, json)?;
     fs::rename(&temporary, path(data_dir))

@@ -552,7 +552,15 @@ fn everything(connection: &Connection) -> Vec<String> {
     for table in ["projects", "conversations", "external_sessions", "messages"] {
         let query = format!("SELECT * FROM {table} ORDER BY id");
         let mut statement = connection.prepare(&query).unwrap();
-        let columns = statement.column_count();
+        // The later versions add their columns at the end.
+        let columns = match table {
+            "conversations" => statement
+                .column_names()
+                .iter()
+                .position(|name| *name == "chosen_provider_id")
+                .unwrap_or(statement.column_count()),
+            _ => statement.column_count(),
+        };
         let read = statement.query_map([], |row| {
             (0..columns)
                 .map(|column| row.get::<_, rusqlite::types::Value>(column))
@@ -595,7 +603,7 @@ async fn ca3_a_version_7_database_keeps_everything_and_its_replies_have_no_turn(
     let mut app = open(data);
     for _ in 0..2 {
         assert_eq!(everything(&app.sqlite()), before);
-        assert_eq!(app.count("PRAGMA user_version"), 8);
+        assert_eq!(app.count("PRAGMA user_version"), 9);
         for (id, messages) in [(thread, 4), (other, 2)] {
             let snapshot = app.read(&id.to_string()).await;
             assert_eq!(snapshot.messages.len(), messages);
@@ -643,7 +651,7 @@ async fn ca3_every_older_version_opens() {
         }
         drop(connection);
         let app = open(data).restart();
-        assert_eq!(app.count("PRAGMA user_version"), 8, "from {version}");
+        assert_eq!(app.count("PRAGMA user_version"), 9, "from {version}");
         if version > 0 {
             let thread = app.read(&id).await;
             assert_eq!(thread.messages[0].content, "hi", "from {version}");

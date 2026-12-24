@@ -119,6 +119,18 @@ message sent in it puts it back, with everything before as seen. None of this is
 session. It fails with `busy` while the agent works or waits for an answer. A message on its way
 either began before, and the thread stays, or fails without reaching the agent.
 
+## Models
+
+`core.agents().models_of(agent)` gives the models of an agent that `picks_models`, today Claude Code:
+the ones in its answer to `initialize`, asked for once with a `claude` that gets no message, runs none
+of the user's hooks and MCP servers, and leaves no session. If it does not give them the error is
+`models_unknown`, and the next call asks again.
+
+`core.choose_model(id, choice)` stores the model and the effort of a thread (`Conversation::model`,
+schema version 9; `last_model_id` is the one that answered), and `core.create` starts one with it.
+Each message is sent with the choice that it gets; one that the list does not have is not sent
+(`Selected Claude model is no longer available`).
+
 ## Data folder
 
 `Core::initialize` marks every streaming reply as interrupted, so only one process at a time may

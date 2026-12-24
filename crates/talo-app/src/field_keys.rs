@@ -5,18 +5,51 @@ use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, keyboard};
 
-struct FieldKeys<'a, Message>(Element<'a, Message>);
+struct FieldKeys<'a, Message> {
+    field: Element<'a, Message>,
+    /// The events it does not get.
+    passes: fn(&Event) -> bool,
+}
 
 /// `field`, that only gets the Cmd shortcuts that are its own; the others go on to
 /// [`shortcut`](crate::shortcut).
 pub(crate) fn field_keys<'a, Message: 'a>(
     field: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    Element::new(FieldKeys(field.into()))
+    Element::new(FieldKeys {
+        field: field.into(),
+        passes: is_not_its_own,
+    })
+}
+
+/// The message field, which does not repeat Enter nor Esc: held, the key that closed a menu over it
+/// would then send its text or stop the agent.
+pub(crate) fn message_field<'a, Message: 'a>(
+    field: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(FieldKeys {
+        field: field.into(),
+        passes: is_repeated,
+    })
+}
+
+fn is_repeated(event: &Event) -> bool {
+    use keyboard::key::Named;
+    let Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Named(key),
+        modifiers,
+        repeat: true,
+        ..
+    }) = event
+    else {
+        return false;
+    };
+    // Shift+Enter breaks the line.
+    *key == Named::Escape || (*key == Named::Enter && !modifiers.shift())
 }
 
 /// A letter with Cmd that does not select, copy, cut or paste.
-fn is_not_its_own(event: &Event) -> bool {
+pub(crate) fn is_not_its_own(event: &Event) -> bool {
     let Event::Keyboard(keyboard::Event::KeyPressed {
         key,
         physical_key,
@@ -43,8 +76,8 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if !is_not_its_own(event) {
-            self.0.as_widget_mut().update(
+        if !(self.passes)(event) {
+            self.field.as_widget_mut().update(
                 tree, event, layout, cursor, renderer, clipboard, shell, viewport,
             );
         }
@@ -53,27 +86,27 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
     // The rest is the field's.
 
     fn size(&self) -> Size<Length> {
-        self.0.as_widget().size()
+        self.field.as_widget().size()
     }
 
     fn size_hint(&self) -> Size<Length> {
-        self.0.as_widget().size_hint()
+        self.field.as_widget().size_hint()
     }
 
     fn tag(&self) -> tree::Tag {
-        self.0.as_widget().tag()
+        self.field.as_widget().tag()
     }
 
     fn state(&self) -> tree::State {
-        self.0.as_widget().state()
+        self.field.as_widget().state()
     }
 
     fn children(&self) -> Vec<Tree> {
-        self.0.as_widget().children()
+        self.field.as_widget().children()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        self.0.as_widget().diff(tree);
+        self.field.as_widget().diff(tree);
     }
 
     fn layout(
@@ -82,7 +115,7 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.0.as_widget_mut().layout(tree, renderer, limits)
+        self.field.as_widget_mut().layout(tree, renderer, limits)
     }
 
     fn operate(
@@ -92,7 +125,7 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.0.as_widget_mut().operate(tree, layout, renderer, operation);
+        self.field.as_widget_mut().operate(tree, layout, renderer, operation);
     }
 
     fn draw(
@@ -105,7 +138,7 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let field = self.0.as_widget();
+        let field = self.field.as_widget();
         field.draw(tree, renderer, theme, style, layout, cursor, viewport);
     }
 
@@ -117,7 +150,7 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        let field = self.0.as_widget();
+        let field = self.field.as_widget();
         field.mouse_interaction(tree, layout, cursor, viewport, renderer)
     }
 
@@ -129,7 +162,7 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
-        let field = self.0.as_widget_mut();
+        let field = self.field.as_widget_mut();
         field.overlay(tree, layout, renderer, viewport, translation)
     }
 }

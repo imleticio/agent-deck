@@ -6,13 +6,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::agents::AgentAdapter;
 use crate::agents::claude::ClaudeAdapter;
 use crate::agents::opencode::{self, OpenCodeAdapter};
+use crate::agents::{AgentAdapter, AgentModelChoice};
 use crate::database::Database;
 use crate::errors::{AppError, AppResult};
 use crate::git;
-use crate::models::{Conversation, Message, MessageRole, MessageStatus, Placement, Project};
+use crate::models::{
+    Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
+};
 use crate::services::agent::AgentService;
 use crate::services::{chat_background, persistence};
 
@@ -132,7 +134,18 @@ impl Core {
         title: String,
         repository_path: Option<String>,
     ) -> AppResult<Conversation> {
-        let repository = match repository_path {
+        self.create(NewConversation {
+            project_id,
+            title,
+            repository_path,
+            ..NewConversation::default()
+        })
+        .await
+    }
+
+    /// As [`Core::create_conversation`], with everything a new one can have.
+    pub async fn create(&self, mut new: NewConversation) -> AppResult<Conversation> {
+        let repository = match new.repository_path.take() {
             Some(path) => Some(
                 git::git_repository(path)
                     .await
@@ -141,15 +154,11 @@ impl Core {
             None => None,
         };
         self.run(move |db| {
-            persistence::create_conversation_with_repository(
-                &db,
-                project_id,
-                title,
-                repository.as_ref().map(|repo| repo.path.as_str()),
-                repository
-                    .as_ref()
-                    .map(|repo| repo.branch.as_deref().unwrap_or(&repo.revision)),
-            )
+            let branch = repository
+                .as_ref()
+                .map(|repo| repo.branch.clone().unwrap_or_else(|| repo.revision.clone()));
+            new.repository_path = repository.map(|repo| repo.path);
+            persistence::insert_conversation(&db, new, branch.as_deref())
         })
         .await
     }
@@ -175,6 +184,18 @@ impl Core {
         title: String,
     ) -> AppResult<Conversation> {
         self.run(move |db| persistence::rename_conversation(&db, conversation_id, title))
+            .await
+    }
+
+    /// The model and effort of the thread's messages from now on (`None`: the agent's own); one on its
+    /// way keeps its own, since each is sent with its model
+    /// ([`AgentService::send_with_context`]). It does not count as activity.
+    pub async fn choose_model(
+        &self,
+        conversation_id: String,
+        model: Option<AgentModelChoice>,
+    ) -> AppResult<()> {
+        self.run(move |db| persistence::choose_model(&db, conversation_id, model))
             .await
     }
 

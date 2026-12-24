@@ -335,6 +335,38 @@ pub fn row_action(
     }
 }
 
+/// A menu over the window: `card`, bordered.
+pub fn menu(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(p.card.into()),
+        border: border::rounded(RADIUS).width(1).color(over(p.card, p.border)),
+        ..container::Style::default()
+    }
+}
+
+/// An option of a [`menu`], on `accent` when the keyboard or the mouse is on it.
+pub fn menu_item(
+    p: &'static Palette,
+    marked: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if marked {
+            Some(over(p.card, p.accent).into())
+        } else {
+            hovered.then(|| mix(p.card, p.accent, 0.5).into())
+        };
+        button::Style {
+            background,
+            text_color: p.foreground,
+            border: border::rounded(crate::theme::RADIUS_MD),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// A text button on the chat (the draft's repository control): no background, `muted-foreground`,
 /// `foreground` on hover (Talo's `text-muted-foreground hover:text-foreground`).
 pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
