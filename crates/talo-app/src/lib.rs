@@ -52,6 +52,7 @@ mod occlusion;
 pub mod organize;
 pub mod popover;
 pub mod paste_dialog;
+mod plain_svg;
 pub mod project_tile;
 pub mod projects;
 pub mod reading;

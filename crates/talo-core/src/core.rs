@@ -179,7 +179,8 @@ impl Core {
         .await
     }
 
-    /// As [`Core::create_conversation`], with everything a new one can have.
+    /// As [`Core::create_conversation`], with everything a new one can have. Without a project, it is in
+    /// the one of its repository, if there is one.
     pub async fn create(&self, mut new: NewConversation) -> AppResult<Conversation> {
         let repository = match new.repository_path.take() {
             Some(path) => Some(
@@ -189,6 +190,11 @@ impl Core {
             ),
             None => None,
         };
+        if let (None, Some(repository)) = (&new.project_id, &repository) {
+            // It is a thread all the same if git does not say.
+            let project = self.project_of(PathBuf::from(&repository.path)).await;
+            new.project_id = project.ok().flatten().map(|project| project.id);
+        }
         self.run(move |db| {
             let branch = repository
                 .as_ref()

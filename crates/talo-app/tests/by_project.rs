@@ -663,28 +663,29 @@ async fn ca6_a_slow_worktree_is_asked_once_at_a_time_and_the_others_go_on() {
 
     let (place, app, _) = example().await;
     let log = place.root.join("log");
-    let hook = place.root.join("hook");
-    // Git runs it to know what changed in that worktree, and waits for it.
+    let filter = place.root.join("filter");
+    // Git runs it to know if a file of that worktree is the same, and waits for it.
     let script = format!(
-        "#!/bin/sh\necho start >> '{0}'\nsleep 3\necho end >> '{0}'\nexit 1\n",
+        "#!/bin/sh\necho start >> '{0}'\nsleep 3\necho end >> '{0}'\ncat\n",
         log.display()
     );
-    fs::write(&hook, script).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    git(
-        &place.root.join("dev/api"),
-        &["config", "extensions.worktreeConfig", "true"],
-    );
+    fs::write(&filter, script).unwrap();
+    fs::set_permissions(&filter, fs::Permissions::from_mode(0o755)).unwrap();
     let slow = place.root.join(LOGIN);
+    fs::write(slow.join("slow.txt"), "a").unwrap();
+    git(&slow, &["add", "slow.txt"]);
+    git(&slow, &["commit", "-q", "-m", "slow"]);
     git(
         &slow,
-        &[
-            "config",
-            "--worktree",
-            "core.fsmonitor",
-            hook.to_str().unwrap(),
-        ],
+        &["config", "filter.slow.clean", filter.to_str().unwrap()],
     );
+    fs::write(
+        place.root.join("dev/api/.git/info/attributes"),
+        "slow.txt filter=slow\n",
+    )
+    .unwrap();
+    // The same, written later.
+    fs::write(slow.join("slow.txt"), "a").unwrap();
 
     let begin = Instant::now();
     let slow = tokio::spawn(async move {

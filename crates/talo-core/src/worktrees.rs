@@ -66,9 +66,13 @@ pub async fn worktrees_within(folder: &Path, limit: Duration) -> AppResult<Vec<W
     ];
     let places = git(folder, &places, limit).await?;
     let list = git(folder, &["worktree", "list", "--porcelain"], limit).await?;
+    let main = match submodule_data(&places, &list) {
+        Some(data) => checkout_of(data, limit).await?,
+        None => None,
+    };
     let folder = folder.to_owned();
     // It looks at the disk, which may be slow too.
-    tokio::task::spawn_blocking(move || arrange(&folder, &places, &list))
+    tokio::task::spawn_blocking(move || arrange(&folder, &places, &list, main))
         .await
         .map_err(|error| git_error(error.to_string()))?
 }
@@ -81,10 +85,15 @@ pub async fn look(folder: &Path) -> AppResult<Vec<Worktree>> {
 }
 
 /// How many files of the worktree `folder` were changed or are not tracked. Waits for its turn, as
-/// [`look`].
+/// [`look`]. What is changed inside a submodule does not count: git would be started in it, without
+/// what [`git`] says to it.
 pub async fn changes(folder: &Path) -> AppResult<usize> {
     let _turn = LOOKS.acquire().await;
-    Ok(parse_status(&git(folder, &STATUS, LIMIT).await?)?.len())
+    let ask: Vec<_> = STATUS
+        .into_iter()
+        .chain(["--ignore-submodules=dirty"])
+        .collect();
+    Ok(parse_status(&git(folder, &ask, LIMIT).await?)?.len())
 }
 
 /// Lets `time` pass, for who looks again and again.
@@ -100,10 +109,54 @@ pub fn innermost<'a>(
 ) -> Option<usize> {
     let worktrees = worktrees.into_iter().enumerate();
     let around = worktrees.filter(|(_, path)| folder.starts_with(path));
-    around.max_by_key(|(_, path)| path.components().count()).map(|(index, _)| index)
+    around
+        .max_by_key(|(_, path)| path.components().count())
+        .map(|(index, _)| index)
 }
 
-fn arrange(folder: &Path, places: &str, list: &str) -> AppResult<Vec<Worktree>> {
+/// The data of the submodule that `places` and `list` are of, asked in another worktree of it: git lists
+/// that folder as if it were the main checkout.
+fn submodule_data<'a>(places: &'a str, list: &str) -> Option<&'a Path> {
+    let mut places = places.lines().skip(1);
+    let (own, shared) = (places.next()?, places.next()?);
+    let main = parse(list).into_iter().next()?;
+    (own != shared && main.head.is_some() && main.path == Path::new(shared))
+        .then(|| Path::new(shared))
+}
+
+/// Where the main checkout of the submodule with this data is, if it says so. Its files are read apart:
+/// in the repository, git refuses to say it if the checkout was deleted.
+async fn checkout_of(data: &Path, limit: Duration) -> AppResult<Option<PathBuf>> {
+    let read = async |file: &str| {
+        let file = data.join(file).to_string_lossy().into_owned();
+        let ask = [
+            "config",
+            "--file",
+            &file,
+            "--default=",
+            "--get",
+            "core.worktree",
+        ];
+        git(Path::new("/"), &ask, limit).await
+    };
+    // It is in the first one, which may not be there, after `git sparse-checkout`.
+    let own = read("config.worktree").await.unwrap_or_default();
+    let checkout = if own.is_empty() || own == "\n" {
+        read("config").await?
+    } else {
+        own
+    };
+    let checkout = checkout.trim_end_matches('\n');
+    Ok((!checkout.is_empty()).then(|| data.join(checkout)))
+}
+
+/// `submodule`: the main checkout of one, when git does not list it.
+fn arrange(
+    folder: &Path,
+    places: &str,
+    list: &str,
+    submodule: Option<PathBuf>,
+) -> AppResult<Vec<Worktree>> {
     let mut places = places.lines();
     let (Some(root), Some(own), Some(shared)) = (places.next(), places.next(), places.next())
     else {
@@ -116,10 +169,10 @@ fn arrange(folder: &Path, places: &str, list: &str) -> AppResult<Vec<Worktree>> 
         && !main.path.join(".git").exists()
     {
         // The data of a submodule is in another repository, and git takes that for its checkout.
-        if is_main {
-            main.path = root.into();
-        } else {
-            main.head = None;
+        match submodule.filter(|checkout| checkout.join(".git").exists()) {
+            _ if is_main => main.path = root.into(),
+            Some(checkout) => main.path = checkout,
+            None => main.head = None,
         }
     }
     let mut worktrees: Vec<Worktree> = listed
@@ -173,16 +226,20 @@ pub fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-/// What git answers in `folder`. What it starts is ended if the time passes, or if nobody waits.
+/// What git answers in `folder`. What it starts is ended if the time passes, or if nobody waits. Nobody
+/// asked for it, so it runs nothing that the repository says to and downloads nothing. Only the filters
+/// of its files (git-lfs, git-crypt) are left: without them what is the same would seem changed.
 async fn git(folder: &Path, args: &[&str], limit: Duration) -> AppResult<String> {
     // Waiting for the `PATH` is not git's time.
     let mut command = search_path::command("git").await;
     command
         .arg("--no-optional-locks")
+        .args(["-c", "core.fsmonitor=false"])
         .arg("-C")
         .arg(folder)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         // Its errors are read below.
         .env("LC_ALL", "C")
         .stdin(Stdio::null())

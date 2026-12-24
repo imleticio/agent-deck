@@ -115,8 +115,9 @@ and uses dark. The colors, the state colors
     `logo`, `app-icon` or `apple-touch-icon` (`svg`, `png`, `webp`, or an `ico` with a PNG inside) in the
     root, `public`, `static`, `app`, `src/app`, `assets`, `src-tauri/icons` or `.github`. It is read out
     of the window's thread, once, and again if the folder comes back; never from outside the repository,
-    nor over 2 MB (256 KB an `svg`) or 2048 px. One that cannot be read, or longer than twice its
-    height, is as none. The lists of projects have the circle too.
+    nor over 2 MB or 2048 px. An `svg` is read first without drawing it: only plain shapes, gradients
+    and a few clips pass, in 64 KB (`src/plain_svg.rs`), as others could end the app or never finish. One
+    that cannot be read or drawn, or longer than twice its height, is as none. The lists of projects have the circle too.
   - Around it, a ring has the project's most urgent state in its color, folded or not, and the state is
     written on the right too. The blue one of a project at work turns, only while it can be seen, and is
     still with "Reduce motion" on (read at launch and when the window gets the focus). Without anything
@@ -128,7 +129,9 @@ and uses dark. The colors, the state colors
     count these.
   - What git says is looked at every 2 seconds or so, only for the unfolded projects and while the
     sidebar is there and some of the window can be seen (not minimized, hidden or wholly covered), four
-    questions at a time and never two of the same worktree. Git takes no lock that an agent may need.
+    questions at a time and never two of the same worktree. Git takes no lock that an agent may need,
+    downloads nothing and runs nothing that the repository says to, but the filters of its files (git-lfs).
+    What is changed inside a submodule does not count.
 - <a id="threads-in-the-sidebar"></a>**Threads in the sidebar**
   ([#6](https://github.com/imleticio/agent-deck/issues/6)): each row has the title and, on
   its right, one state in its color; under them, its project, or the repo's folder without one, and the branch

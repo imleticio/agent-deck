@@ -151,6 +151,41 @@ async fn ca1_a_submodule_is_its_own_project_and_a_bare_repository_uses_a_checkou
     );
 }
 
+/// Git says where the data of a submodule is, and not its main checkout.
+#[tokio::test]
+async fn ca1_a_submodule_added_by_another_worktree_is_its_main_checkout() {
+    let place = place();
+    repository(&place.root.join("dev/lib"));
+    let lib = place.root.join("dev/lib");
+    let api = place.root.join("dev/api");
+    git(
+        &api,
+        &["submodule", "add", "-q", lib.to_str().unwrap(), "lib"],
+    );
+    let fix = place.root.join("dev/lib-fix");
+    git(
+        &api.join("lib"),
+        &["worktree", "add", "-q", fix.to_str().unwrap(), "-b", "fix"],
+    );
+
+    let project = added(place.add("dev/lib-fix").await);
+    assert_eq!(project.root_path.as_deref(), api.join("lib").to_str());
+    assert_eq!(existing(place.add("dev/api/lib").await).id, project.id);
+
+    let paths = async || -> Vec<_> {
+        let listed = talo_core::worktrees::worktrees(&fix).await.unwrap();
+        let there = listed.into_iter().filter(|worktree| worktree.exists);
+        there.map(|worktree| worktree.path).collect()
+    };
+    assert_eq!(paths().await, [api.join("lib"), fix.clone()]);
+    // It writes that elsewhere after this.
+    git(&api.join("lib"), &["sparse-checkout", "set", "src"]);
+    assert_eq!(paths().await, [api.join("lib"), fix.clone()]);
+    // Without that checkout, the other one is what there is.
+    fs::remove_dir_all(api.join("lib")).unwrap();
+    assert_eq!(paths().await, vec![fix.clone()]);
+}
+
 #[tokio::test]
 async fn ca2_only_a_repository_and_only_once() {
     let place = place();

@@ -9,6 +9,7 @@ use iced::widget::{container, image, text};
 use iced::{Center, Color, ContentFit, Element, Fill};
 use resvg::{tiny_skia, usvg};
 
+use crate::plain_svg::{is_plain, is_within};
 use crate::theme::{Mode, Palette};
 use crate::{Message, semibold, styles};
 
@@ -32,14 +33,11 @@ const FOLDERS: [&str; 8] = [
 const NAMES: [&str; 5] = ["favicon", "icon", "logo", "app-icon", "apple-touch-icon"];
 const KINDS: [&str; 4] = ["svg", "png", "webp", "ico"];
 
-/// The most an icon may take: in the disk, as a drawing and as an image, and its side.
+/// The most an icon may take: in the disk and as an image, and its side. What a drawing may ask for is
+/// in `plain_svg`.
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_DRAWING: usize = 256 * 1024;
 const MAX_SIDE: u32 = 2048;
 const MAX_MEMORY: u64 = 32 * 1024 * 1024;
-
-/// A few lines can ask for a drawing within a drawing without end.
-const MAX_USES: usize = 16;
 
 /// The side it is kept with: three pixels for each point.
 const PIXELS: u32 = 60;
@@ -179,7 +177,8 @@ fn read(path: &Path) -> Option<Art> {
     }
     let is = |kind: &str| path.extension().is_some_and(|extension| extension == kind);
     let picture = if is("svg") {
-        draw(&bytes)?
+        // usvg and resvg do sums with the numbers that it says, and may not expect some of them.
+        std::panic::catch_unwind(|| draw(&bytes)).ok()??
     } else if is("ico") {
         decode(png_in(&bytes)?)?
     } else {
@@ -237,12 +236,11 @@ fn png_in(ico: &[u8]) -> Option<&[u8]> {
         .max_by_key(|png| png.len())
 }
 
-/// A drawing in pixels. It can load nothing: neither a file nor a picture inside it.
+/// A drawing in pixels, if it is a plain one. It can load nothing: neither a file nor a picture inside
+/// it.
 fn draw(svg: &[u8]) -> Option<::image::RgbaImage> {
-    let source = std::str::from_utf8(svg)
-        .ok()
-        .filter(|svg| svg.len() <= MAX_DRAWING)?;
-    if source.matches("<use").count() > MAX_USES || source.contains("<!ENTITY") {
+    let source = std::str::from_utf8(svg).ok()?;
+    if !is_plain(source) {
         return None;
     }
     let options = usvg::Options {
@@ -253,6 +251,9 @@ fn draw(svg: &[u8]) -> Option<::image::RgbaImage> {
         ..Default::default()
     };
     let tree = usvg::Tree::from_str(source, &options).ok()?;
+    if !is_within(&tree) {
+        return None;
+    }
     let size = tree.size();
     let scale = PIXELS as f32 / size.width().max(size.height());
     let side = |length: f32| ((length * scale).round() as u32).max(1);

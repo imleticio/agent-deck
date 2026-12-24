@@ -96,6 +96,154 @@ fn what_is_broken_too_big_or_no_icon_is_left_out() {
     assert!(find(dir.path()).is_some());
 }
 
+fn drawing(inside: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">{inside}<path d="M1 1h8v8H1z"/></svg>"##
+    )
+}
+
+/// Whether a drawing with this in it is taken, which is said soon.
+fn draws(inside: &str) -> bool {
+    let start = std::time::Instant::now();
+    let drawn = has("icon.svg", drawing(inside).as_bytes());
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    drawn
+}
+
+#[test]
+fn a_drawing_within_a_drawing_without_end_is_left_out() {
+    assert!(draws(""));
+    let nested = |levels: usize| "<g>".repeat(levels) + &"</g>".repeat(levels);
+    assert!(draws(&nested(10)));
+    assert!(!draws(&nested(100)));
+    assert!(!draws(&nested(3000)), "it would end the app");
+    assert!(!draws(&"<g>".repeat(20_000)), "not even closed");
+}
+
+#[test]
+fn patterns_in_patterns_are_left_out() {
+    let mut patterns = String::new();
+    for level in 0..10 {
+        let inside = format!(
+            r##"<rect width="9" height="9" fill="url(#p{})"/>"##,
+            level + 1
+        );
+        patterns += &format!(
+            r#"<pattern id="p{level}" width=".1" height=".1">{}</pattern>"#,
+            inside.repeat(10)
+        );
+    }
+    assert!(!draws(&format!(
+        r##"{patterns}<rect width="9" height="9" fill="url(#p0)"/>"##
+    )));
+}
+
+#[test]
+fn what_multiplies_loads_or_hides_is_left_out() {
+    for inside in [
+        r##"<g id="a"><path d="M1 1h1v1z"/></g><s:use href="#a"/>"##,
+        r##"<g id="a"><path d="M1 1h1v1z"/></g><use x:href="#a"/>"##,
+        r#"<s:pattern id="a"/>"#,
+        r#"<mask id="a"/>"#,
+        r#"<filter id="a"/>"#,
+        r#"<marker id="a"/>"#,
+        r#"<image width="9" height="9"/>"#,
+        "<foreignObject/>",
+        "<svg/>",
+        "<text>a</text>",
+        r##"<linearGradient id="b" x:href="a.svg#a"/>"##,
+        r##"<path x:href="#a"/>"##,
+        r##"<path d="M1 1h8" mask="url(#a)"/>"##,
+        r##"<path d="M1 1h8" style="filter:url(#a)"/>"##,
+        r##"<path d="M1 1h8" style="&#109;ask:url(#a)"/>"##,
+        r##"<style>path{marker-end:url(#a)}</style>"##,
+        r##"<style><![CDATA[path{MASK:url(#a)}]]></style>"##,
+        r##"<style>path{clip-path:url(#a)}</style>"##,
+        r##"<style>@import url(a.css);</style>"##,
+        // A million dashes.
+        r#"<path d="M0 0h9" stroke="red" stroke-dasharray=".00001"/>"#,
+        // Clips of clips.
+        r##"<clipPath id="a"><path clip-path="url(#b)" d="M1 1h1v1z"/></clipPath>"##,
+    ] {
+        assert!(!draws(inside), "{inside}");
+    }
+    assert!(!draws(&r##"<g clip-path="url(#a)"/>"##.repeat(100)));
+    assert!(!draws(&"<path/>".repeat(2000)));
+    let entities =
+        r#"<!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>"#;
+    let svg = format!("{entities}{}", drawing("<desc>&b;</desc>"));
+    assert!(!has("icon.svg", svg.as_bytes()));
+}
+
+#[test]
+fn what_is_much_larger_than_the_drawing_is_left_out() {
+    let circle = r#"<circle cx="1" r="1" stroke="red"/>"#;
+    for inside in [
+        r#"<circle r="1e38"/>"#.to_owned(),
+        r#"<path d="M0 0L9-1000000"/>"#.into(),
+        r#"<path d="M0 0L.5.5e30"/>"#.into(),
+        r#"<path d="M0 0L9 9" style="stroke-width:1e30"/>"#.into(),
+        format!(r#"<g transform="scale(1e30)">{circle}</g>"#),
+        // It would take a minute, and each number of it is small.
+        format!(
+            r#"{0}{circle}{1}"#,
+            r#"<g transform="scale(100)">"#.repeat(4),
+            "</g>".repeat(4)
+        ),
+    ] {
+        assert!(!draws(&inside), "{inside}");
+    }
+    // As potrace writes them, and with the names and colors that are like numbers.
+    let potrace = r##"<g transform="translate(0,10) scale(0.001,-0.001)" fill="#99999999"><path id="p1e99" class="c1e99" d="M5120 5e3l-20 1e-9 10.5.5z"/></g>"##;
+    assert!(draws(potrace));
+}
+
+#[test]
+fn an_ordinary_logo_is_drawn() {
+    for inside in [
+        // As design tools write them.
+        r##"<g clip-path="url(#clip0)"><rect width="9" height="9" rx="2" fill="url(#paint0)"/></g>
+            <defs><linearGradient id="paint0" x1="0" y1="0" x2="9" y2="9" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#f0f"/><stop offset="1" stop-color="#00f"/></linearGradient>
+            <clipPath id="clip0"><rect width="9" height="9" fill="white"/></clipPath></defs>"##,
+        r#"<title>Logo &amp; name</title><!-- <use/> --><defs><style>.cls-1{fill:#1b2a49;}</style></defs>
+            <g id="Layer_1" data-name="Layer 1"><path class="cls-1" d="M1,1L9,9z"/></g>"#,
+        r#"<style type="text/css"><![CDATA[ .st0{fill:url(#a);} ]]></style><radialGradient id='a'><stop offset="0"/></radialGradient><circle class="st0" cx="5" cy="5" r="4"/>"#,
+        r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" transform="rotate(4 5 5)"><polyline points="1 1 5 5"/><line x1="1" x2="3"/><polygon points="1 1 5 5 1 5"/><ellipse rx="2" ry="1" style="opacity:.5"/></g>"#,
+    ] {
+        assert!(draws(inside), "{inside}");
+    }
+    // A gradient with the stops of another one, and of so many as fit; and without end.
+    let linked = |gradients: usize, last: usize| -> String {
+        let next = |it: usize| if it + 1 < gradients { it + 1 } else { last };
+        let link = |it| format!(r##"<linearGradient id="a{it}" x:href="#a{}"/>"##, next(it));
+        (0..gradients).map(link).collect::<String>()
+            + r##"<rect width="9" height="9" fill="url(#a0)"/>"##
+    };
+    for (gradients, last) in [(2, 9), (500, 999), (500, 0), (1, 0)] {
+        assert!(draws(&linked(gradients, last)), "{gradients} {last}");
+    }
+    let head = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+    let svg = format!("\u{feff}{head}\n<!-- a > b -->\n{}", drawing(""));
+    assert!(has("icon.svg", svg.as_bytes()));
+}
+
+#[test]
+fn the_most_that_a_drawing_can_ask_for_is_little() {
+    // Wide lines that cross all the others, in as much as fits.
+    let lines: String = (0..15_000).map(|line| ["0 9 ", "9 0 "][line % 2]).collect();
+    let path = format!(
+        r#"<path fill="none" stroke="red" stroke-linejoin="round" stroke-width=".5" d="M0 0 {lines}"/>"#
+    );
+    assert!(draws(&path), "it is as large as it can be");
+    let clip = path.replace("fill=\"none\"", "");
+    let clipped = r##"<g clip-path="url(#a)"><path d="M0 0h9v9z"/></g>"##.repeat(4);
+    assert!(draws(&format!(
+        r#"<clipPath id="a">{clip}</clipPath>{clipped}"#
+    )));
+}
+
 #[cfg(unix)]
 #[test]
 fn nothing_out_of_the_repository_is_read() {

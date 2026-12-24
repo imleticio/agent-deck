@@ -129,16 +129,20 @@ a project from before, whose `root_path` is `None`, and keeps its name. Both say
 project has the repository already, and fail with `not_a_repository` outside of one. In the same
 transaction, the threads without a project whose stored folder is the root of one of the repository's
 worktrees become its own: never by name, and never one that has a project. `core.project_of(folder)`
-finds the project of a folder. `core.delete_project(id)` leaves its threads without a project, and
+finds the project of a folder, and a thread created in a folder without saying a project gets that one. `core.delete_project(id)` leaves its threads without a project, and
 nothing on disk changes.
 
 `worktrees::worktrees(folder)` lists what `git worktree list` does, the main one first, with their
 branch or commit and whether their folder is there. Git runs with `--no-optional-locks`, so it never
-makes an agent's own command fail, and is ended after 15 seconds. Two folders are compared without
+makes an agent's own command fail, and is ended after 15 seconds. It downloads nothing and does not run
+the `core.fsmonitor` of the repository. For a submodule the main one is its own checkout, which git does
+not list. Two folders are compared without
 links (`worktrees::resolved`), and `worktrees::innermost` says which worktree a folder is in.
 
 To look again and again there are `worktrees::look`, the same list, and `worktrees::changes`, how many
 files changed or are not tracked: at most four run at the same time, the others wait for their turn.
+What changed inside a submodule does not count, as that would start git in it with its own settings; the
+clean filters of the files (git-lfs, git-crypt) do run, since without them the count would be wrong.
 
 ## Models
 
