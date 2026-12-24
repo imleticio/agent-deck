@@ -197,17 +197,22 @@ pub struct AgentInfo {
     pub problem: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModel {
     pub provider_id: String,
     pub provider_name: String,
     pub model_id: String,
     pub name: String,
+    /// The levels of effort it takes, in the agent's order; empty if it has none.
     pub variants: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// The kind of the error of an agent that did not give its models: whether one still exists is not
+/// known then.
+pub const MODELS_UNKNOWN: &str = "models_unknown";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModelChoice {
     pub provider_id: String,
@@ -252,8 +257,13 @@ pub trait AgentAdapter: Send + Sync {
     fn limits(&self) -> Option<RunLimits> {
         None
     }
+    /// Whether the user can choose the model of a thread, from [`AgentAdapter::models`].
+    fn picks_models(&self) -> bool {
+        false
+    }
     async fn info(&self) -> AppResult<AgentInfo>;
     async fn ensure_available(&self) -> AppResult<()>;
+    /// Asked for on every message with a chosen model.
     async fn models(&self) -> AppResult<Vec<AgentModel>>;
     async fn skills(&self, directory: Option<&str>) -> AppResult<Vec<AgentSkill>>;
     async fn files(&self, directory: &str, query: &str) -> AppResult<Vec<String>>;

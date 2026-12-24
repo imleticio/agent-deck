@@ -2,6 +2,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agents::AgentModelChoice;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -31,6 +33,18 @@ pub struct Conversation {
     pub pinned_at: Option<String>,
     /// Since when it is settled: put away as done, until a message is sent in it.
     pub settled_at: Option<String>,
+    /// The model its messages go to ([`Core::choose_model`](crate::Core::choose_model)); `None`: the
+    /// agent's own.
+    pub model: Option<AgentModelChoice>,
+}
+
+/// What a new conversation has ([`Core::create`](crate::Core::create)).
+#[derive(Debug, Clone, Default)]
+pub struct NewConversation {
+    pub project_id: Option<String>,
+    pub title: String,
+    pub repository_path: Option<String>,
+    pub model: Option<AgentModelChoice>,
 }
 
 /// Where the user puts a thread in the list ([`Core::place_conversation`](crate::Core::place_conversation)).

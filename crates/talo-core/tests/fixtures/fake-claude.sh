@@ -9,6 +9,23 @@ auth) if [ -e "$here/signed-out" ]; then echo '{"loggedIn": false}'; exit 1; fi
     echo '{"loggedIn": true}'; exit 0 ;;
 esac
 
+# Only asked for its models: after recorded traffic too.
+case "$*" in *disableAllHooks*)
+    echo "$*" >>"$here/asked"
+    [ -e "$here/no-models" ] && exit 1
+    read -r initialize
+    echo '{"type":"system","subtype":"status"}'
+    if [ -e "$here/models" ]; then models=$(cat "$here/models"); else
+        levels='"supportsEffort":true,"supportedEffortLevels":["low","medium","high"]'
+        models="{\"value\":\"default\",\"displayName\":\"Default (recommended)\",$levels},"
+        models="$models{\"value\":\"sonnet\",\"displayName\":\"Sonnet\",$levels},"
+        models="$models{\"value\":\"opus\",\"displayName\":\"Opus\",\"supportsEffort\":true,\"supportedEffortLevels\":[\"low\",\"xhigh\",\"turbo\"]},"
+        models="$models{\"value\":\"claude-haiku-4-5\",\"displayName\":\"Haiku 4.5\"}"
+    fi
+    echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"initialize\",\"response\":{\"commands\":[],\"models\":[$models]}}}"
+    exit 0 ;;
+esac
+
 echo "args $*" >>"$here/log"
 echo "cwd $(pwd -P)" >>"$here/log"
 echo "env ${CLAUDECODE:-none} ${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-none} ${CLAUDE_CODE_TASK_LIST_ID:-none}" >>"$here/log"
