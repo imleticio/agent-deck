@@ -78,18 +78,23 @@ fn read(svg: &str) -> Option<()> {
     let mut open: Vec<&str> = Vec::new();
     let (mut elements, mut clipped, mut css) = (0, 0, 0);
     let mut ended = false;
+    // Whether the CSS of this `<style>` was read.
+    let mut styled = false;
     while !rest.is_empty() {
         let (before, tag) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
         let in_style = open.last().is_some_and(|name| local(name) == "style");
         is_text(before)?;
         if in_style {
             css += before.len();
-            is_css(before)?;
+            is_only_css(before, &mut styled)?;
         } else if open.is_empty() && !before.trim().is_empty() {
             return None;
         }
         if tag.is_empty() {
             break;
+        }
+        if in_style && !["</", "<![CDATA["].iter().any(|next| tag.starts_with(next)) {
+            return None;
         }
         if let Some(comment) = tag.strip_prefix("<!--") {
             rest = comment.split_once("-->")?.1;
@@ -99,7 +104,7 @@ fn read(svg: &str) -> Option<()> {
             let (data, after) = data.split_once("]]>")?;
             if in_style {
                 css += data.len();
-                is_css(data)?;
+                is_only_css(data, &mut styled)?;
             }
             rest = after;
         } else if let Some(close) = tag.strip_prefix("</") {
@@ -114,7 +119,6 @@ fn read(svg: &str) -> Option<()> {
             elements += 1;
             let first = open.is_empty();
             if ended
-                || in_style
                 || first != (name == "svg")
                 || !ELEMENTS.contains(&name)
                 || elements > MAX_ELEMENTS
@@ -140,13 +144,15 @@ fn read(svg: &str) -> Option<()> {
                     "id" | "class" | "version" => {}
                     other => {
                         is_property(other)?;
-                        let is_name = |prefix| attribute.starts_with(prefix);
-                        if !["xmlns", "data-"].into_iter().any(is_name) {
+                        // A prefix may begin like these.
+                        let is_name = attribute == "xmlns" || attribute.starts_with("xmlns:");
+                        if !is_name && !other.starts_with("data-") {
                             has_numbers_within(value)?;
                         }
                     }
                 }
             }
+            styled = false;
             rest = element.rest;
             if element.closed {
                 ended = first;
@@ -176,6 +182,16 @@ fn is_text(text: &str) -> Option<()> {
 fn is_property(name: &str) -> Option<()> {
     let name = name.to_ascii_lowercase();
     (!PROPERTIES.iter().any(|property| name.contains(property))).then_some(())
+}
+
+/// The CSS of a `<style>` is in one piece, maybe between blanks: usvg joins the pieces, and a word in two
+/// would not be seen here.
+fn is_only_css(piece: &str, styled: &mut bool) -> Option<()> {
+    if piece.trim_ascii().is_empty() {
+        return Some(());
+    }
+    (!std::mem::replace(styled, true)).then_some(())?;
+    is_css(piece)
 }
 
 fn is_css(css: &str) -> Option<()> {

@@ -200,6 +200,41 @@ fn what_is_much_larger_than_the_drawing_is_left_out() {
 }
 
 #[test]
+fn what_is_said_in_pieces_or_with_a_prefix_is_left_out() {
+    // usvg joins the pieces; the dashes would take minutes.
+    let line = r#"<path d="M0 0h9" stroke="red"/>"#;
+    for style in [
+        "path{stroke-dash<![CDATA[array]]>:9}",
+        "path{stroke-dash<![CDATA[]]>array:9}",
+        "<![CDATA[path{stroke-dash]]>array:9}",
+        "<![CDATA[path{stroke-dash]]><![CDATA[array:9}]]>",
+        "path{stroke-dash<!-- -->array:9}",
+        "path{stroke-dash<?a?>array:9}",
+        "path{stroke-width:9<![CDATA[9999999]]>}",
+    ] {
+        assert!(!draws(&format!("<style>{style}</style>{line}")), "{style}");
+    }
+    for attribute in [
+        r#"data-s:stroke-width="99999999""#,
+        r#"xmlnss:stroke-width="99999999""#,
+        r#"data-s:stroke-dasharray="9""#,
+        r##"data-s:mask="url(#a)""##,
+    ] {
+        let prefixes = r#"xmlns:data-s="http://www.w3.org/2000/svg" xmlns:xmlnss="http://www.w3.org/2000/svg""#;
+        let inside = format!(r#"<g {prefixes}><path d="M0 0h9" stroke="red" {attribute}/></g>"#);
+        assert!(!draws(&inside), "{attribute}");
+        // Where the size of what is drawn does not tell.
+        let inside =
+            format!(r#"<clipPath id="a" {prefixes}><path d="M0 0h9" {attribute}/></clipPath>"#);
+        assert!(!draws(&inside), "{attribute} in a clip");
+    }
+    // What says nothing of the drawing.
+    let named =
+        r#"<g data-id="99999999" xmlns:a="http://a.com/99999999"><path d="M1 1h1v1z"/></g>"#;
+    assert!(draws(named));
+}
+
+#[test]
 fn an_ordinary_logo_is_drawn() {
     for inside in [
         // As design tools write them.
