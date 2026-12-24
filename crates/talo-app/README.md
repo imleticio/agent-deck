@@ -174,8 +174,8 @@ and uses dark. The colors, the state colors
     a time that can be read the line is `Worked · 1 failed`.
 - **Reading** ([#35](https://github.com/imleticio/agent-deck/issues/35)): a thread opens at its end
   and follows the new text, as it does after sending. Scroll up more than 48 px and what you read
-  stays still; `Jump to latest`, or scrolling back to the end, follows again. `Copy` under a message
-  copies it as written, Markdown included (not while the reply is being written); the one of a code
+  stays still; `Jump to latest`, or scrolling back to the end, follows again. `Copy`, under a
+  message with the pointer on it, copies it as written, Markdown included (not while the reply is being written); the one of a code
   block copies only its code. A click on an `http` or `https` link opens it in the default browser
   (`Could not open the link: <error>` if it cannot); any other one opens nothing and says
   `Only http and https links can be opened.`
@@ -183,8 +183,8 @@ and uses dark. The colors, the state colors
   scrolls. Its round button sends, with text; while a reply runs it is red and stops it, also with
   text written. Esc stops the reply only when the field is empty (spaces do not count), so typing
   the next message cannot stop it by accident.
-- **Model and effort** ([#33](https://github.com/imleticio/agent-deck/issues/33)): under the message
-  field, `Claude default` opens a panel. On its left are a search and the models that your Claude Code
+- **Model and effort** ([#33](https://github.com/imleticio/agent-deck/issues/33)): next to the
+  button that sends, `Claude default` opens a panel. On its left are a search and the models that your Claude Code
   gives, each with Claude's logo and its shortcut; the ones that it calls older are under `Show more`, and a
   search finds them too. On its right, `Reasoning` is a bar that fills up from `Faster` to `Smarter`: click
   or drag it, or press ← and →. It has the levels of the model in use; `Use default` leaves the level to
@@ -194,8 +194,8 @@ and uses dark. The colors, the state colors
 - **Who wrote each reply**: over it, the logo of its agent and the model that wrote it (`Opus 5.5`), also
   after another model is chosen or a restart. It says `Claude` until Claude Code tells the model, and in
   the replies from before this version.
-- **Permission level** ([#34](https://github.com/imleticio/agent-deck/issues/34)): next to them, how
-  much the agent may do without asking:
+- **Permission level** ([#34](https://github.com/imleticio/agent-deck/issues/34)): at the bottom left of
+  the message field, how much the agent may do without asking:
 
   | Level | Does |
   | --- | --- |

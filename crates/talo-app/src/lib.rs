@@ -2665,33 +2665,28 @@ impl App {
         } else {
             body
         };
-        let mut footer = row![].spacing(12).align_y(Center);
         let label = status_label(message.status);
-        if let Some(label) = label {
-            footer = footer.push(text(label).size(12).color(p.muted_foreground));
-        }
+        let label = label.map(|label| text(label).size(12).color(p.muted_foreground));
         // A reply being written is not whole yet.
         let copies =
             message.status != MessageStatus::Streaming && !message.content.trim().is_empty();
-        if copies {
-            if message_layout(message.role) == MessageLayout::Bubble {
-                footer = footer.push(space::horizontal());
-            }
-            footer = footer.push(copy_button(
-                p,
-                CopyKey::Message(index),
-                self.reading.copied(),
-                || message.content.clone(),
-            ));
-        }
         if label.is_none() && !copies {
             return body;
         }
-        column![body, footer].spacing(8).into()
+        // The button has its place under the message, and is seen with the pointer on it.
+        let footer = container(label).height(FOOTER).align_y(Center);
+        let whole = column![body, footer].spacing(4);
+        if !copies {
+            return whole.into();
+        }
+        let copy = copy_button(p, CopyKey::Message(index), self.reading.copied(), || {
+            message.content.clone()
+        });
+        iced::widget::hover(whole, container(copy).align_right(Fill).align_bottom(Fill))
     }
 
-    /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below, the model on
-    /// the left and on the right the round send button, which is a red stop button while the reply runs.
+    /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below, the permission
+    /// level on the left and on the right the model and the round send button, which is a red stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
         let p = self.palette;
         // `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
@@ -2733,7 +2728,7 @@ impl App {
         };
         let action = container(action.padding(0).on_press_maybe(on_press)).id("composer-action");
         let field = container(field_keys::message_field(field)).id("composer-field");
-        container(column![field, row![self.choices_view(), space::horizontal(), action].align_y(Center)].spacing(8))
+        container(column![field, row![self.level_view(), space::horizontal(), self.model_view(), action].spacing(8).align_y(Center)].spacing(8))
             .id("composer")
             .padding(12)
             .width(Fill)
@@ -3464,6 +3459,9 @@ fn nav_button<'a>(
 
 /// Max width of the message column and of the message field.
 pub const CHAT_WIDTH: f32 = 736.0;
+
+/// What goes under a message: its status and its `Copy`.
+const FOOTER: f32 = 20.0;
 
 /// Line height of the 14 px body text, in messages and in the message field.
 const BODY_LINE: f32 = 1.625;

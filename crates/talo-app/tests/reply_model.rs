@@ -60,6 +60,18 @@ async fn each_reply_says_its_model_while_it_runs_and_after_a_restart() {
     let reply = window.visible(Id::new("reply")).unwrap();
     assert_eq!(writer.x, reply.x);
     assert!(writer.y + writer.height <= reply.y, "{writer:?} {reply:?}");
+    // `Copy` is under each message, on the right.
+    let mine = window.visible(Id::new("bubble")).unwrap();
+    let copy = window.visible(Id::new("copy-message")).unwrap();
+    assert!(copy.y >= mine.y + mine.height, "{copy:?} {mine:?}");
+    assert!(copy.x + copy.width <= mine.x + mine.width + 0.5, "{copy:?} {mine:?}");
+    // The level is on the left of the message field; the model, next to the button that sends.
+    let field = window.visible(Id::new("composer")).unwrap();
+    let level = window.visible("Accept edits".to_owned()).unwrap();
+    let model = window.visible("Claude default".to_owned()).unwrap();
+    let send = window.visible(Id::new("composer-action")).unwrap();
+    assert!(level.x < field.center_x() && model.x > field.center_x());
+    assert!(model.x + model.width < send.x, "{model:?} {send:?}");
 }
 
 #[test]

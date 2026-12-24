@@ -686,14 +686,16 @@ impl App {
         }))
     }
 
-    /// The controls, at the bottom left of the message field.
-    pub(crate) fn choices_view(&self) -> Element<'_, Message> {
-        let model = self.model_label().map(|label| (Control::Model, label));
-        let level = self.permission().map(|level| (Control::Permission, level.to_string()));
-        let controls = model.into_iter().chain(level);
-        row(controls.map(|(control, label)| self.control_view(control, label)))
-            .spacing(4)
-            .into()
+    /// The control of the model and its effort, next to the button that sends.
+    pub(crate) fn model_view(&self) -> Option<Element<'_, Message>> {
+        let label = self.model_label()?;
+        Some(self.control_view(Control::Model, label))
+    }
+
+    /// The control of the permission level, at the bottom left of the message field.
+    pub(crate) fn level_view(&self) -> Option<Element<'_, Message>> {
+        let level = self.permission()?;
+        Some(self.control_view(Control::Permission, level.to_string()))
     }
 
     fn control_view(&self, control: Control, label: String) -> Element<'_, Message> {
@@ -701,6 +703,10 @@ impl App {
         // It can do harm without a word, so it is always in sight.
         let warns = control == Control::Permission
             && self.permission() == Some(PermissionLevel::FullAccess);
+        let color = match control {
+            Control::Model => Some(p.foreground),
+            Control::Permission => warns.then_some(p.approval),
+        };
         let mark = (control == Control::Model).then(|| self.mark_view()).flatten();
         // Only a level that was chosen: the model's own needs no words.
         let chosen = self.model().is_some_and(|choice| choice.variant.is_some());
@@ -713,7 +719,7 @@ impl App {
             text(label)
                 .size(12)
                 .wrapping(text::Wrapping::None)
-                .color_maybe(warns.then_some(p.approval)),
+                .color_maybe(color),
             effort,
             icon(Icon::ChevronDown, 12.0, p.muted_foreground),
         ]
