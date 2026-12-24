@@ -9,7 +9,7 @@ publish = false
 [lib]
 name = "talo_app"
 
-# macOS names the menu (`About agent-deck`, `Quit agent-deck`) after the process (HU #29).
+# The app is Talo (`TITLE`, macos/Info.plist). The program keeps the name of the repository.
 [[bin]]
 name = "agent-deck"
 path = "src/main.rs"

@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 
 use tempfile::{TempDir, tempdir};
 
-const APP: &str = "target/release/agent-deck.app";
+const APP: &str = "target/release/Talo.app";
 
 /// What `cargo build` does: it says where the program is, among other things, and that is another
 /// folder if a target is chosen, by this variable or by the user's configuration.
@@ -123,11 +123,11 @@ fn ca1_ca2_the_bundle_is_whole_signed_and_named() {
     assert!(output.status.success(), "{output:?}");
     let printed = String::from_utf8(output.stdout).unwrap();
     assert_eq!(printed.lines().last(), Some(APP));
-    assert_eq!(repository.release(), ["agent-deck", "agent-deck.app"]);
+    assert_eq!(repository.release(), ["Talo.app", "agent-deck"]);
 
     // As `cp -R` to /Applications, without the repository.
     let applications = tempdir().unwrap();
-    let app = applications.path().join("agent-deck.app");
+    let app = applications.path().join("Talo.app");
     let copied = Command::new("/bin/cp")
         .arg("-R")
         .args([&repository.app(), &app])
@@ -137,8 +137,8 @@ fn ca1_ca2_the_bundle_is_whole_signed_and_named() {
 
     for (key, value) in [
         ("CFBundleIdentifier", "app.agent-deck.desktop"),
-        ("CFBundleName", "agent-deck"),
-        ("CFBundleDisplayName", "agent-deck"),
+        ("CFBundleName", "Talo"),
+        ("CFBundleDisplayName", "Talo"),
         ("CFBundleExecutable", "agent-deck"),
         ("CFBundleIconFile", "icon"),
         ("CFBundlePackageType", "APPL"),
@@ -220,7 +220,7 @@ fn ca1_the_program_is_the_one_just_built() {
     bundle();
     fs::remove_file(old).unwrap();
     bundle();
-    assert_eq!(repository.release(), ["agent-deck.app"]);
+    assert_eq!(repository.release(), ["Talo.app"]);
 }
 
 /// Neither one nor several are guessed.
@@ -254,5 +254,5 @@ fn ca1_a_new_bundle_replaces_the_previous_one_only_when_it_is_whole() {
     assert!(repository.bundle().status.success());
     assert!(!mark.exists(), "it is not mixed with the new one");
     assert!(signed(&repository.app()));
-    assert_eq!(repository.release(), ["agent-deck", "agent-deck.app"]);
+    assert_eq!(repository.release(), ["Talo.app", "agent-deck"]);
 }

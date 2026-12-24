@@ -14,27 +14,27 @@ cargo run -p talo-app                                    # your data
 AGENT_DECK_DATA_DIR=/tmp/demo cargo run -p talo-app      # separate data, to try it without touching yours
 ```
 
-The binary is `agent-deck`.
+The app is called Talo. The binary, the bundle identifier and the data folder keep the name
+`agent-deck`.
 
 ### Install it as a Mac app
 
 ([#37](https://github.com/imleticio/agent-deck/issues/37))
 
 ```sh
-scripts/bundle-macos.sh                                  # makes target/release/agent-deck.app
-cp -R target/release/agent-deck.app /Applications/
-open /Applications/agent-deck.app
+scripts/bundle-macos.sh                                  # makes target/release/Talo.app
+cp -R target/release/Talo.app /Applications/
+open /Applications/Talo.app
 ```
 
-To update it, quit it and delete `/Applications/agent-deck.app` before the copy: `cp -R` mixes the new
+To update it, quit it and delete `/Applications/Talo.app` before the copy: `cp -R` mixes the new
 one with the old one. The script needs only Rust and what macOS has, and prints the bundle's path in
 its last line. If anything fails it ends with a code other than 0 and leaves the previous bundle, or
 none. The app does not need the repository afterwards. It uses the same [data folder](#data-folder)
 as `cargo run`, so one of them runs at a time.
 
 It is signed for this Mac only (ad hoc): on another one macOS may block it. The version is the one in
-`Cargo.toml`. In `macos/` are the `Info.plist` and the icon: `icon.svg` is the drawing, made for
-agent-deck, and `scripts/make-icon.sh` makes `icon.icns` from it.
+`Cargo.toml`. In `macos/` are the `Info.plist` and `icon.icns`, the original Talo's icon.
 
 ### Data folder
 
@@ -54,7 +54,7 @@ Your data is in `~/Library/Application Support/agent-deck` on macOS
   a new one starts, without the earlier messages. An OpenCode session is linked from both apps: do
   not go on with the same thread in both.
 - **One process per folder.** A second one brings the first one's window to the front, prints
-  `agent-deck is already running.` and ends with code 0. With another `AGENT_DECK_DATA_DIR` both run.
+  `Talo is already running.` and ends with code 0. With another `AGENT_DECK_DATA_DIR` both run.
 
 ### Variables
 
@@ -274,7 +274,7 @@ and uses dark. The colors, the state colors
   before messages` = `empty`), `Empty thread intensity` and `Thread intensity` (opacities 0–70,
   24 and 14 by default, shown as a percentage of 70) and a preview (`Show thread` / `Show
   empty thread`) drawn with the same haze as the chat. `Translucent window` (off by default)
-  says `Applies after restarting agent-deck`. Every change is written to `<data_dir>/preferences.json` (a
+  says `Applies after restarting Talo`. Every change is written to `<data_dir>/preferences.json` (a
   slider when it is released), off the UI thread,
   e.g. `{"imagePath":"/tmp/talo-demo/backgrounds/haze-….png","scope":"all","emptyOpacity":24,"sessionOpacity":14,"haze":true,"translucentWindow":false,"sidebarWidth":256,"sidebarVisible":true}`
   (a temporary file, then a rename), and read at startup: a missing or invalid file gives the
@@ -296,13 +296,13 @@ and uses dark. The colors, the state colors
   glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
   `min(0.42, empty × 1.25)`; over the glass it stays translucent) and the message field is translucent
   (`background` 18 % in dark, a `foreground` 16 % border, the placeholder in `foreground` 94 %).
-- **Menu bar** ([#37](https://github.com/imleticio/agent-deck/issues/37), macOS): `agent-deck`
-  (`About agent-deck` with the version, `Settings…`, `Hide agent-deck`, `Hide Others`, `Show All`,
-  `Quit agent-deck`), `File` (`New Thread`, `Close Window`), `View` (`Toggle Sidebar`,
+- **Menu bar** ([#37](https://github.com/imleticio/agent-deck/issues/37), macOS): `Talo`
+  (`About Talo` with the version, `Settings…`, `Hide Talo`, `Hide Others`, `Show All`,
+  `Quit Talo`), `File` (`New Thread`, `Close Window`), `View` (`Toggle Sidebar`,
   `Toggle Terminal`) and `Window` (`Minimize`, `Zoom`). Each item does what its button or shortcut
   does: `Settings…` also closes Settings, and with a question open they do nothing behind it. macOS
   gives their keys to the menu and not to the window, so each press acts once. While a file dialog is
-  in front only `About agent-deck`, `Quit agent-deck` and macOS's own items work.
+  in front only `About Talo`, `Quit Talo` and macOS's own items work.
 - **Where commands are found** (#37): opened from its bundle, the app asks your login shell for its
   `PATH` once per start, as a new terminal would, and looks there for `claude`, `opencode`, `gh` and
   `git`; what the agent runs gets it too. The window does not wait for it, the agent's check and any
@@ -314,7 +314,7 @@ and uses dark. The colors, the state colors
   plus the least the chat needs.
 - **Closing** (#28): the window's close button and Cmd+Q (also `Quit` in the menu or the Dock) ask
   first if agents are running or wait for an approval: `2 agents are still working`,
-  `Closing agent-deck stops them. Replies so far are kept.`, `Cancel` (or Esc) and `Stop and Close`,
+  `Closing Talo stops them. Replies so far are kept.`, `Cancel` (or Esc) and `Stop and Close`,
   which stops them all, at most 10 seconds before it ends them by force, and leaves each reply
   `Interrupted` with its text; a message its agent had not taken yet is kept too. If the last agent
   ends while it asks, the app closes, unless it failed and gave its message back. A pending

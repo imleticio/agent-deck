@@ -135,7 +135,7 @@ mod macos {
         press(&app, "k", false);
         assert!(told(&mut chosen).is_empty());
 
-        // `About agent-deck` opens one of these: the shortcuts are still the app's.
+        // `About Talo` opens one of these: the shortcuts are still the app's.
         in_front(NSPanel::new(main_thread).into_super());
         for (letter, message) in KEYS {
             press(&app, letter, false);

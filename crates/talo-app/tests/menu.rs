@@ -53,17 +53,17 @@ fn ca5_the_menus_their_items_and_their_keys() {
         .collect();
     let expected: [(&str, &[&str]); 4] = [
         (
-            "agent-deck",
+            "Talo",
             &[
-                "About agent-deck",
+                "About Talo",
                 "-",
                 "Settings… | Cmd+,",
                 "-",
-                "Hide agent-deck | Cmd+h",
+                "Hide Talo | Cmd+h",
                 "Hide Others | Option+Cmd+h",
                 "Show All",
                 "-",
-                "Quit agent-deck | Cmd+q",
+                "Quit Talo | Cmd+q",
             ],
         ),
         ("File", &["New Thread | Cmd+n", "Close Window"]),

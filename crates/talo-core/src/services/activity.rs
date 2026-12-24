@@ -38,7 +38,7 @@ const EXPIRED: &str = "Expired";
 
 /// What a row that this version cannot read says, and why, when it is open.
 const UNKNOWN: &str = "Unknown activity";
-const UNKNOWN_DETAIL: &str = "Damaged, or saved by another version of agent-deck";
+const UNKNOWN_DETAIL: &str = "Damaged, or saved by another version of Talo";
 
 /// The longest answer that a row says in its note; a longer one is cut with its question.
 const MAX_ANSWER_NOTE: usize = 40;

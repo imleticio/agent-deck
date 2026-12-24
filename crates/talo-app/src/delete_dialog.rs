@@ -24,7 +24,7 @@ pub fn title(thread: &str) -> String {
 /// What is deleted and what is not; `agent` is the thread's.
 pub fn body(agent: &str) -> String {
     format!(
-        "Its messages are deleted from agent-deck and cannot be recovered. Your files, branches \
+        "Its messages are deleted from Talo and cannot be recovered. Your files, branches \
          and {agent}'s own session stay on this Mac."
     )
 }

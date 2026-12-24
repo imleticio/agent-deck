@@ -65,7 +65,7 @@ pub use requests::Approval;
 pub mod theme;
 
 /// The window's title.
-pub const TITLE: &str = "agent-deck";
+pub const TITLE: &str = "Talo";
 
 /// Data directory: `AGENT_DECK_DATA_DIR` when set (pass its `std::env::var_os`), else talo-core's
 /// [`default_data_dir`](talo_core::default_data_dir), agent-deck's own.
@@ -2585,7 +2585,7 @@ impl App {
         let page = column![
             text("Appearance").size(24).font(medium()),
             space().height(8),
-            text("Make agent-deck feel at home on your desktop.")
+            text("Make Talo feel at home on your desktop.")
                 .size(14)
                 .color(p.muted_foreground),
             space().height(32),
@@ -3392,7 +3392,7 @@ pub const PERMISSION: &str = "Default permission level";
 pub const PERMISSION_HINT: &str = "For threads you start from now on.";
 
 /// Settings' note on `Translucent window`.
-pub const TRANSLUCENT_HINT: &str = "Applies after restarting agent-deck";
+pub const TRANSLUCENT_HINT: &str = "Applies after restarting Talo";
 
 /// Characters of a sidebar title (project, conversation, branch) before it is cut with `…`: what
 /// fits in a sidebar of `width`.

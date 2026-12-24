@@ -628,7 +628,7 @@ impl AgentService {
             .await
         };
         match kept.await {
-            Ok(_) => AppError::new("cancelled", "agent-deck is closing"),
+            Ok(_) => AppError::new("cancelled", "Talo is closing"),
             Err(error) => error,
         }
     }
