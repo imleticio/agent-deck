@@ -87,6 +87,7 @@ async fn s3_s4_defaults_without_a_file_and_nothing_written_until_a_change() {
             sidebar_width: 256,
             sidebar_visible: true,
             last_models: Default::default(),
+            permission: Default::default(),
         }
     );
     assert_eq!(app.background_image(), None);
@@ -140,6 +141,7 @@ async fn s2_s3_s4_a_picked_image_and_the_options_persist_and_are_read_at_startup
             sidebar_width: 256,
             sidebar_visible: true,
             last_models: Default::default(),
+            permission: Default::default(),
         }
     );
     assert_eq!(restarted.background_image(), Some(saved.to_str().unwrap()));
@@ -154,7 +156,12 @@ async fn s4_an_invalid_file_gives_the_defaults_without_error() {
 
         let app = boot(dir.path().to_path_buf()).await;
 
-        assert_eq!(*app.chat_background(), Preference::default(), "{content:?}");
+        // But the permission level: the strictest one, since it cannot be read (HU #34).
+        let expected = Preference {
+            permission: talo_core::agents::PermissionLevel::AskFirst,
+            ..Preference::default()
+        };
+        assert_eq!(*app.chat_background(), expected, "{content:?}");
         assert_eq!(app.settings_error(), None, "{content:?}");
         assert_eq!(app.error(), None, "{content:?}");
         // Left as it was.

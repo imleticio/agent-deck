@@ -187,13 +187,28 @@ and uses dark. The colors, the state colors
   model that has levels, `Default effort` is next to it. They are the thread's own, also after a restart,
   and count from its next message; a new thread starts with the last ones chosen. With `Claude default`
   no `--model` nor `--effort` is passed. If the models cannot be loaded, the menu says so, with `Retry`.
+- **Permission level** ([#34](https://github.com/imleticio/agent-deck/issues/34)): next to them, how
+  much the agent may do without asking:
+
+  | Level | Does |
+  | --- | --- |
+  | `Ask first` | asks before commands and file changes |
+  | `Accept edits` | edits files in the thread's folder; asks before commands |
+  | `Full access` | runs commands and edits any file without asking; its name is amber |
+
+  It is the thread's own, also after a restart. A change counts from the next message: the reply in
+  progress ends with the level it started with, and its cards still wait. New threads start with
+  `Default permission level` of Settings, `Accept edits` at first; a level that cannot be read is
+  `Ask first`. Questions wait for you at any level, and the rules of your Claude Code settings still
+  apply: `deny` blocks, `ask` asks, and what you `allow`, or Claude Code takes as read-only, runs
+  without asking even with `Ask first`.
 - **Claude Code** ([#25](https://github.com/imleticio/agent-deck/issues/25)): each message runs your
   `claude` command in the chat's repo folder (or `<data_dir>/scratch` without one) and goes on with
   the chat's session, also after a restart. It uses the CLI's own sign-in; the app neither reads nor
   stores credentials. It is checked once at startup: if it is not installed or not signed in,
   `Claude is not available: <reason>` shows and sending is disabled; the rest works.
 - **Approvals** (#25): before Claude runs a command, a card over the message field shows it whole,
-  with `Decline` and `Approve`. Ordinary edits inside the project folder do not ask; edits outside
+  with `Decline` and `Approve`. With `Accept edits`, ordinary edits inside the project folder do not ask; edits outside
   it, through a symlink that leaves it, that Claude marks as sensitive, or to what can make something
   run later (`.git`, `.claude`, `.vscode`, `.idea`, `.husky`, `.mcp.json`, `.envrc`, `CLAUDE.md`,
   `CLAUDE.local.md`) do, and the card shows what would be written. A request that arrives
@@ -241,7 +256,7 @@ and uses dark. The colors, the state colors
   <reason>` waits there until you send another message in that thread. A Claude thread that says
   nothing, or waits for an approval, never counts as failed.
 - **Settings** ([#20](https://github.com/imleticio/agent-deck/issues/20)): `Settings` shows
-  the `Appearance` page in place of the chat, highlighted in the sidebar while open; `Settings`
+  the `Appearance` page, with `Agents` (#34) under it, in place of the chat, highlighted in the sidebar while open; `Settings`
   again, `New thread` or a conversation go back. `Haze background` (off by default,
   also when an image was saved before the option existed) shows the saved image at once when turned
   on. `Choose image`
@@ -342,7 +357,10 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - Going back to `Claude default` in a thread that already answered goes on with the model it had: without
   `--model`, Claude Code 2.1.352 keeps the one of the session.
 - Threads of OpenCode cannot choose their model ([#49](https://github.com/imleticio/agent-deck/issues/49)).
-- No permission level picker, no "always allow", no plan mode, and no work in the background between messages.
+- With `Full access`, if your Claude Code settings have any `ask` rule, some commands made of several
+  (`cd /tmp && touch a`) are asked although no rule names them: Claude Code does not say which. A rule is
+  not seen inside `bash -c '…'`, as in the CLI.
+- No "always allow", no plan mode, and no work in the background between messages.
 - The project's own Claude settings apply, as in the CLI: what its `permissions` allow does not ask,
   and its hooks run.
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
