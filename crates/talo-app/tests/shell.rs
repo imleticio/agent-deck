@@ -39,6 +39,7 @@ fn project(id: &str) -> Project {
         description: None,
         created_at: "2026-12-01T00:00:00.000000Z".into(),
         updated_at: "2026-12-01T00:00:00.000000Z".into(),
+        root_path: None,
     }
 }
 

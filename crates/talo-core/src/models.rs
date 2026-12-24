@@ -12,6 +12,16 @@ pub struct Project {
     pub description: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// The root of its repository's main checkout; `None`: one from before projects had a folder.
+    pub root_path: Option<String>,
+}
+
+/// What came of giving a folder to a project ([`Core::add_project`](crate::Core::add_project)).
+#[derive(Debug, Clone)]
+pub enum ProjectFolder {
+    Added(Project),
+    /// It was already the folder of this one, and nothing changed.
+    Existing(Project),
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -11,6 +11,7 @@ pub mod github;
 pub mod models;
 pub mod search_path;
 pub mod services;
+pub mod worktrees;
 
 mod core;
 

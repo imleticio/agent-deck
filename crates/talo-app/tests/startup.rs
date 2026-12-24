@@ -53,6 +53,8 @@ async fn folders() -> (TempDir, PathBuf, PathBuf) {
              ALTER TABLE conversations DROP COLUMN chosen_effort;
              ALTER TABLE conversations DROP COLUMN permission_level;
              ALTER TABLE messages DROP COLUMN model_id;
+             DROP INDEX projects_root_path;
+             ALTER TABLE projects DROP COLUMN root_path;
              DROP TABLE turn_requests;
              DROP TABLE turn_items;
              DROP TABLE turns;

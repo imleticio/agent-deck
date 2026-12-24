@@ -111,7 +111,7 @@ fn migrates_empty_database_and_reopens_without_resetting_records() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        11
+        12
     );
     assert_eq!(service::get_project(&db, project.id).unwrap().name, "Home");
     assert_eq!(service::list_conversations(&db, None).unwrap().len(), 1);
@@ -149,7 +149,7 @@ fn upgrades_v1_without_removing_existing_data() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        11
+        12
     );
     assert_eq!(
         connection
@@ -815,7 +815,12 @@ fn a_reply_keeps_the_model_that_wrote_it_and_the_older_ones_have_none() {
     // The database as it was before.
     let connection = Connection::open(dir.path().join("talo.db")).unwrap();
     connection
-        .execute_batch("ALTER TABLE messages DROP COLUMN model_id; PRAGMA user_version = 10;")
+        .execute_batch(
+            "ALTER TABLE messages DROP COLUMN model_id;
+             DROP INDEX projects_root_path;
+             ALTER TABLE projects DROP COLUMN root_path;
+             PRAGMA user_version = 10;",
+        )
         .unwrap();
     drop(connection);
 

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use uuid::Uuid;
 
 use crate::agents::{AgentModelChoice, PermissionLevel};
@@ -5,6 +7,7 @@ use crate::database::{Database, TurnChanges};
 use crate::errors::{AppError, AppResult};
 use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
+    ProjectFolder,
 };
 
 fn id(value: &str) -> AppResult<()> {
@@ -93,6 +96,18 @@ pub fn update_project(
         &required(&name, "name")?,
         valid_description(description)?.as_deref(),
     )
+}
+
+/// `folders`: the checkouts of a repository, the main one first ([`crate::worktrees`]).
+pub fn take_folder(
+    db: &Database,
+    project_id: Option<String>,
+    folders: &[PathBuf],
+) -> AppResult<ProjectFolder> {
+    if let Some(project_id) = &project_id {
+        id(project_id)?;
+    }
+    db.take_folder(project_id.as_deref(), folders)
 }
 
 pub fn delete_project(db: &Database, project_id: String) -> AppResult<()> {

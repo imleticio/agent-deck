@@ -14,9 +14,11 @@ use crate::errors::{AppError, AppResult};
 use crate::git;
 use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
+    ProjectFolder,
 };
 use crate::services::agent::AgentService;
 use crate::services::{chat_background, persistence};
+use crate::worktrees;
 
 // Error kinds returned by Core itself. Values match the original desktop commands
 // (`commands/persistence.rs`, `commands/chat_background.rs`), so UIs keep the same contract.
@@ -121,6 +123,40 @@ impl Core {
             .await
     }
 
+    /// Adds the repository that `folder` is in as a project, with its main checkout as the folder and
+    /// that folder's name, or finds the one it already is. The threads without a project whose folder
+    /// is one of the repository's checkouts are its own from then on. Fails with
+    /// [`NOT_A_REPOSITORY`](worktrees::NOT_A_REPOSITORY) if there is none.
+    pub async fn add_project(&self, folder: PathBuf) -> AppResult<ProjectFolder> {
+        self.take_folder(None, folder).await
+    }
+
+    /// As [`Core::add_project`], for a project that has no folder yet, which keeps its name.
+    pub async fn choose_project_folder(
+        &self,
+        project_id: String,
+        folder: PathBuf,
+    ) -> AppResult<ProjectFolder> {
+        self.take_folder(Some(project_id), folder).await
+    }
+
+    async fn take_folder(
+        &self,
+        project_id: Option<String>,
+        folder: PathBuf,
+    ) -> AppResult<ProjectFolder> {
+        let folders = checkouts(&folder).await?;
+        self.run(move |db| persistence::take_folder(&db, project_id, &folders))
+            .await
+    }
+
+    /// The project of the repository that `folder` is in, if it was added.
+    pub async fn project_of(&self, folder: PathBuf) -> AppResult<Option<Project>> {
+        let folders = checkouts(&folder).await?;
+        self.run(move |db| db.project_in(&folders)).await
+    }
+
+    /// Takes a project out of the list. Its threads stay, without a project, and so does its folder.
     pub async fn delete_project(&self, project_id: String) -> AppResult<()> {
         self.run(move |db| persistence::delete_project(&db, project_id))
             .await
@@ -280,4 +316,10 @@ impl Core {
             .await
             .map_err(|error| AppError::new(BACKGROUND_STORAGE_ERROR, error.to_string()))?
     }
+}
+
+/// The folders of the repository that `folder` is in, the main one first.
+async fn checkouts(folder: &Path) -> AppResult<Vec<PathBuf>> {
+    let worktrees = worktrees::worktrees(folder).await?;
+    Ok(worktrees.into_iter().map(|worktree| worktree.path).collect())
 }

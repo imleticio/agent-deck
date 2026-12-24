@@ -132,6 +132,10 @@ impl Choices {
         self.menu.is_some()
     }
 
+    pub(crate) fn close(&mut self) {
+        self.menu = None;
+    }
+
     pub(crate) fn is_storing(&self) -> bool {
         self.storing
     }
@@ -426,6 +430,7 @@ impl App {
                 if !shown || !self.can_choose() {
                     return Task::none();
                 }
+                self.projects.close();
                 self.choices.menu = Some(Menu {
                     control,
                     query: String::new(),

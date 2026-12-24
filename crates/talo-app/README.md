@@ -84,10 +84,25 @@ and uses dark. The colors, the state colors
   window's width minus 640. A smaller window takes from it down to 208, and gives it back. `Cmd+B`,
   the button at its top or releasing the edge under 208 px hides it entirely; `Cmd+B` or the top
   bar's button brings it back with its last width. Width and visibility survive a restart.
+- <a id="projects"></a>**Projects** ([#38](https://github.com/imleticio/agent-deck/issues/38)): a
+  project is a folder of git. `Add project…` (also Cmd+O, and in the menus with projects) asks for a
+  folder and adds its repository: a folder inside it or another of its worktrees give the main
+  checkout, whose name it takes. The threads without a project that were started in one of its
+  worktrees go to it, by their folder and never by a name. Another folder says
+  `Not a Git repository: ~/Downloads`, and one that is there `Project already added: ~/dev/api`, and
+  selects it.
+  - `All projects`, next to `Threads`, lists only the threads of one project (`No threads in this
+    project` without any), and a new thread proposes it. It is not kept after a restart.
+  - `Remove project`, over its row, takes it out of the list: its threads stay without a project and
+    nothing on disk changes. With agents at work it asks first, and they go on.
+  - A project whose folder is gone is gray, `Folder not found`, until it is back (it is looked for
+    every 2 seconds). Its threads can be read, and new ones cannot be started in it.
+  - One from before projects had a folder says `No folder`, and `Choose folder…` gives it one. It is
+    never guessed.
 - <a id="threads-in-the-sidebar"></a>**Threads in the sidebar**
   ([#6](https://github.com/imleticio/agent-deck/issues/6)): each row has the title and, on
-  its right, one state in its color; under them, the repo's folder and branch (`api · fix-auth`) or
-  `No repository`, and the logo of its agent. The state is the first that applies:
+  its right, one state in its color; under them, its project, or the repo's folder without one, and the branch
+  (`api · fix-auth`) or `No repository`, and the logo of its agent. The state is the first that applies:
 
   | State | Means | Until |
   | --- | --- | --- |
@@ -137,7 +152,8 @@ and uses dark. The colors, the state colors
   palette or on other systems, the option has no effect and the window is opaque.
 - **Messages** ([#27](https://github.com/imleticio/agent-deck/issues/27)): in order in a centered
   column of at most 736 px: mine as bubbles on the right, up to 80 % of it; the replies as markdown
-  over the whole column (inline code; code blocks with their language, or `Code`);
+  over the whole column (inline code; code blocks with their language, or `Code`; bold text and what
+  touches inline code keep the font of the rest: `src/fonts.rs`);
   `Interrupted` below an interrupted reply. The reply streams in while the agent writes it. Errors
   show as a red card above the message field.
 - **What the agent does** ([#30](https://github.com/imleticio/agent-deck/issues/30)): one row per
@@ -241,11 +257,14 @@ and uses dark. The colors, the state colors
 - **New thread** ([#18](https://github.com/imleticio/agent-deck/issues/18), #27): the `New thread`
   row or Cmd+N open an empty thread, as does starting the app: `What do you want to work on?` and
   `Choose repository` over the message field, or with a repo `What do you want to work on in api?`,
-  whose name opens the folder picker, and below it `~/dev/api · main` and `×`, which removes it.
-  An untouched one suggests the repo of the most recently updated thread that has one
+  whose name opens the projects (without any, the folder picker), and below it `~/dev/api · main` and
+  `×`, which removes it. With projects, the name is the project's, `Choose project` is next to
+  `Choose repository`, and the thread starts in the folder of the one chosen.
+  An untouched one proposes the project of the filter or the selected one, else the repo of the most
+  recently updated thread that has one
   ([#22](https://github.com/imleticio/agent-deck/issues/22)). A folder that is not a git repo shows
   talo-core's error and leaves the thread without a repo, its text intact. Nothing is saved until
-  the first send, which creates the thread in the selected project (or none), titled with the
+  the first send, which creates the thread in the project of its repo (or none), titled with the
   message's first line (trimmed, at most 72 characters), and sends the message in it. There is one
   empty thread: opening another keeps its text and repo, and `New thread` goes back to it. If it
   cannot be created, `Could not create the thread: <error>` shows and the text goes back to the
@@ -298,7 +317,7 @@ and uses dark. The colors, the state colors
   (`background` 18 % in dark, a `foreground` 16 % border, the placeholder in `foreground` 94 %).
 - **Menu bar** ([#37](https://github.com/imleticio/agent-deck/issues/37), macOS): `Talo`
   (`About Talo` with the version, `Settings…`, `Hide Talo`, `Hide Others`, `Show All`,
-  `Quit Talo`), `File` (`New Thread`, `Close Window`), `View` (`Toggle Sidebar`,
+  `Quit Talo`), `File` (`New Thread`, `Add Project…`, `Close Window`), `View` (`Toggle Sidebar`,
   `Toggle Terminal`) and `Window` (`Minimize`, `Zoom`). Each item does what its button or shortcut
   does: `Settings…` also closes Settings, and with a question open they do nothing behind it. macOS
   gives their keys to the menu and not to the window, so each press acts once. While a file dialog is
@@ -336,6 +355,7 @@ and uses dark. The colors, the state colors
 | Shift+Enter | message field | new line |
 | Esc | message field or window (not a focused terminal) | stops the reply if the message field is empty |
 | Cmd+N | anywhere | new thread (like the `New thread` row) |
+| Cmd+O | anywhere | adds a project |
 | Cmd+J | anywhere | shows or hides the terminal |
 | Cmd+B | anywhere | hides or shows the sidebar |
 | Cmd+, | anywhere | opens or closes Settings |
@@ -349,13 +369,13 @@ and uses dark. The colors, the state colors
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
 | Enter, Esc | the title being renamed | saves it, cancels |
-| Esc | `Delete "<title>"?` dialog | cancels the deletion |
+| Esc | `Delete "<title>"?` or `Remove project` dialog | cancels it |
 | Cmd+Q | anywhere | closes the app; asks if agents are running |
 | Cmd+H, Cmd+Option+H | anywhere | hides the app, or the others |
 | Cmd+M | anywhere | minimizes the window |
 | Esc | `2 agents are still working` dialog | cancels the close |
 
-Cmd+N, Cmd+J, Cmd+B and Cmd+, work only without Shift, Alt or Ctrl, the ones with Shift only without Alt or
+Cmd+N, Cmd+O, Cmd+J, Cmd+B and Cmd+, work only without Shift, Alt or Ctrl, the ones with Shift only without Alt or
 Ctrl, and none on key repeat. A click on the
 terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes it back.
 
@@ -385,6 +405,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - Claude only says what changes in its tasks, so one from before the app was opened is
   `Task #2` until it says its name.
 - The place where you were reading is not kept when you open another thread.
+- Removing a project forgets which of its threads were its own: added again, it takes only those whose
+  folder is one of its worktrees.
 - Unsent text is lost when the app closes.
 - While no agent works nothing is redrawn periodically: the times of the threads (`2m`) are updated when
   something happens in the app or its window gets the focus.
@@ -421,14 +443,14 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/choices.rs`, `tests/rename.rs`, `tests/delete.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/choices.rs`, `tests/rename.rs`, `tests/delete.rs`, `tests/projects.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. `tests/bundle_script.rs` runs `scripts/bundle-macos.sh` with a `cargo` that does not build, and
 `tests/menu_bar.rs` presses the keys of the real menu bar, without a window. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.
 
 ## Out of scope
 
-Talo's title-bar glow, the composer's backdrop blur, and the haze transitions (#20), and the other parts of #15's out of scope; creating, renaming or deleting projects;
+Talo's title-bar glow, the composer's backdrop blur, and the haze transitions (#20), and the other parts of #15's out of scope; renaming projects;
 skills, file mentions and the GitHub panel;
 switching branches; a daemon and sessions that survive closing
 the app ([#3](https://github.com/imleticio/agent-deck/issues/3)); macOS notifications

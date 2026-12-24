@@ -1,3 +1,4 @@
+mod projects;
 mod turns;
 
 use std::fs;
@@ -28,7 +29,7 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
@@ -40,6 +41,7 @@ const MIGRATIONS: [&str; 11] = [
     include_str!("migrations/009_chosen_model.sql"),
     include_str!("migrations/010_permission_level.sql"),
     include_str!("migrations/011_reply_model.sql"),
+    include_str!("migrations/012_project_folder.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
@@ -183,10 +185,11 @@ impl Database {
             description: description.map(str::to_owned),
             created_at: now.clone(),
             updated_at: now,
+            root_path: None,
         };
         self.connect()?
             .execute(
-                "INSERT INTO projects VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO projects (id, name, description, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     project.id,
                     project.name,
@@ -649,6 +652,7 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         description: row.get(2)?,
         created_at: row.get(3)?,
         updated_at: row.get(4)?,
+        root_path: row.get("root_path")?,
     })
 }
 
