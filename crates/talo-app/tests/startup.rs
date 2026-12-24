@@ -48,6 +48,9 @@ async fn folders() -> (TempDir, PathBuf, PathBuf) {
             "ALTER TABLE conversations DROP COLUMN seen_sequence;
              ALTER TABLE conversations DROP COLUMN pinned_at;
              ALTER TABLE conversations DROP COLUMN settled_at;
+             ALTER TABLE conversations DROP COLUMN chosen_provider_id;
+             ALTER TABLE conversations DROP COLUMN chosen_model_id;
+             ALTER TABLE conversations DROP COLUMN chosen_effort;
              DROP TABLE turn_requests;
              DROP TABLE turn_items;
              DROP TABLE turns;

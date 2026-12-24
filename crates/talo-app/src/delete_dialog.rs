@@ -206,6 +206,7 @@ impl App {
         self.attention.forget(id);
         self.organized.forget(id);
         self.renaming.forget(id);
+        self.choices.forget(id);
         let draft = if self.selected() == Some(id) {
             self.chat = None;
             self.composer = Default::default();
