@@ -1,11 +1,12 @@
-//! What is chosen for a thread under its message field (HU #33): the model and its effort.
+//! What is chosen for a thread under its message field (HU #33): the model and its effort,
+//! and how much the agent may do without asking (HU #34).
 
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::{button, column, container, operation, row, scrollable, space, text, text_input};
 use iced::{Center, Element, Fill, Task};
 use talo_core::Core;
-use talo_core::agents::{AgentModel, AgentModelChoice};
+use talo_core::agents::{AgentModel, AgentModelChoice, PermissionLevel};
 
 use crate::icons::{Icon, icon};
 use crate::popover::{Key, popover};
@@ -17,12 +18,16 @@ pub const LOADING_MODELS: &str = "Loading models…";
 pub const NOT_LOADED: &str = "Could not load models";
 pub const RETRY: &str = "Retry";
 pub const DEFAULT_EFFORT: &str = "Default effort";
+/// Under the permission levels.
+pub const RULES: &str = "Rules in your Claude Code settings still apply.";
 
 /// The ids of the search field and of the options.
 pub const SEARCH: &str = "menu-search";
 const OPTIONS: &str = "menu-options";
 
 const ITEM: f32 = 28.0;
+/// An option with its description.
+const DESCRIBED: f32 = 44.0;
 /// How much of a long list is seen.
 const SEEN: f32 = 10.0 * ITEM;
 
@@ -31,6 +36,7 @@ const SEEN: f32 = 10.0 * ITEM;
 pub enum Control {
     Model,
     Effort,
+    Permission,
 }
 
 /// An option of a menu.
@@ -39,6 +45,7 @@ pub enum Pick {
     /// `None`: the agent's own.
     Model(Option<String>),
     Effort(Option<String>),
+    Permission(PermissionLevel),
 }
 
 #[derive(Debug, Clone)]
@@ -74,14 +81,20 @@ enum Models {
     Unknown,
 }
 
+/// What was chosen for a thread since the app started; `None`: nothing.
+#[derive(Debug, Clone, Default)]
+struct Chosen {
+    model: Option<Option<AgentModelChoice>>,
+    permission: Option<PermissionLevel>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Choices {
     menu: Option<Menu>,
     /// By agent.
     models: HashMap<&'static str, Models>,
-    /// The threads whose model was chosen since the app started: a list loaded later could have been
-    /// read before it was stored.
-    chosen: HashMap<String, Option<AgentModelChoice>>,
+    /// By thread: a list loaded later could have been read before they were stored.
+    chosen: HashMap<String, Chosen>,
     /// The ones not stored yet. They are written one after another and as they are then, so the last
     /// choice always wins.
     unsaved: HashSet<String>,
@@ -105,8 +118,14 @@ impl Choices {
     /// Puts the new choices in a list just loaded.
     pub(crate) fn apply(&self, sidebar: &mut Sidebar) {
         for conversation in sidebar.conversations_mut() {
-            if let Some(model) = self.chosen.get(&conversation.id) {
+            let Some(chosen) = self.chosen.get(&conversation.id) else {
+                continue;
+            };
+            if let Some(model) = &chosen.model {
                 conversation.model.clone_from(model);
+            }
+            if let Some(level) = chosen.permission {
+                conversation.permission = level;
             }
         }
     }
@@ -192,6 +211,27 @@ impl App {
         }
     }
 
+    /// What the agent of what is open may do without asking: its messages are sent with it. `None`
+    /// if it cannot enforce any level, so there is no control for it.
+    pub fn permission(&self) -> Option<PermissionLevel> {
+        if self.permission_levels().is_empty() {
+            return None;
+        }
+        match (&self.chat, self.draft()) {
+            (Some(chat), _) => Some(chat.conversation.permission),
+            (None, Some(draft)) => {
+                Some(draft.permission.unwrap_or(self.chat_background.permission))
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// The levels that the agent of what is open can enforce.
+    fn permission_levels(&self) -> &'static [PermissionLevel] {
+        let core = self.core.as_ref();
+        core.map_or(&[], |core| core.agents().permission_levels(self.agent_id()))
+    }
+
     /// The open menu.
     pub fn open_menu(&self) -> Option<Control> {
         self.choices.menu.as_ref().map(|menu| menu.control)
@@ -239,6 +279,12 @@ impl App {
                     .chain(levels.iter().map(level))
                     .collect()
             }
+            Control::Permission => {
+                let levels = self.permission_levels().iter();
+                levels
+                    .map(|level| (level.to_string(), Pick::Permission(*level)))
+                    .collect()
+            }
         }
     }
 
@@ -248,6 +294,7 @@ impl App {
         match control {
             Control::Model => Pick::Model(choice.map(|choice| choice.model_id.clone())),
             Control::Effort => Pick::Effort(choice.and_then(|choice| choice.variant.clone())),
+            Control::Permission => Pick::Permission(self.permission().unwrap_or_default()),
         }
     }
 
@@ -272,6 +319,7 @@ impl App {
                 let shown = match control {
                     Control::Model => self.model_label().is_some(),
                     Control::Effort => self.effort_label().is_some(),
+                    Control::Permission => self.permission().is_some(),
                 };
                 if !shown || !self.can_choose() {
                     return Task::none();
@@ -285,7 +333,7 @@ impl App {
                 for session in self.terminals.values_mut() {
                     session.set_focused(false);
                 }
-                let load = if self.list().is_none() {
+                let load = if control == Control::Model && self.list().is_none() {
                     self.load_models()
                 } else {
                     Task::none()
@@ -390,6 +438,9 @@ impl App {
     fn pick(&mut self, pick: Pick) -> Task<Message> {
         let close = self.close_menu();
         let model = match pick {
+            Pick::Permission(level) => {
+                return Task::batch([close, self.choose_permission(level)]);
+            }
             Pick::Model(None) => None,
             Pick::Model(Some(id)) => {
                 let models = self.models();
@@ -420,10 +471,9 @@ impl App {
         let stored = if let Some(chat) = &mut self.chat {
             let id = chat.conversation.id.clone();
             chat.conversation.model.clone_from(&model);
-            self.choices.chosen.insert(id.clone(), model.clone());
-            self.choices.apply(&mut self.sidebar);
-            self.choices.unsaved.insert(id);
-            self.store_choices()
+            let chosen = self.choices.chosen.entry(id.clone()).or_default();
+            chosen.model = Some(model.clone());
+            self.store_choice(id)
         } else {
             if let Some(draft) = &mut self.draft {
                 draft.model = Some(model.clone());
@@ -437,6 +487,31 @@ impl App {
             };
         });
         Task::batch(stored.into_iter().chain([last]))
+    }
+
+    /// Sets the level of what is open from its next message on. Only Settings changes the one of the
+    /// threads started later.
+    fn choose_permission(&mut self, level: PermissionLevel) -> Task<Message> {
+        if !self.permission_levels().contains(&level) {
+            return Task::none();
+        }
+        if let Some(chat) = &mut self.chat {
+            let id = chat.conversation.id.clone();
+            chat.conversation.permission = level;
+            self.choices.chosen.entry(id.clone()).or_default().permission = Some(level);
+            return self.store_choice(id).unwrap_or_else(Task::none);
+        }
+        if let Some(draft) = &mut self.draft {
+            draft.permission = Some(level);
+        }
+        Task::none()
+    }
+
+    /// Shows in the list, and stores, what was just chosen for a thread.
+    fn store_choice(&mut self, id: String) -> Option<Task<Message>> {
+        self.choices.apply(&mut self.sidebar);
+        self.choices.unsaved.insert(id);
+        self.store_choices()
     }
 
     /// Stores the choices of the threads, unless a write is running: then they go after it.
@@ -460,7 +535,8 @@ impl App {
     pub(crate) fn choices_view(&self) -> Element<'_, Message> {
         let model = self.model_label().map(|label| (Control::Model, label));
         let effort = self.effort_label().map(|label| (Control::Effort, label.to_owned()));
-        let controls = model.into_iter().chain(effort);
+        let level = self.permission().map(|level| (Control::Permission, level.to_string()));
+        let controls = model.into_iter().chain(effort).chain(level);
         row(controls.map(|(control, label)| self.control_view(control, label)))
             .spacing(4)
             .into()
@@ -468,8 +544,14 @@ impl App {
 
     fn control_view(&self, control: Control, label: String) -> Element<'_, Message> {
         let p = self.palette;
+        // It can do harm without a word, so it is always in sight.
+        let warns = control == Control::Permission
+            && self.permission() == Some(PermissionLevel::FullAccess);
         let content = row![
-            text(label).size(12).wrapping(text::Wrapping::None),
+            text(label)
+                .size(12)
+                .wrapping(text::Wrapping::None)
+                .color_maybe(warns.then_some(p.approval)),
             icon(Icon::ChevronDown, 12.0, p.muted_foreground),
         ]
         .spacing(4)
@@ -491,16 +573,24 @@ impl App {
         let current = self.current(menu.control);
         let options = self.options();
         let found = !options.is_empty();
+        let height = match menu.control {
+            Control::Permission => DESCRIBED,
+            _ => ITEM,
+        };
         let options = options.into_iter().enumerate().map(|(index, (label, pick))| {
             let check: Element<'_, Message> = if pick == current {
                 icon(Icon::Check, 14.0, p.foreground)
             } else {
                 space().width(14).into()
             };
-            let label = text(label).size(13).wrapping(text::Wrapping::None);
-            button(row![check, label].spacing(8).align_y(Center).height(Fill))
+            let mut words = column![text(label).size(13).wrapping(text::Wrapping::None)];
+            if let Pick::Permission(level) = &pick {
+                let description = text(level.description()).size(12).color(p.muted_foreground);
+                words = words.push(description);
+            }
+            button(row![check, words].spacing(8).align_y(Center).height(Fill))
                 .width(Fill)
-                .height(ITEM)
+                .height(height)
                 .padding([0, 8])
                 .style(styles::menu_item(p, index == menu.marked))
                 .on_press(Message::Choices(Event::Pick(pick)))
@@ -536,9 +626,16 @@ impl App {
                 Some(Models::Loading) | None => content = content.push(note(LOADING_MODELS)),
             }
         }
+        if menu.control == Control::Permission {
+            content = content.push(note(RULES));
+        }
+        let width = match menu.control {
+            Control::Permission => 330,
+            _ => 260,
+        };
         container(content)
             .id("menu")
-            .width(260)
+            .width(width)
             .padding(4)
             .style(styles::menu(p))
             .into()
@@ -547,13 +644,20 @@ impl App {
 
 /// Stores every choice, also after one that fails; the first error. A thread that is gone has
 /// nothing to store.
-async fn store(core: Core, chosen: Vec<(Option<AgentModelChoice>, String)>) -> Result<(), String> {
+async fn store(core: Core, chosen: Vec<(Chosen, String)>) -> Result<(), String> {
     let mut stored = Ok(());
-    for (model, id) in chosen {
-        if let Err(error) = core.choose_model(id, model).await
-            && error.kind != "not_found"
-        {
-            stored = stored.and(Err(error.to_string()));
+    for (Chosen { model, permission }, id) in chosen {
+        let mut results = Vec::new();
+        if let Some(level) = permission {
+            results.push(core.choose_permission(id.clone(), level).await);
+        }
+        if let Some(model) = model {
+            results.push(core.choose_model(id, model).await);
+        }
+        for error in results.into_iter().filter_map(Result::err) {
+            if error.kind != "not_found" {
+                stored = stored.and(Err(error.to_string()));
+            }
         }
     }
     stored

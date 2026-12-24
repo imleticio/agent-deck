@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agents::AgentModelChoice;
+use crate::agents::{AgentModelChoice, PermissionLevel};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +36,9 @@ pub struct Conversation {
     /// The model its messages go to ([`Core::choose_model`](crate::Core::choose_model)); `None`: the
     /// agent's own.
     pub model: Option<AgentModelChoice>,
+    /// What its agent may do without asking
+    /// ([`Core::choose_permission`](crate::Core::choose_permission)).
+    pub permission: PermissionLevel,
 }
 
 /// What a new conversation has ([`Core::create`](crate::Core::create)).
@@ -45,6 +48,7 @@ pub struct NewConversation {
     pub title: String,
     pub repository_path: Option<String>,
     pub model: Option<AgentModelChoice>,
+    pub permission: PermissionLevel,
 }
 
 /// Where the user puts a thread in the list ([`Core::place_conversation`](crate::Core::place_conversation)).

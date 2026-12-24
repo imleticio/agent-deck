@@ -1,6 +1,6 @@
 use std::path::{Component, Path};
 
-use crate::agents::{AgentSkill, PromptAttachments, PromptContext};
+use crate::agents::{AgentSkill, PermissionLevel, PromptAttachments, PromptContext};
 use crate::errors::{AppError, AppResult};
 
 pub fn workspace_directory(directory: &str) -> AppResult<String> {
@@ -64,6 +64,7 @@ pub fn prepare(context: PromptContext, skills: Vec<AgentSkill>) -> AppResult<Pro
     }
     let mut attachments = PromptAttachments {
         directory: context.directory.clone(),
+        permission: context.permission.unwrap_or(PermissionLevel::AskFirst),
         ..PromptAttachments::default()
     };
     if let Some(directory) = &context.directory {
@@ -126,6 +127,7 @@ mod tests {
             directory: Some(root),
             files: vec!["chat view.ts".into(), "chat view.ts".into()],
             skills: vec!["review".into(), "review".into()],
+            permission: None,
         };
         let attachments = prepare(
             context,

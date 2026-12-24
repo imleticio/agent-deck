@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use talo_core::agents::AgentModelChoice;
+use talo_core::agents::{AgentModelChoice, PermissionLevel};
 
 /// Highest opacity of either slider (Talo's `MAX_CHAT_BACKGROUND_OPACITY`).
 pub const MAX_OPACITY: u8 = 70;
@@ -63,7 +63,8 @@ impl fmt::Display for Scope {
 }
 
 /// The preferences as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity", "haze",
-/// "translucentWindow", "sidebarWidth", "sidebarVisible"}`, and `"lastModels"` if there is one.
+/// "translucentWindow", "sidebarWidth", "sidebarVisible"}`, `"lastModels"` if there is one, and
+/// `"permissionLevel"` if it is not the one at first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
     /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
@@ -84,6 +85,9 @@ pub struct Preference {
     /// The model chosen last for a thread of each agent, by its id, with its effort: the next thread
     /// starts with it. None: the agent's own (HU #33).
     pub last_models: BTreeMap<String, AgentModelChoice>,
+    /// `Default permission level`: what the agents of the threads started later may do without
+    /// asking (HU #34).
+    pub permission: PermissionLevel,
 }
 
 impl Default for Preference {
@@ -98,6 +102,7 @@ impl Default for Preference {
             sidebar_width: SIDEBAR_WIDTH,
             sidebar_visible: true,
             last_models: BTreeMap::new(),
+            permission: PermissionLevel::default(),
         }
     }
 }
@@ -122,14 +127,19 @@ pub fn path(data_dir: &Path) -> PathBuf {
 
 /// The preference in `data_dir`, read like Talo's `readPreference`: a missing or invalid file
 /// gives the defaults; each field that is missing or of the wrong type gives its default, and
-/// an out-of-range opacity is clamped.
+/// an out-of-range opacity is clamped. Only the permission level is not like that: what cannot be
+/// read could have been the strictest one, so it counts as it.
 pub fn load(data_dir: &Path) -> Preference {
     let defaults = Preference::default();
-    let Some(Value::Object(stored)) = fs::read(path(data_dir))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    else {
-        return defaults;
+    let bytes = match fs::read(path(data_dir)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return defaults,
+        read => read.unwrap_or_default(),
+    };
+    let Ok(Value::Object(stored)) = serde_json::from_slice(&bytes) else {
+        return Preference {
+            permission: PermissionLevel::AskFirst,
+            ..defaults
+        };
     };
     let opacity = |key: &str, fallback| {
         stored
@@ -172,6 +182,9 @@ pub fn load(data_dir: &Path) -> Preference {
                 Some((agent.clone(), model))
             })
             .collect(),
+        permission: stored.get("permissionLevel").map_or(defaults.permission, |level| {
+            PermissionLevel::from_key(level.as_str().unwrap_or_default())
+        }),
     }
 }
 
@@ -193,6 +206,10 @@ pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
     if !preference.last_models.is_empty() {
         let models = serde_json::to_string(&preference.last_models)?;
         json.push_str(&format!(r#","lastModels":{models}"#));
+    }
+    if preference.permission != PermissionLevel::default() {
+        let level = preference.permission.key();
+        json.push_str(&format!(r#","permissionLevel":"{level}""#));
     }
     json.push('}');
     let temporary = data_dir.join(format!("{FILE}.tmp"));

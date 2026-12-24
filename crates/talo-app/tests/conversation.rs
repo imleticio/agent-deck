@@ -245,6 +245,7 @@ fn s2_a_repo_under_home_is_shown_with_a_tilde() {
         pinned_at: None,
         settled_at: None,
         model: None,
+        permission: Default::default(),
     };
     assert_eq!(location(&conversation), Some("~/dev/api · main".into()));
 }

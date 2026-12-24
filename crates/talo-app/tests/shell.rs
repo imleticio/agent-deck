@@ -28,6 +28,7 @@ fn conversation(id: &str, project_id: Option<&str>, updated_at: &str) -> Convers
         pinned_at: None,
         settled_at: None,
         model: None,
+        permission: Default::default(),
     }
 }
 

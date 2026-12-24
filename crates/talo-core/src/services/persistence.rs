@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use crate::agents::AgentModelChoice;
+use crate::agents::{AgentModelChoice, PermissionLevel};
 use crate::database::{Database, TurnChanges};
 use crate::errors::{AppError, AppResult};
 use crate::models::{
@@ -172,6 +172,15 @@ pub fn choose_model(
 ) -> AppResult<()> {
     id(&conversation_id)?;
     db.choose_model(&conversation_id, model.as_ref())
+}
+
+pub fn choose_permission(
+    db: &Database,
+    conversation_id: String,
+    level: PermissionLevel,
+) -> AppResult<()> {
+    id(&conversation_id)?;
+    db.choose_permission(&conversation_id, level)
 }
 
 pub fn mark_seen(db: &Database, conversation_id: String) -> AppResult<()> {

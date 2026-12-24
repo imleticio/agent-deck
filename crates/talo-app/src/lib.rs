@@ -22,7 +22,7 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Length, Padding, Pixels, Subscription, Task, border, font};
 use talo_core::Core;
-use talo_core::agents::{AgentEvent, AgentModelChoice, PromptContext};
+use talo_core::agents::{AgentEvent, AgentModelChoice, PermissionLevel, PromptContext};
 use talo_core::errors::AppError;
 use talo_core::models::{
     Conversation, Message as ChatMessage, MessageRole, MessageStatus, NewConversation, Project,
@@ -226,6 +226,8 @@ pub struct Draft {
     chosen: bool,
     /// The model picked in it; `None`: the last one chosen for a thread.
     model: Option<Option<AgentModelChoice>>,
+    /// The permission level picked in it; `None`: the default one of Settings.
+    permission: Option<PermissionLevel>,
 }
 
 /// A git repo as talo-core resolves it: its root and its branch (or short revision, detached).
@@ -394,6 +396,8 @@ pub enum Message {
     TranslucentWindow(bool),
     /// Settings' `Show in thread` select.
     BackgroundScope(background::Scope),
+    /// `Default permission level`.
+    DefaultPermission(PermissionLevel),
     /// Settings' `Empty thread intensity` slider (an opacity, 0 to [`background::MAX_OPACITY`]).
     EmptyOpacity(u8),
     /// Settings' `Conversation intensity` slider.
@@ -1216,6 +1220,9 @@ impl App {
             Message::TranslucentWindow(on) => {
                 return self.change_background(|preference| preference.translucent = on);
             }
+            Message::DefaultPermission(level) => {
+                return self.change_background(|preference| preference.permission = level);
+            }
             Message::BackgroundScope(scope) => {
                 return self.change_background(|preference| preference.scope = scope);
             }
@@ -1784,6 +1791,7 @@ impl App {
                 title: conversation_title(&content),
                 repository_path: repository,
                 model: self.model().cloned(),
+                permission: self.permission().unwrap_or_default(),
             };
             self.creating = Some(content);
             return Task::perform(
@@ -1802,6 +1810,7 @@ impl App {
         let id = chat.conversation.id.clone();
         let directory = chat.conversation.repository_path.clone();
         let model = chat.conversation.model.clone();
+        let permission = chat.conversation.permission;
         // My message and the empty reply show at once; storage replaces them when the run ends.
         let next = chat
             .messages
@@ -1844,7 +1853,7 @@ impl App {
         self.running.insert(id.clone(), run);
         self.attention.started(&id);
         let put_back = self.put_back(&id);
-        let run = Task::stream(run_agent(core, id, content, model, directory));
+        let run = Task::stream(run_agent(core, id, content, model, permission, directory));
         Task::batch([end, run].into_iter().chain(put_back))
     }
 
@@ -2539,6 +2548,38 @@ impl App {
                     .color(p.destructive),
             );
         }
+        // The levels of the agent of new threads; nothing to choose if it has none.
+        let levels = self.core.as_ref().map(|core| core.agents().permission_levels(None));
+        let permission = levels.filter(|levels| !levels.is_empty()).map(|levels| {
+            let select = iced::widget::pick_list(
+                levels,
+                Some(preference.permission),
+                Message::DefaultPermission,
+            )
+            .text_size(12)
+            .padding([8, 12])
+            .style(styles::select(p))
+            .menu_style(styles::select_menu(p));
+            let words = column![
+                text(PERMISSION).size(14).font(medium()),
+                small(preference.permission.description())
+                    .line_height(LineHeight::Absolute(Pixels(20.0))),
+                small(PERMISSION_HINT).line_height(LineHeight::Absolute(Pixels(20.0))),
+            ];
+            column![
+                space().height(32),
+                text("Agents").size(24).font(medium()),
+                space().height(16),
+                container(
+                    row![words.spacing(4).width(Fill), select]
+                        .spacing(16)
+                        .align_y(Center)
+                )
+                .padding(20)
+                .width(Fill)
+                .style(styles::settings_card(p)),
+            ]
+        });
         let page = column![
             text("Appearance").size(24).font(medium()),
             space().height(8),
@@ -2556,6 +2597,7 @@ impl App {
                 .width(Fill)
                 .style(styles::settings_card(p)),
         ]
+        .push(permission)
         .padding([56, 32]);
         scrollable(centered(page))
             .style(styles::scrollbar(p))
@@ -3143,6 +3185,7 @@ fn run_agent(
     conversation_id: String,
     content: String,
     model: Option<AgentModelChoice>,
+    permission: PermissionLevel,
     directory: Option<String>,
 ) -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(100, async move |mut output: mpsc::Sender<Message>| {
@@ -3161,13 +3204,14 @@ fn run_agent(
                     ),
                 ));
             }
-            let context = directory.map(|directory| PromptContext {
-                directory: Some(directory),
-                files: Vec::new(),
-                skills: Vec::new(),
-            });
+            // What is on screen counts, whatever is stored yet.
+            let context = PromptContext {
+                directory,
+                permission: Some(permission),
+                ..PromptContext::default()
+            };
             core.agents()
-                .send_with_context(id, content, model, context, move |update| {
+                .send_with_context(id, content, model, Some(context), move |update| {
                     let _ = events.unbounded_send(Message::Agent(update));
                 })
                 .await
@@ -3340,6 +3384,10 @@ pub const TOP_BAR: f32 = 52.0;
 
 /// Where the top bar's content starts after the window buttons (macOS draws them over it).
 const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") { 80.0 } else { 12.0 };
+
+/// Settings' permission level, and its note.
+pub const PERMISSION: &str = "Default permission level";
+pub const PERMISSION_HINT: &str = "For threads you start from now on.";
 
 /// Settings' note on `Translucent window`.
 pub const TRANSLUCENT_HINT: &str = "Applies after restarting agent-deck";

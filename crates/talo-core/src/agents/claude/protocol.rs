@@ -10,6 +10,9 @@ use crate::errors::{AppError, AppResult};
 /// The tool Claude asks the user with. Its answers go in its input.
 const ASK_TOOL: &str = "AskUserQuestion";
 
+/// The id of the request of [`settings`].
+const SETTINGS: &str = "settings";
+
 /// Shown when a turn ends without any text, since a completed message cannot be empty.
 const NO_TEXT: &str = "_Finished without a text reply._";
 
@@ -27,6 +30,8 @@ pub(super) enum Output {
     Request { id: String, request: Value },
     /// Claude does not wait for that answer any more.
     RequestCancelled { id: String },
+    /// The answer to [`settings`]: whether the user told Claude Code to always ask about something.
+    Settings { ask_rules: bool },
     /// The session to resume does not exist.
     SessionNotFound,
     /// The turn ended; the error, if it failed.
@@ -90,6 +95,15 @@ impl Translator {
             Some("control_cancel_request") => vec![Output::RequestCancelled {
                 id: string(&value["request_id"]),
             }],
+            Some("control_response") if value["response"]["request_id"] == SETTINGS => {
+                // If they cannot be read, there may be one.
+                let settings = &value["response"]["response"]["effective"];
+                let ask_rules = match &settings["permissions"]["ask"] {
+                    Value::Null => !settings.is_object(),
+                    rules => rules.as_array().is_none_or(|rules| !rules.is_empty()),
+                };
+                vec![Output::Settings { ask_rules }]
+            }
             Some("result") => self.result(&value),
             _ => Vec::new(),
         }
@@ -506,6 +520,12 @@ fn edit_detail(path: &str, input: &Value) -> String {
 pub(super) fn initialize() -> Value {
     json!({"type": "control_request", "request_id": "initialize",
            "request": {"subtype": "initialize"}})
+}
+
+/// Asks for the settings Claude Code runs with; the answer is an [`Output::Settings`].
+pub(super) fn settings() -> Value {
+    json!({"type": "control_request", "request_id": SETTINGS,
+           "request": {"subtype": "get_settings"}})
 }
 
 pub(super) fn interrupt() -> Value {

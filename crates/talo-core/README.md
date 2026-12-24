@@ -131,6 +131,29 @@ schema version 9; `last_model_id` is the one that answered), and `core.create` s
 Each message is sent with the choice that it gets; one that the list does not have is not sent
 (`Selected Claude model is no longer available`).
 
+## Permission levels
+
+What an agent may do without asking, a `PermissionLevel` of each thread (`Conversation::permission`,
+schema version 10; none stored is `AcceptEdits`, one that cannot be read is `AskFirst`):
+
+| Level | Without asking |
+| --- | --- |
+| `AskFirst` | nothing that the agent asks for |
+| `AcceptEdits` | ordinary edits in the thread's folder |
+| `FullAccess` | any command, and edits anywhere |
+
+`permission_levels(agent)` gives the ones an agent can enforce: all with Claude Code, none with
+OpenCode. A run keeps the level of its message (`PromptContext::permission`, or the stored one) to its
+end. A question always waits for the user.
+
+`claude` always runs with `--permission-mode default`, and `agents/claude/permissions.rs` answers its
+`can_use_tool` requests by the level. So the user's settings come first: what they `deny` never gets
+here, what they `allow` and what Claude Code takes as read-only is not asked even with `AskFirst`, and
+what matches an `ask` rule, or a hook of theirs asks about, is asked at every level. For a command made of several, Claude Code 2.1.352
+does not say that an `ask` rule matches one of them: it only leaves `permission_suggestions` out, as it
+also does for a few others. So `FullAccess` asks `get_settings` whether there are `ask` rules, and only
+with some (or without an answer) such a command is shown.
+
 ## Data folder
 
 `Core::initialize` marks every streaming reply as interrupted, so only one process at a time may

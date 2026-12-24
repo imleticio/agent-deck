@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::agents::claude::ClaudeAdapter;
 use crate::agents::opencode::{self, OpenCodeAdapter};
-use crate::agents::{AgentAdapter, AgentModelChoice};
+use crate::agents::{AgentAdapter, AgentModelChoice, PermissionLevel};
 use crate::database::Database;
 use crate::errors::{AppError, AppResult};
 use crate::git;
@@ -196,6 +196,17 @@ impl Core {
         model: Option<AgentModelChoice>,
     ) -> AppResult<()> {
         self.run(move |db| persistence::choose_model(&db, conversation_id, model))
+            .await
+    }
+
+    /// What the thread's agent may do without asking from its next message on; a run goes on with the
+    /// level it started with. It does not count as activity.
+    pub async fn choose_permission(
+        &self,
+        conversation_id: String,
+        level: PermissionLevel,
+    ) -> AppResult<()> {
+        self.run(move |db| persistence::choose_permission(&db, conversation_id, level))
             .await
     }
 

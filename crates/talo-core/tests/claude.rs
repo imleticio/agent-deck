@@ -64,8 +64,7 @@ impl Setup {
     fn context(&self) -> Option<PromptContext> {
         Some(PromptContext {
             directory: Some(self.repo.path().to_str().unwrap().to_owned()),
-            files: Vec::new(),
-            skills: Vec::new(),
+            ..PromptContext::default()
         })
     }
 

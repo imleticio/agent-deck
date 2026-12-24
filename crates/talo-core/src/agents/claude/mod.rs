@@ -27,7 +27,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, AgentTask,
-    AgentUpdate, Answer, EventStream, PromptAttachments,
+    AgentUpdate, Answer, EventStream, PermissionLevel, PromptAttachments,
 };
 use crate::errors::{AppError, AppResult};
 use crate::search_path;
@@ -117,6 +117,7 @@ struct Turn {
     reply: String,
     content: String,
     model: Option<AgentModelChoice>,
+    permission: PermissionLevel,
     directory: PathBuf,
     pid: Arc<AtomicU32>,
     tree: Tree,
@@ -201,6 +202,10 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn picks_models(&self) -> bool {
         true
+    }
+
+    fn permission_levels(&self) -> &'static [PermissionLevel] {
+        &PermissionLevel::ALL
     }
 
     async fn info(&self) -> AppResult<AgentInfo> {
@@ -301,6 +306,7 @@ impl AgentAdapter for ClaudeAdapter {
             reply: uuid::Uuid::new_v4().to_string(),
             content: content.to_owned(),
             model: model.cloned(),
+            permission: attachments.permission,
             directory,
             pid: pid.clone(),
             tree: tree.clone(),
@@ -483,11 +489,16 @@ impl Turn {
         let mut translator = Translator::new(tasks.unwrap_or_default());
         // Requests waiting for the user, whole: what is approved is what was shown.
         let mut waiting: HashMap<String, Value> = HashMap::new();
+        // Whether the user told Claude Code to always ask about something; so until it says.
+        let mut ask_rules = true;
         let mut deadline: Option<Instant> = None;
         let mut ending = None;
 
         // A process that is already gone is noticed below, when its output ends.
         write(&mut stdin, &protocol::initialize()).await;
+        if self.permission == PermissionLevel::FullAccess {
+            write(&mut stdin, &protocol::settings()).await;
+        }
         write(&mut stdin, &protocol::user(&self.content)).await;
         while ending.is_none() {
             let line = tokio::select! {
@@ -548,10 +559,15 @@ impl Turn {
                     Output::Request { id, request } => {
                         if request["subtype"] != "can_use_tool" {
                             write(&mut stdin, &protocol::unsupported(&id)).await;
-                        } else if permissions::is_project_edit(&request, &self.directory) {
-                            write(&mut stdin, &protocol::allow(&id, &request["input"])).await;
                         } else if deadline.is_some() {
-                            // Being stopped: nobody would answer it.
+                            // Being stopped: nothing begins, and nobody would answer it.
+                        } else if permissions::allows(
+                            self.permission,
+                            &request,
+                            &self.directory,
+                            ask_rules,
+                        ) {
+                            write(&mut stdin, &protocol::allow(&id, &request["input"])).await;
                         } else if let Some(event) = translator.request(&id, &request) {
                             waiting.insert(id, request);
                             shared.emit(self, None, event, None);
@@ -569,6 +585,7 @@ impl Turn {
                             None,
                         );
                     }
+                    Output::Settings { ask_rules: some } => ask_rules = some,
                     Output::SessionNotFound => ending = Some(Ok(Ending::SessionNotFound)),
                     Output::Finished(Ok(())) => {
                         shared.emit(self, None, AgentEvent::Completed, None);

@@ -220,6 +220,7 @@ async fn references_project_files_and_skills_without_changing_saved_user_text() 
                 directory: Some(directory.clone()),
                 files: vec!["src/chat.ts".into()],
                 skills: vec!["review".into()],
+                permission: None,
             }),
             |_| {},
         )
