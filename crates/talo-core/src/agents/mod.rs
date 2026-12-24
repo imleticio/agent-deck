@@ -295,7 +295,7 @@ pub struct PromptContext {
     pub permission: Option<PermissionLevel>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PromptAttachments {
     /// The project folder, for agents that run in it.
     pub directory: Option<String>,
@@ -303,6 +303,18 @@ pub struct PromptAttachments {
     pub instructions: Vec<String>,
     /// What this message's run may do without asking, to its end.
     pub permission: PermissionLevel,
+}
+
+impl Default for PromptAttachments {
+    /// Nothing, and nothing allowed: who sends it did not say the level.
+    fn default() -> Self {
+        Self {
+            directory: None,
+            files: Vec::new(),
+            instructions: Vec::new(),
+            permission: PermissionLevel::AskFirst,
+        }
+    }
 }
 
 #[async_trait]

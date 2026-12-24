@@ -195,6 +195,9 @@ case "$prompt" in
 *"regla de archivo"*)
     ask toolu_1 Write "{\"file_path\":\"$(pwd -P)/a.txt\",\"content\":\"x\"}" ',"matched_ask_rule":{"source":"userSettings","tool_name":"Write"}'
     text "" "$outcome" ;;
+*"gancho"*)
+    ask toolu_1 Bash '{"command":"touch a.txt"}' ',"decision_reason":"check it","decision_reason_type":"hook","decision_reason_hook_event":"PreToolUse"'
+    text "" "$outcome" ;;
 *"varios comandos"*)
     ask toolu_1 Bash '{"command":"mkdir d && touch a.txt"}' ',"decision_reason_type":"subcommandResults"'
     text "" "$outcome" ;;

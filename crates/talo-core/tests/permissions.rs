@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use talo_core::Core;
 use talo_core::agents::PermissionLevel::{self, AcceptEdits, AskFirst, FullAccess};
 use talo_core::agents::claude::ClaudeAdapter;
-use talo_core::agents::{AgentEvent, Answer, PromptContext};
+use talo_core::agents::{AgentEvent, Answer, PromptAttachments, PromptContext};
 use talo_core::database::Database;
 use talo_core::errors::AppResult;
 use talo_core::models::{Message, NewConversation};
@@ -190,7 +190,7 @@ async fn ca2_ca4_outside_the_folder_and_sensitive_paths() {
 async fn ca1_ca4_the_users_ask_rules_count_at_every_level() {
     let setup = setup();
     for level in PermissionLevel::ALL {
-        for text in ["regla de comando", "regla de archivo"] {
+        for text in ["regla de comando", "regla de archivo", "gancho"] {
             let (cards, reply) = setup.send(level, text, false).await;
             assert_eq!((cards.len(), &*reply), (1, "negado"), "{level} {text}");
         }
@@ -310,6 +310,11 @@ async fn ca6_a_message_goes_with_the_level_it_is_sent_with() {
         setup.service.respond(id.clone(), request, false).await.unwrap();
     }
     run.await.unwrap().unwrap();
+}
+
+#[test]
+fn a_message_sent_to_the_agent_without_a_level_asks_first() {
+    assert_eq!(PromptAttachments::default().permission, AskFirst);
 }
 
 #[tokio::test]

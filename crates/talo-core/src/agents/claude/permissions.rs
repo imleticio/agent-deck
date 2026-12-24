@@ -41,7 +41,7 @@ pub(super) fn allows(
 }
 
 /// Whether only the user can answer it at any level: a question, or what they told Claude Code to
-/// always ask about.
+/// always ask about, with a rule or a hook.
 fn needs_the_user(request: &Value, ask_rules: bool) -> bool {
     let reason = request["decision_reason_type"].as_str();
     // Of a command made of several, Claude Code does not say that a rule is for one of them, but it
@@ -55,7 +55,7 @@ fn needs_the_user(request: &Value, ask_rules: bool) -> bool {
     !request["tool_name"].is_string()
         || protocol::is_question(request)
         || request["requires_user_interaction"] == true
-        || reason == Some("rule")
+        || matches!(reason, Some("rule" | "hook"))
         || !request["matched_ask_rule"].is_null()
         || hidden_rule
 }
