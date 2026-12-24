@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use common::boot;
 use common::claude::{fake, open, send, start, type_text};
 use common::window::Window;
-use iced::Size;
 use iced::futures::{Stream, StreamExt};
+use iced::{Size, widget::Id};
 use iced_test::Simulator;
-use talo_app::by_project::{Event, Group, Node, changed, folders, listed};
+use talo_app::by_project::{Event, Group, Node, changed, folders, listed, new_thread_in, plus_id};
 use talo_app::projects::{self, missing_folders};
 use talo_app::ring::Ring;
 use talo_app::{App, Message, Screen};
@@ -786,6 +786,148 @@ async fn ca7_a_new_thread_starts_in_the_folder_of_a_worktree() {
     let thread = &app.chat().unwrap().conversation;
     assert_eq!(thread.repository_path, Some(place.folder(DOCS)));
     assert_eq!(thread.project_id, Some(ids[0].clone()));
+}
+
+#[tokio::test]
+async fn the_plus_of_a_project_starts_a_thread_in_its_main_checkout() {
+    let (place, mut app, ids) = example().await;
+    send(
+        &mut app,
+        Message::Projects(projects::Event::Missing([ids[2].clone()].into())),
+    )
+    .await;
+    let thread = app.tree()[0].groups[0].threads[0].conversation.id.clone();
+    open(&mut app, &thread).await;
+    assert_eq!(new_thread_in("api"), "New thread in api");
+    let plus = |id: &str| Id::from(plus_id(id));
+    let mut window = Window::open(app, SIZE).await;
+    assert!(
+        window.visible(plus(&ids[2])).is_none(),
+        "its folder is gone"
+    );
+    for folded in [false, true] {
+        if folded {
+            let node = Node::Project(ids[0].clone());
+            window.send(Message::ByProject(Event::Fold(node))).await;
+        }
+        let before = tree(&window.app);
+        window.press(plus(&ids[0])).await;
+        assert_eq!(tree(&window.app), before, "it does not fold");
+        assert_eq!(window.app.selected(), None);
+        let label = talo_app::repository_label(&place.folder("dev/api"), Some("main"));
+        assert_eq!(window.app.repository_label(), Some(label));
+        window.press(plus(&ids[1])).await;
+        let question = window.app.question().unwrap();
+        assert_eq!(question, "What do you want to work on in web?");
+    }
+}
+
+#[tokio::test]
+async fn the_heading_of_a_project_fits_in_the_narrowest_sidebar() {
+    let place = Place::new();
+    let ids = place.projects(&["dev/api"]).await;
+    let thread = place.thread(Some(&ids[0]), "Work", Some("dev/api")).await;
+    let mut names = Vec::new();
+    for width in [400_u16, 256, 208] {
+        let preferences = format!(r#"{{"sidebarWidth":{width}}}"#);
+        fs::write(place.root.join("data/preferences.json"), preferences).unwrap();
+        let mut app = boot(place.data()).await;
+        assert_eq!(app.sidebar_width(), Some(f32::from(width)));
+        look(&mut app).await;
+        open(&mut app, &thread).await;
+        let mut run = start(&mut app, "permiso");
+        while app.tree()[0]
+            .urgent()
+            .is_none_or(|(state, _)| state != State::Approval)
+        {
+            let message = run.next().await.expect("it asks");
+            send(&mut app, message).await;
+        }
+        // Only the heading of the project has them.
+        fold_in(&mut app, &ids[0]).await;
+        let mut window = Window::open(app, SIZE).await;
+        let parts = |window: &mut Window| {
+            let mut parts = vec![window.visible("api").unwrap(), window.visible("1").unwrap()];
+            // Where it does not fit, its icon and the ring say it.
+            let state = window.visible("Approval");
+            assert_eq!(state.is_some(), width > 208);
+            parts.extend(state);
+            parts.push(window.visible(Id::from(plus_id(&ids[0]))).unwrap());
+            for pair in parts.windows(2) {
+                assert!(pair[0].x + pair[0].width <= pair[1].x, "{width}: {parts:?}");
+            }
+            parts
+        };
+        let still = parts(&mut window);
+        let plus = still[still.len() - 1];
+        assert!(plus.x + plus.width <= f32::from(width) - 8.0);
+        names.push(still[0].width);
+        assert!(window.visible("All projects").is_some(), "not cut either");
+        // The pointer over it moves nothing.
+        let position = plus.center();
+        let moved = iced::mouse::Event::CursorMoved { position };
+        window.mouse(position, moved).await;
+        assert_eq!(parts(&mut window), still);
+        window.send(Message::Stop).await;
+    }
+    assert!(
+        names.iter().all(|name| *name == names[0]),
+        "whole: {names:?}"
+    );
+}
+
+async fn fold_in(app: &mut App, project: &str) {
+    fold(app, Node::Project(project.to_owned())).await;
+}
+
+#[tokio::test]
+async fn over_the_projects_there_is_one_line_and_no_general_new_thread() {
+    let (_place, mut app, ids) = example().await;
+    assert!(!shows(&app, "Threads") && !shows(&app, "New thread"));
+    let mut window = Window::open(app, SIZE).await;
+    let filter = window.visible("All projects").unwrap();
+    let toggle = window.visible("By project").unwrap();
+    assert!((filter.center_y() - toggle.center_y()).abs() < 1.0);
+    // By section there are no headings to start one in.
+    window.press("By project").await;
+    app = window.app;
+    assert!(!shows(&app, "Threads") && shows(&app, "New thread"));
+    // Nor when the folder of every project is gone.
+    tell(&mut app, Event::ToggleView).await;
+    let gone = projects::Event::Missing(ids.into_iter().collect());
+    send(&mut app, Message::Projects(gone)).await;
+    assert!(shows(&app, "New thread"));
+
+    let empty = tempdir().unwrap();
+    let app = boot(empty.path().to_path_buf()).await;
+    assert!(app.by_project());
+    assert!(shows(&app, "New thread") && shows(&app, "Add project…"));
+}
+
+#[tokio::test]
+async fn the_letters_of_the_projects_have_different_colors() {
+    let place = Place::new();
+    for name in ["a", "b", "c", "d", "e"] {
+        repository(&place.root.join("dev").join(name));
+    }
+    let folders = [
+        "dev/a", "dev/b", "dev/c", "dev/d", "dev/e", "dev/api", "dev/web",
+    ];
+    let ids = place.projects(&folders).await;
+    let colors =
+        |app: &App| -> Vec<f32> { ids.iter().filter_map(|id| app.project_hue(id)).collect() };
+    let mut app = boot(place.data()).await;
+    let first = colors(&app);
+    let mut different = first.clone();
+    different.sort_by(f32::total_cmp);
+    different.dedup();
+    assert_eq!(different.len(), folders.len(), "{first:?}");
+    // The same one folded, filtered, after a restart and with one more.
+    fold_in(&mut app, &ids[0]).await;
+    send(&mut app, Message::SelectProject(Some(ids[3].clone()))).await;
+    assert_eq!(colors(&app), first);
+    place.projects(&["dev/old-repo"]).await;
+    assert_eq!(colors(&boot(place.data()).await), first);
 }
 
 #[tokio::test]

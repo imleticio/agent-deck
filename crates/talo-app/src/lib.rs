@@ -9,11 +9,13 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use iced::futures::channel::mpsc;
-use iced::futures::{SinkExt, StreamExt};
+use iced::futures::future::{Either, select};
+use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard::{self, key};
 use iced::widget::text::LineHeight;
 use iced::widget::text_editor::{self, Binding, KeyPress};
@@ -167,6 +169,9 @@ pub const REPARSE_BYTES: usize = 256;
 /// How long the app waits, once its agents are stopped, to hear that every message is saved.
 const LAST_WORDS: Duration = Duration::from_secs(3);
 
+/// How long the agent's check goes on before the sidebar says so.
+const AGENT_SLOW: Duration = Duration::from_secs(3);
+
 /// How often [`App::subscription`] flushes a reply's unparsed tail while there is one.
 pub const MARKDOWN_FLUSH: Duration = Duration::from_millis(50);
 
@@ -301,6 +306,8 @@ pub enum Message {
     /// Result of the startup `agents().status()` check: the banner text, if the agent is
     /// not available.
     AgentStatus(Option<String>),
+    /// It takes long to answer.
+    AgentSlow,
     /// A click on a sidebar conversation (its id).
     Open(String),
     MessagesLoaded {
@@ -590,6 +597,8 @@ pub struct App {
     window_size: iced::Size,
     /// The startup agent check answered (`AgentStatus`).
     agent_checked: bool,
+    /// It takes long to answer.
+    agent_slow: bool,
     /// What is behind the content: the macOS glass or the solid sidebar color.
     backdrop: glass::Backdrop,
     /// What the chat side shows: the chat or Settings.
@@ -724,6 +733,7 @@ impl App {
             window_id: None,
             window_size: WINDOW_SIZE,
             agent_checked: false,
+            agent_slow: false,
             backdrop: glass::Backdrop::default(),
             screen: Screen::Chat,
             chat_background: background::Preference::default(),
@@ -770,7 +780,7 @@ impl App {
                 let task = if check_agent {
                     Task::batch([
                         sidebar,
-                        Task::perform(agent_status(core.clone()), Message::AgentStatus),
+                        Task::stream(check_agent_status(core.clone())),
                     ])
                 } else {
                     sidebar
@@ -876,6 +886,7 @@ impl App {
                     return self.load_models();
                 }
             }
+            Message::AgentSlow => self.agent_slow = true,
             Message::Open(id) => {
                 let Some(conversation) = self.sidebar.conversation(&id).cloned() else {
                     return Task::none();
@@ -2128,27 +2139,23 @@ impl App {
     }
 
     /// The top bar's share of the window's buttons and the button that hides the sidebar, then
-    /// `Projects` and `Threads`, and at the bottom the agent's status line and `Settings`.
+    /// the threads, and at the bottom `Settings`, under the agent's status line if it is not ready.
     fn sidebar_view(&self, width: f32) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
         let in_settings = self.screen == Screen::Settings;
-        let status = row![
-            container(space())
-                .width(6)
-                .height(6)
-                .style(styles::dot(self.agent_dot())),
-            text(self.agent_label()).size(12)
-        ]
-        .spacing(21)
-        .align_y(Center);
-        let bottom = column![
-            rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))),
-            container(status)
+        let status = self.agent_note().map(|note| {
+            let dot = container(space()).width(6).height(6);
+            let status = row![dot.style(styles::dot(self.agent_dot())), text(note).size(12)];
+            container(status.spacing(21).align_y(Center))
                 .height(32)
                 .padding([0, 13])
                 .align_y(Center)
-                .style(styles::tinted(p.muted_foreground)),
+                .style(styles::tinted(p.muted_foreground))
+        });
+        let bottom = column![
+            rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))),
+            status,
             nav_button(
                 p,
                 surface,
@@ -2194,16 +2201,11 @@ impl App {
         }
     }
 
-    /// The threads by project, or `Projects` and `Threads`; their titles cut to `title_chars`.
+    /// The threads by project, or the projects and the threads by section; their titles cut to
+    /// `title_chars`. Over them, the filter and the view.
     fn sidebar_details(&self, title_chars: usize) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
-        let heading = |label| {
-            text(label)
-                .size(12)
-                .font(medium())
-                .color(p.sidebar_foreground)
-        };
         // Talo's `New thread` button: `h-9 px-2 text-xs text-muted-foreground`, `MessageSquare`.
         let new_chat = button(
             row![
@@ -2219,14 +2221,14 @@ impl App {
         .padding([0, 8])
         .style(styles::list_item(p, surface, false))
         .on_press(Message::NewConversation);
-        let filter = container(self.filter_view()).align_right(Fill).clip(true);
-        let threads = row![heading("Threads"), filter, self.view_toggle()];
-        let threads = column![
-            threads.spacing(4).align_y(Center),
-            space().height(6),
-            new_chat
-        ]
-        .spacing(2);
+        // Next to it, `By project`.
+        let filter = self.filter_view(title_chars.saturating_sub(9));
+        let filter = container(filter).width(Fill).clip(true);
+        let line = row![filter, self.view_toggle()].spacing(4).align_y(Center);
+        // By project each one has a `+`.
+        let new_chat = (!self.by_project() || !self.has_plus())
+            .then(|| column![space().height(6), new_chat].spacing(2));
+        let threads = column![line, new_chat].spacing(2);
         let details = if self.by_project() {
             let projects = column![self.projects_heading(), self.tree_view(title_chars)];
             column![threads, space().height(16), projects]
@@ -3006,6 +3008,13 @@ impl App {
         format!("{name} · {}", self.agent_state())
     }
 
+    /// What the bottom of the sidebar says of the agent: nothing when it is ready or has just started.
+    pub fn agent_note(&self) -> Option<String> {
+        let ready = self.agent_state() == "ready";
+        let starting = !self.agent_checked && !self.agent_slow;
+        (!ready && !starting).then(|| self.agent_label())
+    }
+
     fn agent_state(&self) -> &'static str {
         match (self.agent_checked, &self.agent_error) {
             (false, _) => "checking",
@@ -3390,6 +3399,22 @@ fn decode_haze(path: &Path) -> Result<Arc<image::RgbImage>, String> {
 
 /// Banner text when the agent is not available, from `agents().status()`.
 ///
+/// [`agent_status`], and before it that it takes long, if it does.
+fn check_agent_status(core: Core) -> impl Stream<Item = Message> {
+    iced::stream::channel(2, async move |mut output: mpsc::Sender<Message>| {
+        let status = pin!(agent_status(core));
+        let slow = pin!(talo_core::worktrees::pause(AGENT_SLOW));
+        let status = match select(status, slow).await {
+            Either::Left((status, _)) => status,
+            Either::Right(((), status)) => {
+                let _ = output.send(Message::AgentSlow).await;
+                status.await
+            }
+        };
+        let _ = output.send(Message::AgentStatus(status)).await;
+    })
+}
+
 /// `status()` only reports. When it says the agent is not installed without a reason (OpenCode),
 /// `models()` asks talo-core for it (it starts nothing when the binary is missing). An installed
 /// but stopped OpenCode is started by talo-core on first send.

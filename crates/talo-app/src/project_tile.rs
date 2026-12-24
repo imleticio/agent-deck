@@ -45,6 +45,9 @@ const PIXELS: u32 = 60;
 /// Hues of the projects without an icon: 20 degrees or more from those of a thread's state.
 const HUES: [f32; 8] = [68.0, 92.0, 118.0, 187.0, 268.0, 288.0, 308.0, 330.0];
 
+/// Two hues closer than this look the same in a small circle.
+const ALIKE: f32 = 40.0;
+
 /// The icon of a repository, ready to be drawn.
 #[derive(Debug, Clone)]
 pub struct Art {
@@ -62,7 +65,7 @@ pub fn letter(name: &str) -> String {
     )
 }
 
-/// The color of a project, always the same for its id.
+/// The color a project has if no other has it ([`hues`]), always the same for its id.
 pub fn hue(id: &str) -> f32 {
     // FNV-1a: the standard library's hash may change with its version.
     let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -71,6 +74,28 @@ pub fn hue(id: &str) -> f32 {
     // Mixed, as ids that differ little would share it.
     let hash = (hash ^ (hash >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
     HUES[((hash >> 33) % HUES.len() as u64) as usize]
+}
+
+/// The hue of each project, in the order they were added: its own, or if one before has one that looks
+/// like it, the most unlike those in use. After each 8 projects all are free again. One more project
+/// changes none of the ones before.
+pub fn hues<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<f32> {
+    let mut hues: Vec<f32> = Vec::new();
+    for id in ids {
+        let used = &hues[hues.len() / HUES.len() * HUES.len()..];
+        let alone = |hue: f32| {
+            let apart = used.iter().map(|used| (hue - used).abs());
+            apart.map(|it| it.min(360.0 - it)).fold(f32::MAX, f32::min)
+        };
+        let own = hue(id);
+        let other = || {
+            HUES.into_iter()
+                .max_by(|a, b| alone(*a).total_cmp(&alone(*b)))
+        };
+        let alike = alone(own) < ALIKE;
+        hues.push(alike.then(other).flatten().unwrap_or(own));
+    }
+    hues
 }
 
 /// The tile and the letter of `hue`.
@@ -94,9 +119,9 @@ fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Tile<'a> {
     Icon(&'a Art),
-    /// Of the project with this id and name.
+    /// Of the project with this name, in its hue.
     Letter {
-        id: &'a str,
+        hue: f32,
         name: &'a str,
     },
     /// Its folder is gone.
@@ -131,7 +156,7 @@ pub(crate) fn view<'a>(p: &Palette, mode: Mode, tile: Tile<'_>) -> Element<'a, M
             let part = picture.content_fit(ContentFit::Contain);
             return circle(part.width(INSIDE).height(INSIDE).into(), Some(behind));
         }
-        Tile::Letter { id, name } => (name, colors(hue(id), mode)),
+        Tile::Letter { hue, name } => (name, colors(hue, mode)),
         Tile::Gone { name } => (
             name,
             (p.muted, styles::mix(p.muted, p.muted_foreground, 0.75)),

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{Column, button, column, container, row, stack, text, tooltip};
+use iced::widget::{Column, button, column, container, hover, row, stack, text, tooltip};
 use iced::{Center, Element, Fill, Padding, Task};
 use talo_core::models::{Conversation, Project};
 use talo_core::services::thread_state::{self, Activity, State};
@@ -52,6 +52,15 @@ const BETWEEN: f32 = 10.0;
 /// What the circle, its ring and the larger name of a project take, in characters.
 const CIRCLE_CHARS: usize = 7;
 
+/// The side of the `+` of a project, and the characters it takes.
+const PLUS: f32 = 22.0;
+const PLUS_CHARS: usize = 4;
+
+/// The state of a project is only its icon if its words would leave less than this of the name.
+const NAME_CHARS: usize = 5;
+/// `Working 10s`: as long while the seconds go by.
+const WORKING_CHARS: usize = 11;
+
 /// Something that folds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Node {
@@ -84,7 +93,7 @@ pub enum Event {
         files: Option<usize>,
     },
     Folders(Folders),
-    /// `New thread here`, in a worktree of a project.
+    /// `New thread here`, in a worktree of a project, or its `+`, in its main checkout.
     NewThread {
         project: String,
         worktree: PathBuf,
@@ -203,6 +212,16 @@ pub fn head_label(head: &Head) -> String {
         Head::Branch(branch) => branch.clone(),
         Head::Detached(commit) => format!("HEAD detached @ {commit}"),
     }
+}
+
+/// The id of the `+` of a project.
+pub fn plus_id(project: &str) -> String {
+    format!("new-thread-{project}")
+}
+
+/// `New thread in api`, over the `+` of a project.
+pub fn new_thread_in(project: &str) -> String {
+    format!("New thread in {project}")
 }
 
 /// Whether the system asks for less motion, now.
@@ -468,6 +487,50 @@ impl App {
         ])
     }
 
+    /// Whether any project can have a new thread from its heading.
+    pub(crate) fn has_plus(&self) -> bool {
+        let mut projects = self.sidebar.projects.iter();
+        projects.any(|entry| self.plus(&entry.project).is_some())
+    }
+
+    /// What the `+` of a project does; `None` without a folder to start in.
+    fn plus(&self, project: &Project) -> Option<Message> {
+        if self.folder_problem(project).is_some() {
+            return None;
+        }
+        let worktree = PathBuf::from(project.root_path.as_ref()?);
+        let project = project.id.clone();
+        Some(Message::ByProject(Event::NewThread { project, worktree }))
+    }
+
+    /// The `+` at the end of the heading of a project, quiet until the pointer is on it.
+    fn plus_view(&self, project: &Project) -> Option<Element<'_, Message>> {
+        let press = self.plus(project)?;
+        let p = self.palette;
+        let surface = self.sidebar_surface();
+        let plus = |color| container(icon(Icon::Plus, 14.0, color)).center(Fill);
+        let quiet = plus(surface.text(p.muted_foreground, 0.75));
+        let button = button(hover(quiet, plus(p.sidebar_foreground)))
+            .width(PLUS)
+            .height(PLUS)
+            .padding(0)
+            .style(styles::list_item(p, surface, false))
+            .on_press(press);
+        let button = container(button).id(plus_id(&project.id));
+        Some(self.hinted(button, new_thread_in(&project.name)))
+    }
+
+    /// `view`, and `hint` with the pointer over it.
+    fn hinted<'a>(
+        &self,
+        view: impl Into<Element<'a, Message>>,
+        hint: String,
+    ) -> Element<'a, Message> {
+        let hint = container(text(hint).size(12)).padding([6, 10]);
+        let hint = hint.style(styles::settings_card(self.palette));
+        tooltip(view, hint, tooltip::Position::Right).gap(8).into()
+    }
+
     /// `By project`, marked while they are.
     pub(crate) fn view_toggle(&self) -> Element<'_, Message> {
         button(text(BY_PROJECT).size(12).wrapping(text::Wrapping::None))
@@ -627,25 +690,37 @@ impl App {
         let small = |label: String| text(label).size(11).wrapping(text::Wrapping::None);
         let changes = line.changes.map(|files| format!("● {files}"));
         let count = line.count.map(|count| count.to_string());
-        let after = [
-            line.note,
-            changes.as_deref(),
-            count.as_deref(),
-            line.urgent.map(|(_, label)| label),
-        ];
-        // An icon takes the place of two characters.
+        let after = [line.note, changes.as_deref(), count.as_deref()];
+        let plus = line
+            .project
+            .and_then(|(project, _)| self.plus_view(project));
         let after = after
             .into_iter()
             .flatten()
             .map(|it| it.chars().count() + 1)
             .sum::<usize>();
-        let after = after + if line.urgent.is_some() { 2 } else { 0 };
         let after = after
             + if line.project.is_some() {
-                CIRCLE_CHARS
+                CIRCLE_CHARS + if plus.is_some() { PLUS_CHARS } else { 0 }
             } else {
                 0
             };
+        // An icon takes the place of two characters.
+        let state = |label: usize| after + 2 + label + 1;
+        let whole = line.urgent.map_or(after, |(kind, label)| {
+            let working = kind == State::Working;
+            state(
+                label
+                    .chars()
+                    .count()
+                    .max(if working { WORKING_CHARS } else { 0 }),
+            )
+        });
+        let least = line.name.chars().count().min(NAME_CHARS);
+        let short = line.project.is_some()
+            && line.urgent.is_some()
+            && line.chars.saturating_sub(whole) < least;
+        let after = if short { state(0) } else { whole };
         let name = text(truncate(line.name, line.chars.saturating_sub(after).max(4)));
         let name = name.wrapping(text::Wrapping::None);
         let gone = line.note == Some(NOT_FOUND);
@@ -662,6 +737,13 @@ impl App {
         } else {
             Icon::ChevronDown
         };
+        let shown = |label: &str| {
+            if short {
+                String::new()
+            } else {
+                label.to_owned()
+            }
+        };
         let content = row![
             icon(arrow, 12.0, p.muted_foreground),
             line.project
@@ -671,27 +753,36 @@ impl App {
             changes.map(|changes| small(changes).color(p.approval)),
             count.map(|count| small(count).color(quiet)),
             line.urgent
-                .map(|(state, label)| state_view(p, surface, state, label.to_owned())),
+                .map(|(state, label)| state_view(p, surface, state, shown(label))),
         ];
         let heading = button(content.spacing(6).align_y(Center))
             .width(Fill)
             .padding([if line.project.is_some() { 3 } else { 5 }, 6])
             .style(styles::list_item(p, surface, false))
             .on_press(Message::ByProject(Event::Fold(line.node)));
-        let heading: Element<'_, Message> = match line.hint {
-            Some(hint) => {
-                let hint = container(text(hint).size(12)).padding([6, 10]);
-                let hint = hint.style(styles::settings_card(p));
-                tooltip(heading, hint, tooltip::Position::Right)
-                    .gap(8)
-                    .into()
-            }
+        // What is not written is said over it.
+        let unsaid = line.urgent.filter(|_| short).map(|(_, label)| label);
+        let hint = line.hint.map(|hint| match unsaid {
+            Some(label) => format!("{hint}\n{label}"),
+            None => hint,
+        });
+        let heading: Element<'_, Message> = match hint {
+            Some(hint) => self.hinted(heading, hint),
             None => heading.into(),
         };
-        if line.actions.is_empty() {
-            return heading;
+        let heading = if line.actions.is_empty() {
+            heading
+        } else {
+            self.with_actions(heading, line.actions)
+        };
+        // Beside it, so it is there also under the actions, and does not fold it.
+        match plus {
+            Some(plus) => row![container(heading).width(Fill), plus]
+                .spacing(2)
+                .align_y(Center)
+                .into(),
+            None => heading,
         }
-        self.with_actions(heading, line.actions)
     }
 }
 

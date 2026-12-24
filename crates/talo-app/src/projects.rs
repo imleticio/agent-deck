@@ -604,13 +604,25 @@ impl App {
         self.projects.icons.get(project)?.1.as_ref()
     }
 
+    /// The hue of its letter.
+    pub fn project_hue(&self, id: &str) -> Option<f32> {
+        let projects = self.sidebar.projects.iter();
+        let place = projects.clone().position(|entry| entry.project.id == id)?;
+        project_tile::hues(projects.map(|entry| entry.project.id.as_str()))
+            .get(place)
+            .copied()
+    }
+
     /// Its icon, or its letter; gray if its folder is gone.
     pub(crate) fn project_tile(&self, project: &Project) -> Element<'_, Message> {
         let (id, name) = (project.id.as_str(), project.name.as_str());
         let tile = match self.project_icon(id) {
             _ if self.projects.missing.contains(id) => Tile::Gone { name },
             Some(icon) => Tile::Icon(icon),
-            None => Tile::Letter { id, name },
+            None => Tile::Letter {
+                hue: self.project_hue(id).unwrap_or_else(|| project_tile::hue(id)),
+                name,
+            },
         };
         project_tile::view(self.palette, self.mode, tile)
     }
@@ -815,8 +827,8 @@ impl App {
             .into()
     }
 
-    /// The filter of the threads, over them; nothing without projects.
-    pub(crate) fn filter_view(&self) -> Option<Element<'_, Message>> {
+    /// The filter of the threads, over them, in `chars` characters; nothing without projects.
+    pub(crate) fn filter_view(&self, chars: usize) -> Option<Element<'_, Message>> {
         if self.sidebar.projects.is_empty() {
             return None;
         }
@@ -824,7 +836,7 @@ impl App {
         let project = self.project_filter().and_then(|id| self.project(id));
         let label = project.map_or(ALL_PROJECTS, |project| &project.name);
         let content = row![
-            text(truncate(label, 20))
+            text(truncate(label, chars.min(20)))
                 .size(12)
                 .wrapping(text::Wrapping::None),
             icon(Icon::ChevronDown, 12.0, p.muted_foreground),

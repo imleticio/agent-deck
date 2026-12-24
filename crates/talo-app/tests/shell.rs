@@ -124,6 +124,20 @@ async fn s3_the_agent_status_line_follows_the_startup_check() {
     assert_eq!(app.agent_label(), "Claude · error");
 }
 
+#[tokio::test]
+async fn the_agent_is_only_mentioned_while_it_is_not_ready() {
+    let dir = tempdir().unwrap();
+    let mut app = boot(dir.path().to_path_buf()).await;
+    assert_eq!(app.agent_note(), None, "it has just started");
+    send(&mut app, Message::AgentSlow).await;
+    assert_eq!(app.agent_note().unwrap(), "Claude · checking");
+    send(&mut app, Message::AgentStatus(None)).await;
+    assert_eq!(app.agent_note(), None);
+    let missing = "Claude is not available: sin PATH";
+    send(&mut app, Message::AgentStatus(Some(missing.into()))).await;
+    assert_eq!(app.agent_note().unwrap(), "Claude · error");
+}
+
 #[test]
 fn s3_a_click_on_a_project_selects_it_and_a_second_click_selects_no_project() {
     assert!(matches!(

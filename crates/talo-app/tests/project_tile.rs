@@ -9,7 +9,7 @@ use std::process::Command;
 use common::claude::{fake, send};
 use common::{boot, window::Window};
 use iced::{Color, Size};
-use talo_app::project_tile::{colors, find, hue, letter};
+use talo_app::project_tile::{colors, find, hue, hues, letter};
 use talo_app::theme::{DARK, LIGHT, Mode, Palette};
 use talo_app::{App, projects};
 use talo_core::Core;
@@ -349,6 +349,34 @@ fn the_color_of_a_project_is_stable_readable_and_no_state() {
                 let apart = (hue - state).abs();
                 let apart = apart.min(360.0 - apart);
                 assert!(apart >= 20.0, "{hue} {state}");
+            }
+        }
+    }
+}
+
+#[test]
+fn projects_share_a_color_only_when_there_are_more_than_colors() {
+    let ids: Vec<String> = (0..20).map(|id| format!("project-{id}")).collect();
+    let all = hues(ids.iter().map(String::as_str));
+    for eight in all.chunks(8) {
+        let mut different = eight.to_vec();
+        different.sort_by(f32::total_cmp);
+        different.dedup();
+        assert_eq!(different.len(), eight.len(), "{all:?}");
+    }
+    // One more does not change the ones before, and the first has the color it always had.
+    for count in 0..ids.len() {
+        assert_eq!(hues(ids[..count].iter().map(String::as_str)), all[..count]);
+    }
+    assert_eq!(all[0], hue(&ids[0]));
+    // The first ones are not even alike.
+    for start in 0..200 {
+        let ids: Vec<String> = (0..4).map(|id| format!("{start}-{id}")).collect();
+        let four = hues(ids.iter().map(String::as_str));
+        for (index, a) in four.iter().enumerate() {
+            for b in &four[..index] {
+                let apart = (a - b).abs();
+                assert!(apart.min(360.0 - apart) >= 40.0, "{four:?}");
             }
         }
     }
