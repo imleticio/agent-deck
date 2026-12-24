@@ -66,7 +66,7 @@ fn ca5_the_menus_their_items_and_their_keys() {
                 "Quit Talo | Cmd+q",
             ],
         ),
-        ("File", &["New Thread | Cmd+n", "Close Window"]),
+        ("File", &["New Thread | Cmd+n", "Add Project… | Cmd+o", "Close Window"]),
         (
             "View",
             &["Toggle Sidebar | Cmd+b", "Toggle Terminal | Cmd+j"],

@@ -14,14 +14,15 @@ use talo_core::services::thread_state::{Activity, State, arrange, first_line, ti
 
 use crate::icons::{Icon, icon};
 use crate::organize::{self, Place};
-use crate::{App, Message, Screen, Sidebar, folder_name, medium, styles, theme, truncate};
+use crate::{
+    App, Message, Screen, Sidebar, folder_name, medium, projects, styles, theme, truncate,
+};
 
 /// What the list says without threads.
 pub const NO_THREADS: &str = "No threads yet. Press Cmd+N to start one.";
 
 /// The place of a thread without a repo.
 pub const NO_REPOSITORY: &str = "No repository";
-
 
 /// The size of the tooltip with a whole request or error; what does not fit is in the thread.
 const TOOLTIP: iced::Size = iced::Size::new(480.0, 400.0);
@@ -64,7 +65,7 @@ pub struct ThreadRow<'a> {
     pub state: State,
     /// `Approval`, `Question`, `Failed`, `Working 2m`, `Done`, or the time since its last activity.
     pub label: String,
-    /// `api · fix-auth`, or [`NO_REPOSITORY`].
+    /// `api · fix-auth`: its project or its folder, and its branch, or [`NO_REPOSITORY`].
     pub place: String,
     /// The first line of the request or the error, whole.
     pub detail: Option<String>,
@@ -220,7 +221,8 @@ impl App {
     /// The threads as the sidebar lists them.
     pub fn threads(&self) -> Threads<'_> {
         let chats = self.sidebar.recent_chats();
-        let sections = arrange(chats.into_iter().map(|chat| (chat, self.thread_activity(chat))));
+        let chats = chats.into_iter().filter(|chat| self.projects.lists(chat));
+        let sections = arrange(chats.map(|chat| (chat, self.thread_activity(chat))));
         let rows = |section: Vec<(_, Activity)>| {
             let row = |(conversation, activity)| self.thread_row(conversation, &activity);
             section.into_iter().map(row).collect()
@@ -280,11 +282,23 @@ impl App {
             conversation,
             state,
             label: state.label(activity, self.now),
-            place: place(conversation),
+            place: self.place(conversation),
             detail,
             pinned: activity.pinned.is_some(),
             settled: activity.settled.is_some(),
             pending: activity.is_pending(),
+        }
+    }
+
+    /// `api · fix-auth`: the project, or without one the repo's folder, and the branch.
+    fn place(&self, conversation: &Conversation) -> String {
+        let project = conversation.project_id.as_deref().and_then(|id| self.project(id));
+        let folder = conversation.repository_path.as_deref().map(folder_name);
+        let name = project.map(|project| project.name.as_str()).or(folder);
+        match (name, &conversation.branch) {
+            (Some(name), Some(branch)) => format!("{name} · {branch}"),
+            (Some(name), None) => name.to_owned(),
+            (None, _) => NO_REPOSITORY.to_owned(),
         }
     }
 
@@ -349,7 +363,11 @@ impl App {
         .flatten()
         .collect();
         if sections.is_empty() {
-            let empty = self.attention.loaded.then_some(NO_THREADS);
+            let none = match self.project_filter() {
+                Some(_) => projects::NO_THREADS,
+                None => NO_THREADS,
+            };
+            let empty = self.attention.loaded.then_some(none);
             return container(text(empty.unwrap_or_default()).size(12).color(p.muted_foreground))
                 .padding([6, 8])
                 .into();
@@ -421,23 +439,23 @@ impl App {
             .padding([6, 8])
             .style(styles::list_item(p, surface, active))
             .on_press(Message::Open(id.clone()));
-        let back = organize::Event::MoveToActive(id);
+        let back = Message::Organize(organize::Event::MoveToActive(id));
         self.with_actions(row, vec![(organize::MOVE_TO_ACTIVE, back)])
     }
 
     /// `row` with `actions` over its right end while the pointer is on it.
-    fn with_actions<'a>(
+    pub(crate) fn with_actions<'a>(
         &self,
         row: impl Into<Element<'a, Message>>,
-        actions: Vec<(&'static str, organize::Event)>,
+        actions: Vec<(&'static str, Message)>,
     ) -> Element<'a, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
-        let actions = actions.into_iter().map(|(label, event)| {
+        let actions = actions.into_iter().map(|(label, message)| {
             button(text(label).size(11))
                 .padding([2, 6])
                 .style(styles::row_action(p, surface))
-                .on_press(Message::Organize(event))
+                .on_press(message)
                 .into()
         });
         let actions = container(iced::widget::Row::with_children(actions).spacing(4))
@@ -467,12 +485,13 @@ impl App {
         let title = if active { title.font(medium()) } else { title };
         let id = conversation.id.clone();
         let mut actions = vec![if thread.pinned {
-            (organize::UNPIN, organize::Event::Unpin(id.clone()))
+            (organize::UNPIN, Message::Organize(organize::Event::Unpin(id.clone())))
         } else {
-            (organize::PIN, organize::Event::Pin(id.clone()))
+            (organize::PIN, Message::Organize(organize::Event::Pin(id.clone())))
         }];
         if !thread.pending {
-            actions.push((organize::SETTLE, organize::Event::Settle(id.clone())));
+            let settle = Message::Organize(organize::Event::Settle(id.clone()));
+            actions.push((organize::SETTLE, settle));
         }
         let mut content = column![
             row![
@@ -506,15 +525,6 @@ impl App {
             .style(styles::list_item(p, surface, active))
             .on_press(Message::Open(id));
         self.with_actions(row, actions)
-    }
-}
-
-/// `api · fix-auth`: the repo's folder and the branch, or [`NO_REPOSITORY`].
-fn place(conversation: &Conversation) -> String {
-    match (&conversation.repository_path, &conversation.branch) {
-        (Some(path), Some(branch)) => format!("{} · {branch}", folder_name(path)),
-        (Some(path), None) => folder_name(path).to_owned(),
-        (None, _) => NO_REPOSITORY.to_owned(),
     }
 }
 

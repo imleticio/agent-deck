@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use iced::futures::Stream;
 use iced::futures::channel::mpsc;
 
-use crate::{Message, TITLE};
+use crate::{Message, TITLE, projects};
 
 /// The version `About Talo` shows.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -23,6 +23,7 @@ pub enum Item {
     ShowAll,
     Quit,
     NewThread,
+    AddProject,
     CloseWindow,
     ToggleSidebar,
     ToggleTerminal,
@@ -48,7 +49,14 @@ pub const MENUS: [Menu; 4] = [
             Some(Item::Quit),
         ],
     ),
-    ("File", &[Some(Item::NewThread), Some(Item::CloseWindow)]),
+    (
+        "File",
+        &[
+            Some(Item::NewThread),
+            Some(Item::AddProject),
+            Some(Item::CloseWindow),
+        ],
+    ),
     (
         "View",
         &[Some(Item::ToggleSidebar), Some(Item::ToggleTerminal)],
@@ -73,6 +81,7 @@ impl Item {
             Self::ShowAll => "Show All",
             Self::Quit => "Quit Talo",
             Self::NewThread => "New Thread",
+            Self::AddProject => "Add Project…",
             Self::CloseWindow => "Close Window",
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::ToggleTerminal => "Toggle Terminal",
@@ -88,6 +97,7 @@ impl Item {
             Self::Hide | Self::HideOthers => "h",
             Self::Quit => "q",
             Self::NewThread => "n",
+            Self::AddProject => "o",
             Self::ToggleSidebar => "b",
             Self::ToggleTerminal => "j",
             Self::Minimize => "m",
@@ -106,6 +116,7 @@ impl Item {
             Self::Settings => Some(Message::ToggleSettings),
             Self::Quit => Some(Message::QuitRequested),
             Self::NewThread => Some(Message::NewConversation),
+            Self::AddProject => Some(Message::Projects(projects::Event::Add)),
             Self::ToggleSidebar => Some(Message::ToggleSidebar),
             Self::ToggleTerminal => Some(Message::ToggleTerminal),
             _ => None,

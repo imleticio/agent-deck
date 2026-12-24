@@ -50,6 +50,7 @@ pub mod menu;
 pub mod organize;
 pub mod popover;
 pub mod paste_dialog;
+pub mod projects;
 pub mod reading;
 pub mod rename;
 pub mod requests;
@@ -243,6 +244,11 @@ impl DraftRepository {
     /// Its folder's name.
     fn name(&self) -> &str {
         folder_name(&self.path)
+    }
+
+    /// Of a project just proposed it is not known yet.
+    fn branch(&self) -> Option<&str> {
+        Some(self.branch.as_str()).filter(|branch| !branch.is_empty())
     }
 }
 
@@ -441,6 +447,8 @@ pub enum Message {
     Delete(delete_dialog::Event),
     /// Choosing the model and its effort (HU #33).
     Choices(choices::Event),
+    /// Projects and their folders (HU #38).
+    Projects(projects::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -632,6 +640,8 @@ pub struct App {
     deletion: delete_dialog::Deletion,
     /// The models chosen for the threads, and the menus to choose them (HU #33).
     choices: choices::Choices,
+    /// The folders of the projects, and the menus to choose one (HU #38).
+    projects: projects::Projects,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -739,6 +749,7 @@ impl App {
             renaming: rename::Renaming::default(),
             deletion: delete_dialog::Deletion::default(),
             choices: choices::Choices::default(),
+            projects: projects::Projects::default(),
         }
     }
 
@@ -787,6 +798,7 @@ impl App {
         }
         let place = self.thread_place();
         let shown = self.selected().map(str::to_owned);
+        let screen = self.screen;
         let put_back = self.put_back_if_asked(&message);
         let mut task = self.handle(message);
         if let Some(put_back) = put_back {
@@ -800,6 +812,9 @@ impl App {
             chat.work.hold(self.reading.following());
         }
         self.leave_menu(shown.as_deref());
+        if self.has_dialog() || self.screen != screen || self.selected() != shown.as_deref() {
+            self.projects.close();
+        }
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
         }
@@ -823,6 +838,9 @@ impl App {
                 if self.has_dialog() => {}
             // That screen has no Settings, and they would be open after it.
             Message::ToggleSettings if self.failed_copy.is_some() => {}
+            Message::SidebarLoaded(Ok(sidebar)) if self.projects.is_older(&sidebar) => {
+                return self.reload_sidebar();
+            }
             Message::SidebarLoaded(Ok(mut sidebar)) => {
                 self.renaming.apply(&mut sidebar);
                 self.deletion.apply(&mut sidebar);
@@ -830,6 +848,7 @@ impl App {
                 self.attention.load(&sidebar);
                 self.sidebar = sidebar;
                 self.sidebar_error = None;
+                self.place_open_threads();
                 if self
                     .draft()
                     .is_some_and(|draft| !draft.chosen && draft.repository.is_none())
@@ -877,6 +896,10 @@ impl App {
             Message::Send => return self.send(),
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
             Message::Escape if self.choices.is_open() => return self.close_menu(),
+            Message::Escape if self.projects.is_open() => self.projects.close(),
+            Message::Escape if self.projects.has_dialog() => {
+                return self.organize_projects(projects::Event::CancelRemove);
+            }
             Message::Escape if self.deletion.has_dialog() => {
                 return self.delete(delete_dialog::Event::Cancel);
             }
@@ -981,6 +1004,7 @@ impl App {
             }
             Message::Question(event) => return self.question_event(event),
             Message::Choices(event) => return self.choose(event),
+            Message::Projects(event) => return self.organize_projects(event),
             Message::Responded {
                 conversation_id,
                 request_id,
@@ -993,7 +1017,7 @@ impl App {
                 }
             }
             Message::Responded { error: None, .. } => {}
-            Message::SelectProject(project_id) => self.selected_project = project_id,
+            Message::SelectProject(project_id) => return self.select_project(project_id),
             Message::NewConversation => {
                 if self.core.is_some() {
                     return self.open_draft();
@@ -1017,11 +1041,15 @@ impl App {
                 if let Some(draft) = self.draft.as_mut() {
                     draft.repository = None;
                     draft.chosen = true;
+                    return self.place_draft();
                 }
             }
             Message::RepositorySuggested(repository) => {
                 if let Some(draft) = self.draft.as_mut().filter(|draft| !draft.chosen) {
                     draft.repository = Some(repository);
+                    if self.chat.is_none() {
+                        return self.place_draft();
+                    }
                 }
             }
             Message::FolderPicked(None) => self.picking_folder = false,
@@ -1051,6 +1079,9 @@ impl App {
                                 self.notice = Some(error);
                             }
                         }
+                    }
+                    if self.chat.is_none() {
+                        return self.place_draft();
                     }
                 }
             }
@@ -1475,7 +1506,7 @@ impl App {
 
     /// Whether a question about closing or deleting covers the window.
     fn has_dialog(&self) -> bool {
-        self.close.is_some() || self.deletion.has_dialog()
+        self.close.is_some() || self.deletion.has_dialog() || self.projects.has_dialog()
     }
 
     /// Esc and the rest of the keys are for the question that opens.
@@ -1505,6 +1536,7 @@ impl App {
             || self.renaming.is_storing()
             || self.deletion.is_deleting()
             || self.choices.is_storing()
+            || self.projects.is_storing()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1609,7 +1641,8 @@ impl App {
             *draft = Draft::default();
             return self.suggest_repository();
         }
-        Task::none()
+        // The project of the thread that was open is not that of its repository.
+        self.place_draft()
     }
 
     /// Keeps what is typed in the message field for when its conversation or the draft is shown
@@ -1637,9 +1670,15 @@ impl App {
         }
     }
 
-    /// Looks up the repo of the most recently updated conversation that has one, to suggest it in
-    /// the draft ([`Message::RepositorySuggested`]); nothing if it is not a repo any more.
-    fn suggest_repository(&self) -> Task<Message> {
+    /// Proposes the folder of the project in use in the draft or, without one, looks up the repo of
+    /// the most recently updated conversation that has one, to suggest it
+    /// ([`Message::RepositorySuggested`]); nothing if it is not a repo any more.
+    fn suggest_repository(&mut self) -> Task<Message> {
+        if let Some(proposed) = self.propose_project() {
+            return proposed;
+        }
+        // One whose folder is gone has no new threads.
+        let gone = self.place_draft();
         let last = self
             .sidebar
             .recent_chats()
@@ -1652,7 +1691,7 @@ impl App {
                     Err(_) => Task::none(),
                 })
             }
-            None => Task::none(),
+            None => gone,
         }
     }
 
@@ -1891,6 +1930,12 @@ impl App {
             }
             _ => None,
         }));
+        let folders = self.project_folders();
+        if !folders.is_empty() {
+            subscriptions.push(Subscription::run_with(folders, |folders| {
+                projects::missing_folders(folders)
+            }));
+        }
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
         }
@@ -2004,7 +2049,8 @@ impl App {
         let dialog = self
             .close
             .map(|step| close_dialog::view(p, step, self.working()))
-            .or_else(|| self.delete_view());
+            .or_else(|| self.delete_view())
+            .or_else(|| self.removal_view());
         paste_dialog::over(content.into(), dialog)
     }
 
@@ -2123,45 +2169,6 @@ impl App {
                 .font(medium())
                 .color(p.sidebar_foreground)
         };
-        let selected_project = self.selected_project.as_deref();
-        let mut projects = column![heading("Projects"), space().height(12)].spacing(2);
-        if self.sidebar.projects.is_empty() {
-            projects = projects.push(
-                container(
-                    row![
-                        icon(Icon::Folder, 14.0, p.muted_foreground),
-                        text("No projects yet").size(12)
-                    ]
-                    .spacing(8)
-                    .align_y(Center),
-                )
-                .padding([0, 2])
-                .style(styles::tinted(p.muted_foreground)),
-            );
-        }
-        for entry in &self.sidebar.projects {
-            let id = entry.project.id.as_str();
-            let selected = selected_project == Some(id);
-            let color = if selected {
-                p.sidebar_foreground
-            } else {
-                p.muted_foreground
-            };
-            projects = projects.push(
-                button(
-                    row![
-                        icon(Icon::Folder, 14.0, color),
-                        text(truncate(&entry.project.name, title_chars)).size(12).wrapping(text::Wrapping::None)
-                    ]
-                    .spacing(8)
-                    .align_y(Center),
-                )
-                .width(Fill)
-                .padding([6, 8])
-                .style(styles::list_item(p, surface, selected))
-                .on_press(project_click(id, selected_project)),
-            );
-        }
         // Talo's `New thread` button: `h-9 px-2 text-xs text-muted-foreground`, `MessageSquare`.
         let new_chat = button(
             row![
@@ -2178,13 +2185,13 @@ impl App {
         .style(styles::list_item(p, surface, false))
         .on_press(Message::NewConversation);
         let recent = column![
-            heading("Threads"),
+            row![heading("Threads"), space::horizontal(), self.filter_view()].align_y(Center),
             space().height(6),
             new_chat,
             self.threads_view(title_chars)
         ]
         .spacing(2);
-        column![projects, space().height(24), recent]
+        column![self.projects_view(title_chars), space().height(24), recent]
             .padding(Padding {
                 top: 8.0,
                 right: 16.0,
@@ -2332,17 +2339,22 @@ impl App {
         .into()
     }
 
-    /// The empty thread, centered: the question, whose repo name opens the folder picker, the repo's
-    /// path and branch (or `Choose repository`), the banners and the message field.
+    /// The empty thread, centered: the question, whose name opens the projects (without any, the folder
+    /// picker), the repo's path and branch (or `Choose project` and `Choose repository`), the banners and the message field.
     fn draft_view<'a>(&'a self, banners: Vec<&'a str>) -> Element<'a, Message> {
         let p = self.palette;
         let repository = self.draft().and_then(|draft| draft.repository.as_ref());
-        let question: Vec<text::Span<'a, Message>> = match repository {
-            Some(repo) => vec![
+        // Without projects there is nothing to choose from but the folders.
+        let choose = if self.sidebar.projects.is_empty() {
+            Message::PickRepository
+        } else {
+            Message::Projects(projects::Event::Toggle(projects::Control::Draft))
+        };
+        let place = self.draft_place();
+        let question: Vec<text::Span<'a, Message>> = match place {
+            Some(place) => vec![
                 text::Span::new(format!("{QUESTION} in ")),
-                text::Span::new(repo.name())
-                    .color(p.primary)
-                    .link(Message::PickRepository),
+                text::Span::new(place).color(p.primary).link(choose.clone()),
                 text::Span::new("?"),
             ],
             None => vec![text::Span::new(format!("{QUESTION}?"))],
@@ -2389,14 +2401,27 @@ impl App {
                 .center_y(Fill),
             ]
             .into(),
-            None => button(text(label).size(14))
-                .padding([6, 12])
-                .style(styles::outline(p))
-                .on_press(Message::PickRepository)
-                .into(),
+            None => {
+                let choice = |label, message| {
+                    button(text(label).size(14))
+                        .padding([6, 12])
+                        .style(styles::outline(p))
+                        .on_press(message)
+                };
+                let project = (place.is_none() && !self.sidebar.projects.is_empty()).then(|| {
+                    let project = choice(projects::CHOOSE_PROJECT.to_owned(), choose);
+                    self.with_project_menu(projects::Control::Draft, project)
+                });
+                row![project, choice(label, Message::PickRepository)].spacing(8).into()
+            }
+        };
+        let question: Element<'a, Message> = container(question).id("question").into();
+        let question = match place {
+            Some(_) => self.with_project_menu(projects::Control::Draft, question),
+            None => question,
         };
         let mut content = column![
-            container(question).id("question"),
+            question,
             repository,
             space().height(8),
         ]
@@ -2754,18 +2779,26 @@ impl App {
         self.draft.as_ref().filter(|_| self.chat.is_none())
     }
 
-    /// What the empty thread asks: `What do you want to work on in <repo>?`; `None` without a draft.
+    /// What the empty thread asks: `What do you want to work on in <project>?`, or the repo's folder
+    /// if it is of none; `None` without a draft.
     pub fn question(&self) -> Option<String> {
-        self.draft().map(|draft| match &draft.repository {
-            Some(repo) => format!("{QUESTION} in {}?", repo.name()),
+        self.draft().map(|_| match self.draft_place() {
+            Some(place) => format!("{QUESTION} in {place}?"),
             None => format!("{QUESTION}?"),
         })
+    }
+
+    /// Where the empty thread will be.
+    fn draft_place(&self) -> Option<&str> {
+        let repository = || self.draft()?.repository.as_ref().map(DraftRepository::name);
+        let project = self.draft_project().map(|project| project.name.as_str());
+        project.or_else(repository)
     }
 
     /// The draft's repository control: [`CHOOSE_REPOSITORY`], or the repo as `~/path · branch`.
     pub fn repository_label(&self) -> Option<String> {
         self.draft().map(|draft| match &draft.repository {
-            Some(repo) => repository_label(&repo.path, Some(&repo.branch)),
+            Some(repo) => repository_label(&repo.path, repo.branch()),
             None => CHOOSE_REPOSITORY.to_owned(),
         })
     }
@@ -3107,7 +3140,7 @@ pub fn drag_event(
 }
 
 /// Window shortcuts, for the keys that the [`menu`] did not take: Cmd+N opens a new draft, Cmd+J
-/// shows or hides the terminal, Cmd+B the sidebar, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
+/// shows or hides the terminal, Cmd+O adds a project, Cmd+B hides the sidebar, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -3127,7 +3160,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     (escape && !repeat).then_some(Message::Escape)
 }
 
-/// Cmd+N, Cmd+J, Cmd+B and Cmd+, and with Shift Cmd+S, Cmd+P and Cmd+M (no Alt or Ctrl), by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J, Cmd+O, Cmd+B and Cmd+, and with Shift Cmd+S, Cmd+P and Cmd+M (no Alt or Ctrl), by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
@@ -3141,6 +3174,7 @@ fn command_shortcut(
         match key {
             'n' => Some(Message::NewConversation),
             'j' => Some(Message::ToggleTerminal),
+            'o' => Some(Message::Projects(projects::Event::Add)),
             'b' => Some(Message::ToggleSidebar),
             ',' => Some(Message::ToggleSettings),
             _ => None,
