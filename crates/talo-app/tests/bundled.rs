@@ -25,7 +25,7 @@ fn program(path: &Path, script: &str) {
 fn ca3_only_the_program_of_a_bundle_asks_the_shell() {
     let bundled = |path: &str| is_bundled(Path::new(path));
     assert!(bundled(
-        "/Applications/agent-deck.app/Contents/MacOS/agent-deck"
+        "/Applications/Talo.app/Contents/MacOS/agent-deck"
     ));
     assert!(bundled("/tmp/My copy.app/Contents/MacOS/agent-deck"));
     for path in [

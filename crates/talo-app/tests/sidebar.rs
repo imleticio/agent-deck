@@ -78,7 +78,7 @@ async fn s1_a_data_dir_that_cannot_be_opened_shows_the_error_instead_of_panickin
 
     let error = app.error().expect("the app shows an error");
     let prefix = format!(
-        "Could not open agent-deck's data in {}: ",
+        "Could not open Talo's data in {}: ",
         file.display()
     );
     assert!(error.starts_with(&prefix), "error: {error}");

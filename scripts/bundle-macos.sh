@@ -1,10 +1,10 @@
 #!/bin/bash
-# Makes target/release/agent-deck.app, signed only for this Mac (ad hoc), and prints its path in the
+# Makes target/release/Talo.app, signed only for this Mac (ad hoc), and prints its path in the
 # last line. It is put together in another folder and moved into place once it is whole: if anything
 # fails, what was there stays as it was.
 set -euo pipefail
 
-app=target/release/agent-deck.app
+app=target/release/Talo.app
 
 fail() {
   echo "bundle-macos.sh: $1" >&2
@@ -40,7 +40,7 @@ clean() {
 trap clean EXIT
 trap 'exit 1' HUP INT TERM
 
-new="$stage/agent-deck.app"
+new="$stage/Talo.app"
 program="$new/Contents/MacOS/agent-deck"
 plist="$new/Contents/Info.plist"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"

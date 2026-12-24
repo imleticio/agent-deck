@@ -253,24 +253,23 @@ async fn ca5_while_it_copies_again_the_buttons_wait() {
 }
 
 #[test]
-fn ca6_the_window_and_the_process_are_named_agent_deck() {
-    assert_eq!(talo_app::TITLE, "agent-deck");
-    // macOS's menu takes `About …` and `Quit …` from the process's name.
+fn ca6_the_window_is_named_talo_and_the_program_agent_deck() {
+    assert_eq!(talo_app::TITLE, "Talo");
     assert_eq!(Path::new(APP).file_name().unwrap(), "agent-deck");
 }
 
 #[tokio::test]
-async fn ca6_settings_does_not_say_talo() {
+async fn ca6_settings_names_the_app_talo() {
     let root = tempdir().unwrap();
     let mut app = boot(&start(root.path(), None)).await;
     let task = app.update(Message::OpenSettings);
     run(&mut app, task).await;
-    assert!(shows(&app, "agent-deck"));
-    assert!(!shows(&app, "Talo"));
+    assert!(shows(&app, "Talo"));
+    assert!(!shows(&app, "agent-deck"));
 }
 
 #[tokio::test]
-async fn ca6_data_that_cannot_be_opened_names_agent_deck_and_the_folder() {
+async fn ca6_data_that_cannot_be_opened_names_talo_and_the_folder() {
     let root = tempdir().unwrap();
     // The folder itself cannot be used, so it cannot be locked.
     let file = root.path().join("file");
@@ -282,12 +281,12 @@ async fn ca6_data_that_cannot_be_opened_names_agent_deck_and_the_folder() {
     for (folder, reason) in [(&file, "File exists"), (&own, "file is not a database")] {
         let app = boot(&start(folder, None)).await;
         let error = app.error().unwrap();
-        let prefix = format!("Could not open agent-deck's data in {}: ", folder.display());
+        let prefix = format!("Could not open Talo's data in {}: ", folder.display());
         assert!(
             error.starts_with(&prefix) && error.contains(reason),
             "{error}"
         );
-        assert!(shows(&app, "Could not open agent-deck's data in "));
+        assert!(shows(&app, "Could not open Talo's data in "));
     }
 }
 
@@ -356,7 +355,7 @@ fn assert_already_running(output: &Output) {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "agent-deck is already running.\n"
+        "Talo is already running.\n"
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }

@@ -6,7 +6,7 @@ use iced::widget::{button, row, space, text};
 use crate::theme::Palette;
 use crate::{Message, paste_dialog, styles};
 
-pub const BODY: &str = "Closing agent-deck stops them. Replies so far are kept.";
+pub const BODY: &str = "Closing Talo stops them. Replies so far are kept.";
 pub const CANCEL: &str = "Cancel";
 pub const CONFIRM: &str = "Stop and Close";
 /// `Stop and Close` once it was chosen.

@@ -117,7 +117,7 @@ pub fn start(folders: Folders) -> Start {
 /// The error shown when the data in `directory` cannot be opened.
 pub fn data_error(directory: &Path, error: impl fmt::Display) -> String {
     format!(
-        "Could not open agent-deck's data in {}: {error}",
+        "Could not open Talo's data in {}: {error}",
         directory.display()
     )
 }

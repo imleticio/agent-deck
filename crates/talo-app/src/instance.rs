@@ -18,7 +18,7 @@ use talo_core::errors::AppResult;
 use crate::Message;
 
 /// What the second process prints.
-pub const ALREADY_RUNNING: &str = "agent-deck is already running.";
+pub const ALREADY_RUNNING: &str = "Talo is already running.";
 
 const SOCKET: &str = "app.sock";
 

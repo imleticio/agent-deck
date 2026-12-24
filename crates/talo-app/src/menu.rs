@@ -11,7 +11,7 @@ use iced::futures::channel::mpsc;
 
 use crate::{Message, TITLE};
 
-/// The version `About agent-deck` shows.
+/// The version `About Talo` shows.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,12 +66,12 @@ pub struct Key {
 impl Item {
     pub fn label(self) -> &'static str {
         match self {
-            Self::About => "About agent-deck",
+            Self::About => "About Talo",
             Self::Settings => "Settings…",
-            Self::Hide => "Hide agent-deck",
+            Self::Hide => "Hide Talo",
             Self::HideOthers => "Hide Others",
             Self::ShowAll => "Show All",
-            Self::Quit => "Quit agent-deck",
+            Self::Quit => "Quit Talo",
             Self::NewThread => "New Thread",
             Self::CloseWindow => "Close Window",
             Self::ToggleSidebar => "Toggle Sidebar",
@@ -212,7 +212,7 @@ mod macos {
     }
 
     /// To open or to save, or what it asks over itself (`Go to Folder`). Other panels, as the one of
-    /// `About agent-deck`, are not.
+    /// `About Talo`, are not.
     fn is_file_dialog(window: &NSWindow) -> bool {
         // The one to open is a kind of the one to save.
         window.isKindOfClass(NSSavePanel::class())

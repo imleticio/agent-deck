@@ -546,7 +546,7 @@ async fn h26_ca7_translucent_window_is_only_saved_for_the_next_start() {
     assert!(background::load(dir.path()).translucent);
     assert_eq!(
         talo_app::TRANSLUCENT_HINT,
-        "Applies after restarting agent-deck"
+        "Applies after restarting Talo"
     );
 
     update(&mut app, Message::TranslucentWindow(false)).await;

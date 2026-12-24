@@ -95,7 +95,7 @@ fn ca7_the_question_names_the_thread_and_its_agent() {
     assert_eq!(title(LOGIN), QUESTION);
     assert_eq!(
         body("Claude"),
-        "Its messages are deleted from agent-deck and cannot be recovered. Your files, branches \
+        "Its messages are deleted from Talo and cannot be recovered. Your files, branches \
          and Claude's own session stay on this Mac."
     );
     assert!(body("OpenCode").contains("and OpenCode's own session stay on this Mac."));

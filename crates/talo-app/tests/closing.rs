@@ -130,7 +130,7 @@ async fn ca7_one_writing_and_one_waiting_for_an_approval_ask_before_closing() {
         assert!(!working.app.exiting());
         for text in [
             "2 agents are still working",
-            "Closing agent-deck stops them. Replies so far are kept.",
+            "Closing Talo stops them. Replies so far are kept.",
             "Cancel",
             "Stop and Close",
         ] {

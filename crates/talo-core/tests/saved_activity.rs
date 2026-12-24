@@ -1095,7 +1095,7 @@ async fn something_from_another_version_is_a_generic_row_and_the_thread_opens() 
     );
     assert_eq!(
         details(turn)[1],
-        "hologram | Damaged, or saved by another version of agent-deck"
+        "hologram | Damaged, or saved by another version of Talo"
     );
     assert!(outcome(turn).unwrap().ends_with(" · 1 failed"));
 }
