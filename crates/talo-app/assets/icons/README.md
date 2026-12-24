@@ -17,6 +17,7 @@ latest`, the threads' states, the agent's work and Claude's mark.
 | `chevron-down.svg`, `chevron-right.svg` | Lucide | `Working`, or what a turn did, open / folded |
 | `terminal.svg`, `file-text.svg`, `pencil.svg`, `wrench.svg` | Lucide | a command, a read, a change, another tool of the agent |
 | `bot.svg`, `list-checks.svg` | Lucide | a subagent, the agent's tasks |
+| `pin.svg` | Lucide | a pinned thread, by project |
 | `square.svg` | Lucide | stop (drawn filled) |
 | `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
 | `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |

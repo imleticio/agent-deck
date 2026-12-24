@@ -419,6 +419,7 @@ async fn ca6_the_filter_lists_the_threads_of_a_project_and_new_ones_are_proposed
     let core = place.core();
     let empty = core.create_project("empty".into(), None).await.unwrap().id;
     let mut app = place.boot().await;
+    common::claude::by_section(&mut app).await;
     let settle = app.threads().active[0].conversation.id.clone();
     let settled = talo_app::organize::Event::Settle(settle);
     let _ = app.update(Message::Organize(settled));

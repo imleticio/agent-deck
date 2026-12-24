@@ -34,6 +34,7 @@ use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 pub mod activity;
 pub mod background;
+pub mod by_project;
 pub mod failed_copy;
 pub mod choices;
 mod effort_bar;
@@ -47,6 +48,7 @@ pub mod icons;
 pub mod instance;
 mod live;
 pub mod menu;
+mod occlusion;
 pub mod organize;
 pub mod popover;
 pub mod paste_dialog;
@@ -449,6 +451,8 @@ pub enum Message {
     Choices(choices::Event),
     /// Projects and their folders (HU #38).
     Projects(projects::Event),
+    /// The threads by project and worktree (HU #7).
+    ByProject(by_project::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -642,6 +646,7 @@ pub struct App {
     choices: choices::Choices,
     /// The folders of the projects, and the menus to choose one (HU #38).
     projects: projects::Projects,
+    tree: by_project::ByProject,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -750,6 +755,7 @@ impl App {
             deletion: delete_dialog::Deletion::default(),
             choices: choices::Choices::default(),
             projects: projects::Projects::default(),
+            tree: by_project::ByProject::default(),
         }
     }
 
@@ -1005,6 +1011,7 @@ impl App {
             Message::Question(event) => return self.question_event(event),
             Message::Choices(event) => return self.choose(event),
             Message::Projects(event) => return self.organize_projects(event),
+            Message::ByProject(event) => return self.tree_event(event),
             Message::Responded {
                 conversation_id,
                 request_id,
@@ -1176,9 +1183,12 @@ impl App {
             }
             Message::WindowOpened(id) => {
                 self.window_id = Some(id);
-                let quit = iced::window::run(id, |_| {
+                let quit = iced::window::run(id, |window| {
                     if let Err(reason) = quit::install() {
                         eprintln!("Quitting will not ask about running agents: {reason}");
+                    }
+                    if let Err(reason) = occlusion::install(window) {
+                        eprintln!("Repositories are looked at also out of sight: {reason}");
                     }
                     if let Err(reason) = menu::install() {
                         eprintln!("Could not put the menu bar in: {reason}");
@@ -1936,6 +1946,20 @@ impl App {
                 projects::missing_folders(folders)
             }));
         }
+        let visible = Subscription::run(occlusion::visible);
+        subscriptions.push(visible.map(|seen| Message::ByProject(by_project::Event::Visible(seen))));
+        for project in self.listed_projects() {
+            subscriptions.push(Subscription::run_with(project, by_project::listed));
+        }
+        for worktree in self.counted_worktrees() {
+            let changed = |worktree: &PathBuf| by_project::changed(worktree);
+            subscriptions.push(Subscription::run_with(worktree, changed));
+        }
+        let folders = self.thread_folders();
+        if !folders.is_empty() {
+            let placed = |folders: &Vec<String>| by_project::folders(folders);
+            subscriptions.push(Subscription::run_with(folders, placed));
+        }
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
         }
@@ -2159,7 +2183,7 @@ impl App {
         }
     }
 
-    /// `Projects` and `Threads`, their titles cut to `title_chars`.
+    /// The threads by project, or `Projects` and `Threads`; their titles cut to `title_chars`.
     fn sidebar_details(&self, title_chars: usize) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
@@ -2184,14 +2208,22 @@ impl App {
         .padding([0, 8])
         .style(styles::list_item(p, surface, false))
         .on_press(Message::NewConversation);
-        let recent = column![
-            row![heading("Threads"), space::horizontal(), self.filter_view()].align_y(Center),
+        let filter = container(self.filter_view()).align_right(Fill).clip(true);
+        let threads = row![heading("Threads"), filter, self.view_toggle()];
+        let threads = column![
+            threads.spacing(4).align_y(Center),
             space().height(6),
-            new_chat,
-            self.threads_view(title_chars)
+            new_chat
         ]
         .spacing(2);
-        column![self.projects_view(title_chars), space().height(24), recent]
+        let details = if self.by_project() {
+            let projects = column![self.projects_heading(), self.tree_view(title_chars)];
+            column![threads, space().height(16), projects]
+        } else {
+            let threads = threads.push(self.threads_view(title_chars));
+            column![self.projects_view(title_chars), space().height(24), threads]
+        };
+        details
             .padding(Padding {
                 top: 8.0,
                 right: 16.0,
@@ -2372,10 +2404,16 @@ impl App {
                 container(
                     row![
                         icon(Icon::Branch, 16.0, p.muted_foreground),
-                        text(label)
-                            .size(14)
-                            .color(p.muted_foreground)
-                            .wrapping(text::Wrapping::WordOrGlyph)
+                        column![
+                            text(label)
+                                .size(14)
+                                .color(p.muted_foreground)
+                                .wrapping(text::Wrapping::WordOrGlyph),
+                            text(by_project::CURRENT_CHECKOUT)
+                                .size(12)
+                                .color(styles::mix(p.background, p.muted_foreground, 0.75))
+                        ]
+                        .spacing(2)
                     ]
                     .spacing(8)
                     .align_y(Center)

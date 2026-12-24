@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::claude::{chats, finish, open, outputs, pull_until, start};
+use common::claude::{by_section, chats, finish, open, outputs, pull_until, start};
 use common::window::Window;
 use common::boot;
 use iced::Size;
@@ -125,7 +125,8 @@ fn question() -> AgentEvent {
 
 #[tokio::test]
 async fn ca1_ca2_the_issues_example() {
-    let (dir, app, ids) = chats(&[PRICING, LOGIN]).await;
+    let (dir, mut app, ids) = chats(&[PRICING, LOGIN]).await;
+    by_section(&mut app).await;
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("Active 2").is_some());
     // The first row is the login one.
@@ -407,7 +408,8 @@ async fn ca4_move_to_active_puts_it_back() {
 
 #[tokio::test]
 async fn ca5_a_pinned_thread_goes_first_with_any_state_until_it_is_unpinned() {
-    let (dir, app, ids) = chats(&["A", "B", "C"]).await;
+    let (dir, mut app, ids) = chats(&["A", "B", "C"]).await;
+    by_section(&mut app).await;
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("Pinned 0").is_none());
     // The first row is C.

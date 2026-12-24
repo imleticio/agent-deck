@@ -88,6 +88,7 @@ async fn s3_s4_defaults_without_a_file_and_nothing_written_until_a_change() {
             sidebar_visible: true,
             last_models: Default::default(),
             permission: Default::default(),
+            by_project: true,
         }
     );
     assert_eq!(app.background_image(), None);
@@ -142,6 +143,7 @@ async fn s2_s3_s4_a_picked_image_and_the_options_persist_and_are_read_at_startup
             sidebar_visible: true,
             last_models: Default::default(),
             permission: Default::default(),
+            by_project: true,
         }
     );
     assert_eq!(restarted.background_image(), Some(saved.to_str().unwrap()));

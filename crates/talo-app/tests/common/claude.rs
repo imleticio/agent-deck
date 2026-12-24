@@ -105,6 +105,16 @@ pub async fn send(app: &mut App, message: Message) {
     run(app, task).await;
 }
 
+/// Lists the threads by section, and not by project as at first (HU #7).
+pub async fn by_section(app: &mut App) {
+    assert!(app.by_project());
+    send(
+        app,
+        Message::ByProject(talo_app::by_project::Event::ToggleView),
+    )
+    .await;
+}
+
 pub async fn open(app: &mut App, id: &str) {
     send(app, Message::Open(id.to_owned())).await;
 }

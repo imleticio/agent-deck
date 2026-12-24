@@ -66,11 +66,13 @@ pub enum Icon {
     Tasks,
     /// Claude's mark, from Simple Icons: its models.
     Claude,
+    /// `Pin`: a pinned thread, by project.
+    Pin,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 26] = [
+    pub const ALL: [Icon; 27] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -97,6 +99,7 @@ impl Icon {
         Icon::Subagent,
         Icon::Tasks,
         Icon::Claude,
+        Icon::Pin,
     ];
 }
 
@@ -145,6 +148,7 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Subagent => (asset!("bot.svg"), Look::AsIs),
         Icon::Tasks => (asset!("list-checks.svg"), Look::AsIs),
         Icon::Claude => (asset!("claude-mark.svg"), Look::AsIs),
+        Icon::Pin => (asset!("pin.svg"), Look::AsIs),
     }
 }
 
