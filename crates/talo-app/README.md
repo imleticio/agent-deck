@@ -124,7 +124,7 @@ and uses dark. The colors, the state colors
     and a few clips pass, in 64 KB (`src/plain_svg.rs`), as others could end the app or never finish. One
     that cannot be read or drawn, or longer than twice its height, is as none. The lists of projects have the circle too.
   - Around it, a ring has the project's most urgent state in its color, folded or not, and the state is
-    written on the right too; where it would leave no room for the name, only its icon is, and the tooltip has the words. The blue one of a project at work turns, at 12.5 frames a second (some 3% of one core of an M4, as each draws the whole window), only while it can be seen, and is
+    written on the right too; where the whole name does not fit with it, only its icon is, as with `Folder not found`, and the tooltip has the words. A name is only cut if it does not fit then. The blue one of a project at work turns, at 12.5 frames a second (some 3% of one core of an M4, as each draws the whole window), only while it can be seen, and is
     still with "Reduce motion" on (read at launch and when the window gets the focus). Without anything
     to say there is no ring, and a folder that is gone has a gray one, dashed.
   - A click on a heading folds it. Folded, it has how many threads there are and their most urgent

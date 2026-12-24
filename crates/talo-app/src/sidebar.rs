@@ -18,6 +18,9 @@ use crate::{
     App, Message, Screen, Sidebar, folder_name, medium, projects, styles, theme, truncate,
 };
 
+/// Between the sides of the sidebar and what it lists.
+pub(crate) const SIDE: f32 = 16.0;
+
 /// What the list says without threads.
 pub const NO_THREADS: &str = "No threads yet. Press Cmd+N to start one.";
 
@@ -549,16 +552,19 @@ pub fn state_mark(p: &theme::Palette, state: State) -> Option<(Icon, iced::Color
     }
 }
 
+/// Between the icon of a state and its words.
+pub(crate) const STATE_GAP: f32 = 4.0;
+
 pub(crate) fn state_view<'a>(
     p: &'static theme::Palette,
     surface: styles::Surface,
     state: State,
     label: String,
 ) -> Element<'a, Message> {
-    let label = text(label).size(11).wrapping(text::Wrapping::None);
+    let label = text(label).size(11).font(iced::Font::DEFAULT).wrapping(text::Wrapping::None);
     match state_mark(p, state) {
         Some((mark, color)) => {
-            row![icon(mark, 12.0, color), label.color(color)].spacing(4).align_y(Center).into()
+            row![icon(mark, 12.0, color), label.color(color)].spacing(STATE_GAP).align_y(Center).into()
         }
         None => label.color(surface.text(p.muted_foreground, 0.75)).into(),
     }

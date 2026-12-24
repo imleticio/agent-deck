@@ -2239,9 +2239,9 @@ impl App {
         details
             .padding(Padding {
                 top: 8.0,
-                right: 16.0,
+                right: sidebar::SIDE,
                 bottom: 4.0,
-                left: 16.0,
+                left: sidebar::SIDE,
             })
             .into()
     }

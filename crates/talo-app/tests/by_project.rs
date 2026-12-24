@@ -877,6 +877,78 @@ async fn the_heading_of_a_project_fits_in_the_narrowest_sidebar() {
 }
 
 #[tokio::test]
+async fn the_name_of_a_project_is_cut_only_when_it_does_not_fit() {
+    const LONG: &str = "a-project-with-a-name-longer-than-any-sidebar-that-somebody-has";
+    let place = Place::new();
+    let nutri = place.root.join("dev/nutri-bot");
+    let long = place.root.join("dev").join(LONG);
+    repository(&nutri);
+    repository(&long);
+    let folders = ["dev/nutri-bot", "dev/old-repo", &format!("dev/{LONG}")];
+    let ids = place.projects(&folders).await;
+    let thread = place.thread(Some(&ids[0]), "Work", Some("dev/nutri-bot"));
+    let thread = thread.await;
+    let old = place.thread(Some(&ids[1]), "Old", Some("dev/old-repo"));
+    old.await;
+    fs::remove_dir_all(place.root.join("dev/old-repo")).unwrap();
+    let mut whole = Vec::new();
+    for width in [400_u16, 256, 208] {
+        let preferences = format!(r#"{{"sidebarWidth":{width}}}"#);
+        fs::write(place.root.join("data/preferences.json"), preferences).unwrap();
+        let mut app = boot(place.data()).await;
+        let gone = projects::Event::Missing(vec![ids[1].clone()]);
+        send(&mut app, Message::Projects(gone)).await;
+        open(&mut app, &thread).await;
+        drop(start(&mut app, "go"));
+        let hint = |app: &App, project: usize| app.project_hint(&app.tree()[project]).unwrap();
+        assert!(hint(&app, 0).contains("Working"));
+        assert!(hint(&app, 1).ends_with("Folder not found"));
+        for id in &ids {
+            fold_in(&mut app, id).await;
+        }
+        let mut window = Window::open(app, SIZE).await;
+        let right = f32::from(width) - 16.0;
+        let mut names = Vec::new();
+        for name in ["nutri-bot", "old-repo"] {
+            let seen = window.visible(name);
+            names.push(
+                seen.unwrap_or_else(|| panic!("{width}: {name} is cut"))
+                    .width,
+            );
+        }
+        whole.push(names);
+        let reason = window.visible("Folder not found");
+        // Between them it depends on the font.
+        assert!(width == 256 || reason.is_some() == (width == 400));
+
+        // As much as fits of the one that does not.
+        let cut = (4..LONG.len()).find_map(|chars| {
+            let cut = window.visible(talo_app::truncate(LONG, chars))?;
+            Some((cut, chars))
+        });
+        let (cut, chars) = cut.expect("it is cut");
+        let count = window.visible(Id::from(plus_id(&ids[2]))).unwrap().x - 20.0;
+        let free = count - (cut.x + cut.width);
+        assert!((0.0..14.0).contains(&free), "{width}: {free} free, {chars}");
+
+        // Nothing moves as the time of a reply goes by.
+        let mut places = Vec::new();
+        for seconds in [1, 9, 10, 11, 48, 59, 60, 600, 3599] {
+            let now = std::time::SystemTime::now() + Duration::from_secs(seconds);
+            window.send(Message::Tick(now)).await;
+            let name = window.visible("nutri-bot").unwrap();
+            let count = window.visible("1").unwrap();
+            let plus = window.visible(Id::from(plus_id(&ids[0]))).unwrap();
+            assert!(name.x + name.width <= count.x && count.x < plus.x);
+            assert!(plus.x + plus.width <= right + 0.5);
+            places.push((name, count, plus));
+        }
+        assert!(places.iter().all(|it| *it == places[0]), "{places:?}");
+    }
+    assert!(whole.iter().all(|it| *it == whole[0]), "whole: {whole:?}");
+}
+
+#[tokio::test]
 async fn the_ring_draws_no_more_than_15_frames_a_second() {
     let (_place, mut app, ids) = example().await;
     // Two at work, in steps of their own, would double them.

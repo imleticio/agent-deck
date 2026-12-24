@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use iced::advanced::graphics::text::Paragraph;
+use iced::advanced::text::Paragraph as _;
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{Column, button, column, container, hover, row, stack, text, tooltip};
 use iced::{Center, Element, Fill, Padding, Task};
@@ -16,7 +18,9 @@ use talo_core::worktrees::{self, Head, Worktree};
 use crate::icons::{Icon, icon};
 use crate::projects::NOT_FOUND;
 use crate::ring::{self, Ring};
-use crate::sidebar::{NO_REPOSITORY, NO_THREADS, ThreadRow, state_mark, state_view};
+use crate::sidebar::{
+    NO_REPOSITORY, NO_THREADS, SIDE, STATE_GAP, ThreadRow, state_mark, state_view,
+};
 use crate::{
     App, DraftRepository, Message, occlusion, off_thread, repository_label, semibold, styles,
     truncate,
@@ -49,17 +53,16 @@ const INDENT_CHARS: usize = 2;
 /// Over each project but the first.
 const BETWEEN: f32 = 10.0;
 
-/// What the circle, its ring and the larger name of a project take, in characters.
-const CIRCLE_CHARS: usize = 7;
-
-/// The side of the `+` of a project, and the characters it takes.
+/// The side of the `+` of a project, and how far it is from the heading.
 const PLUS: f32 = 22.0;
-const PLUS_CHARS: usize = 4;
+const PLUS_GAP: f32 = 2.0;
 
-/// The state of a project is only its icon if its words would leave less than this of the name.
-const NAME_CHARS: usize = 5;
-/// `Working 10s`: as long while the seconds go by.
-const WORKING_CHARS: usize = 11;
+/// Between the parts of a heading, and at its sides.
+const GAP: f32 = 6.0;
+/// The side of its icons.
+const ICON: f32 = 12.0;
+/// The most characters of a name that a heading may have.
+const LONGEST: usize = 200;
 
 /// Something that folds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -241,6 +244,25 @@ impl App {
             Some((state, _)) => Ring::State(state),
             None => Ring::Empty,
         }
+    }
+
+    /// What the heading of a project says with the pointer over it: where it is and what goes on.
+    pub fn project_hint(&self, branch: &Branch<'_>) -> Option<String> {
+        let project = branch.project?;
+        let path = project.root_path.as_deref();
+        let path = path.map(|path| repository_label(path, None));
+        let listing = self.tree.listings.get(&project.id);
+        let problem = self.folder_problem(project);
+        // Without its folder there is nothing to read.
+        let unread = problem.is_none() && listing.is_some_and(|listing| listing.failed);
+        let lines = [
+            path,
+            unread.then(|| NO_WORKTREES_READ.to_owned()),
+            branch.urgent().map(|(_, label)| label.to_owned()),
+            problem.map(str::to_owned),
+        ];
+        let lines: Vec<String> = lines.into_iter().flatten().collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// Its circle in its ring.
@@ -566,18 +588,7 @@ impl App {
 
     fn branch_view<'a>(&'a self, branch: Branch<'a>, chars: usize) -> Element<'a, Message> {
         let project = branch.project;
-        let failed = |project: &Project| {
-            let listing = self.tree.listings.get(&project.id);
-            listing.is_some_and(|listing| listing.failed)
-        };
-        let hint = project.and_then(|project| {
-            let path = repository_label(project.root_path.as_deref()?, None);
-            Some(if failed(project) {
-                format!("{path}\n{NO_WORKTREES_READ}")
-            } else {
-                path
-            })
-        });
+        let hint = self.project_hint(&branch);
         let ring = self.project_ring(&branch);
         let heading = self.heading_view(Line {
             name: project.map_or(NO_PROJECT, |project| &project.name),
@@ -687,42 +698,29 @@ impl App {
         let p = self.palette;
         let surface = self.sidebar_surface();
         let quiet = surface.text(p.muted_foreground, 0.75);
-        let small = |label: String| text(label).size(11).wrapping(text::Wrapping::None);
+        let small = |label: String| {
+            let label = text(label).size(11).font(iced::Font::DEFAULT);
+            label.wrapping(text::Wrapping::None)
+        };
         let changes = line.changes.map(|files| format!("● {files}"));
         let count = line.count.map(|count| count.to_string());
-        let after = [line.note, changes.as_deref(), count.as_deref()];
         let plus = line
             .project
             .and_then(|(project, _)| self.plus_view(project));
-        let after = after
-            .into_iter()
-            .flatten()
-            .map(|it| it.chars().count() + 1)
-            .sum::<usize>();
-        let after = after
-            + if line.project.is_some() {
-                CIRCLE_CHARS + if plus.is_some() { PLUS_CHARS } else { 0 }
-            } else {
-                0
-            };
-        // An icon takes the place of two characters.
-        let state = |label: usize| after + 2 + label + 1;
-        let whole = line.urgent.map_or(after, |(kind, label)| {
-            let working = kind == State::Working;
-            state(
-                label
-                    .chars()
-                    .count()
-                    .max(if working { WORKING_CHARS } else { 0 }),
-            )
-        });
-        let least = line.name.chars().count().min(NAME_CHARS);
-        let short = line.project.is_some()
-            && line.urgent.is_some()
-            && line.chars.saturating_sub(whole) < least;
-        let after = if short { state(0) } else { whole };
-        let name = text(truncate(line.name, line.chars.saturating_sub(after).max(4)));
-        let name = name.wrapping(text::Wrapping::None);
+        let (name, words) = if line.project.is_some() {
+            let after = [count.as_deref()].into_iter().flatten();
+            self.project_name(&line, after, plus.is_some())
+        } else {
+            let label = line.urgent.map(|(_, label)| label);
+            let after = [line.note, changes.as_deref(), count.as_deref(), label];
+            let after = after.into_iter().flatten().map(|it| it.chars().count() + 1);
+            // An icon takes the place of two characters.
+            let icon = if label.is_some() { 2 } else { 0 };
+            let after = after.sum::<usize>() + icon;
+            let chars = line.chars.saturating_sub(after).max(4);
+            (truncate(line.name, chars), true)
+        };
+        let name = text(name).wrapping(text::Wrapping::None);
         let gone = line.note == Some(NOT_FOUND);
         let name = match line.project {
             Some(_) if gone => name.size(13).font(semibold()),
@@ -737,36 +735,35 @@ impl App {
         } else {
             Icon::ChevronDown
         };
-        let shown = |label: &str| {
-            if short {
-                String::new()
-            } else {
-                label.to_owned()
+        let state = line.urgent.map(|(state, label)| {
+            let shown = if words { label } else { "" };
+            let view = container(state_view(p, surface, state, shown.to_owned()));
+            // As wide in all the seconds, so that what is before stays.
+            match line.project {
+                Some(_) if words => view.width(state_width(state, label)),
+                _ => view,
             }
-        };
+        });
+        let note = line.note.map(|note| match words {
+            true => Element::from(small(note.to_owned()).color(quiet)),
+            false => icon(Icon::Approval, ICON, quiet),
+        });
         let content = row![
-            icon(arrow, 12.0, p.muted_foreground),
+            icon(arrow, ICON, p.muted_foreground),
             line.project
                 .map(|(project, ring)| self.ringed(project, ring)),
             container(name).width(Fill).clip(true),
-            line.note.map(|note| small(note.to_owned()).color(quiet)),
+            note,
             changes.map(|changes| small(changes).color(p.approval)),
             count.map(|count| small(count).color(quiet)),
-            line.urgent
-                .map(|(state, label)| state_view(p, surface, state, shown(label))),
+            state,
         ];
-        let heading = button(content.spacing(6).align_y(Center))
+        let heading = button(content.spacing(GAP).align_y(Center))
             .width(Fill)
-            .padding([if line.project.is_some() { 3 } else { 5 }, 6])
+            .padding([if line.project.is_some() { 3.0 } else { 5.0 }, GAP])
             .style(styles::list_item(p, surface, false))
             .on_press(Message::ByProject(Event::Fold(line.node)));
-        // What is not written is said over it.
-        let unsaid = line.urgent.filter(|_| short).map(|(_, label)| label);
-        let hint = line.hint.map(|hint| match unsaid {
-            Some(label) => format!("{hint}\n{label}"),
-            None => hint,
-        });
-        let heading: Element<'_, Message> = match hint {
+        let heading: Element<'_, Message> = match line.hint {
             Some(hint) => self.hinted(heading, hint),
             None => heading.into(),
         };
@@ -778,12 +775,91 @@ impl App {
         // Beside it, so it is there also under the actions, and does not fold it.
         match plus {
             Some(plus) => row![container(heading).width(Fill), plus]
-                .spacing(2)
+                .spacing(PLUS_GAP)
                 .align_y(Center)
                 .into(),
             None => heading,
         }
     }
+
+    /// The name of a project, whole if it fits in its line, and whether its state and what is wrong with
+    /// its folder are there with words: the name goes before them, and the tooltip has them too.
+    fn project_name<'a>(
+        &self,
+        line: &Line<'_>,
+        after: impl Iterator<Item = &'a str>,
+        plus: bool,
+    ) -> (String, bool) {
+        let width = self
+            .sidebar_width()
+            .unwrap_or(f32::from(crate::background::SIDEBAR_MIN));
+        let mut room = width - 2.0 * SIDE - 2.0 * GAP - (ICON + GAP) - (ring::SIZE + GAP);
+        if plus {
+            room -= PLUS + PLUS_GAP;
+        }
+        room -= after.map(|text| GAP + small_width(text)).sum::<f32>();
+        let state = line
+            .urgent
+            .map_or(0.0, |(state, label)| GAP + state_width(state, label));
+        let note = line.note.map_or(0.0, |note| GAP + small_width(note));
+        let name = |name: &str| text_width(name, 13.0, semibold());
+        let whole = name(line.name);
+        if whole <= room - state - note {
+            return (line.name.to_owned(), true);
+        }
+        let icons = line.urgent.is_some() as u8 + line.note.is_some() as u8;
+        // An icon with no words after it.
+        let state = if line.urgent.is_some() {
+            STATE_GAP
+        } else {
+            0.0
+        };
+        let room = room - f32::from(icons) * (GAP + ICON) - state;
+        if whole <= room {
+            return (line.name.to_owned(), false);
+        }
+        // The most characters that fit.
+        let (mut fits, mut over) = (1, line.name.chars().count().min(LONGEST));
+        while fits + 1 < over {
+            let half = usize::midpoint(fits, over);
+            if name(&truncate(line.name, half)) <= room {
+                fits = half;
+            } else {
+                over = half;
+            }
+        }
+        (truncate(line.name, fits), false)
+    }
+}
+
+/// How wide `content` is in one line.
+fn text_width(content: &str, size: f32, font: iced::Font) -> f32 {
+    let text = iced::advanced::Text {
+        content,
+        bounds: iced::Size::INFINITE,
+        size: size.into(),
+        line_height: text::LineHeight::default(),
+        font,
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::default(),
+        wrapping: text::Wrapping::None,
+    };
+    // Up, as it is laid out.
+    Paragraph::with_text(text).min_width().ceil()
+}
+
+fn small_width(content: &str) -> f32 {
+    text_width(content, 11.0, iced::Font::DEFAULT)
+}
+
+/// What a state takes with its words: at work, as much as with any seconds or minutes.
+fn state_width(state: State, label: &str) -> f32 {
+    let mut words = small_width(label);
+    if state == State::Working {
+        words = words.max(small_width("Working 00m"));
+    }
+    ICON + STATE_GAP + words
 }
 
 /// What [`App::heading_view`] draws.
