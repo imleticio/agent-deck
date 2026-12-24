@@ -18,6 +18,9 @@ use crate::{
     App, Message, Screen, Sidebar, folder_name, medium, projects, styles, theme, truncate,
 };
 
+/// Between the sides of the sidebar and what it lists.
+pub(crate) const SIDE: f32 = 16.0;
+
 /// What the list says without threads.
 pub const NO_THREADS: &str = "No threads yet. Press Cmd+N to start one.";
 
@@ -257,7 +260,7 @@ impl App {
             .or_else(|| self.attention.question(id))
     }
 
-    fn thread_row<'a>(
+    pub(crate) fn thread_row<'a>(
         &'a self,
         conversation: &'a Conversation,
         activity: &Activity,
@@ -300,6 +303,11 @@ impl App {
             (Some(name), None) => name.to_owned(),
             (None, _) => NO_REPOSITORY.to_owned(),
         }
+    }
+
+    /// The threads were loaded once.
+    pub(crate) fn threads_loaded(&self) -> bool {
+        self.attention.loaded
     }
 
     /// Whether `Working` shows only its heading.
@@ -419,7 +427,7 @@ impl App {
     }
 
     /// A settled thread in one line: its title and its time. Over it, `Move to Active`.
-    fn settled_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
+    pub(crate) fn settled_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
         let id = thread.conversation.id.clone();
@@ -466,7 +474,7 @@ impl App {
 
     /// A row: the title and the state; the place and the mark of the agent; the request or the error. A
     /// click opens the thread. Over it, `Pin` or `Unpin`, and `Settle` if nothing is pending.
-    fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
+    pub(crate) fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
         let conversation = thread.conversation;
@@ -493,8 +501,12 @@ impl App {
             let settle = Message::Organize(organize::Event::Settle(id.clone()));
             actions.push((organize::SETTLE, settle));
         }
+        // Without a section that says it.
+        let pin = thread.pinned && self.by_project();
+        let pin = pin.then(|| crate::icons::icon(Icon::Pin, 11.0, p.muted_foreground));
         let mut content = column![
             row![
+                pin,
                 container(title).width(Fill).clip(true),
                 state_view(p, surface, thread.state, thread.label)
             ]
@@ -540,16 +552,19 @@ pub fn state_mark(p: &theme::Palette, state: State) -> Option<(Icon, iced::Color
     }
 }
 
-fn state_view<'a>(
+/// Between the icon of a state and its words.
+pub(crate) const STATE_GAP: f32 = 4.0;
+
+pub(crate) fn state_view<'a>(
     p: &'static theme::Palette,
     surface: styles::Surface,
     state: State,
     label: String,
 ) -> Element<'a, Message> {
-    let label = text(label).size(11).wrapping(text::Wrapping::None);
+    let label = text(label).size(11).font(iced::Font::DEFAULT).wrapping(text::Wrapping::None);
     match state_mark(p, state) {
         Some((mark, color)) => {
-            row![icon(mark, 12.0, color), label.color(color)].spacing(4).align_y(Center).into()
+            row![icon(mark, 12.0, color), label.color(color)].spacing(STATE_GAP).align_y(Center).into()
         }
         None => label.color(surface.text(p.muted_foreground, 0.75)).into(),
     }

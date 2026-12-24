@@ -140,7 +140,7 @@ async fn ca6_esc_keeps_the_title_and_does_not_stop_the_agent_which_can_go_on_mea
 
     // The next Esc is for the agent.
     window.key(self::esc()).await;
-    finish(&mut window.app, sending).await;
+    window.finish(sending).await;
     assert!(!window.app.is_running());
 }
 

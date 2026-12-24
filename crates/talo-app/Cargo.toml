@@ -26,6 +26,9 @@ talo-terminal = { path = "../talo-terminal" }
 iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool", "tokio", "markdown", "highlighter", "svg", "image-without-codecs"] }
 # Decodes the chat background (HU #20): the `image` iced uses, with the formats Talo accepts.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Draws the SVG icon of a project's repository out of the window's thread (HU #7), and decodes the
+# embedded icons in tests: the same resvg as iced_wgpu's "svg".
+resvg = { version = "0.45", default-features = false }
 # `<data_dir>/preferences.json` (HU #20 CA4).
 serde_json = "1"
 # Tells web links from the rest (HU #35).
@@ -33,11 +36,11 @@ url = "2"
 # Native folder picker of the draft's repository control (async, in a Task).
 rfd = "0.18.0"
 
-# The macOS glass (HU #15 CA6), the menu bar (HU #37) and bringing the window to the front (HU #29): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
+# The macOS glass (HU #15 CA6), the menu bar (HU #37), whether the window can be seen (HU #7) and bringing the window to the front (HU #29): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSSavePanel", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSNotification", "NSString"] }
 
 [dev-dependencies]
 # Leaves a database as Talo writes it; the same rusqlite as talo-core.
@@ -51,8 +54,6 @@ async-stream = "0.3"
 iced_runtime = "0.14.0"
 # Lays out and draws the view headless, to test what is on screen and where (HU #26).
 iced_test = "0.14.0"
-# Decodes the embedded icons in tests; the same resvg as iced_wgpu's "svg".
-resvg = { version = "0.45", default-features = false }
 
 # Makes key presses for the menu bar's test (HU #37).
 [target.'cfg(target_os = "macos")'.dev-dependencies]

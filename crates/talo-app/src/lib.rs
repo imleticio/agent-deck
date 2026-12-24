@@ -9,11 +9,13 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use iced::futures::channel::mpsc;
-use iced::futures::{SinkExt, StreamExt};
+use iced::futures::future::{Either, select};
+use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard::{self, key};
 use iced::widget::text::LineHeight;
 use iced::widget::text_editor::{self, Binding, KeyPress};
@@ -34,6 +36,7 @@ use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 pub mod activity;
 pub mod background;
+pub mod by_project;
 pub mod failed_copy;
 pub mod choices;
 mod effort_bar;
@@ -47,12 +50,16 @@ pub mod icons;
 pub mod instance;
 mod live;
 pub mod menu;
+mod occlusion;
 pub mod organize;
 pub mod popover;
 pub mod paste_dialog;
+mod plain_svg;
+pub mod project_tile;
 pub mod projects;
 pub mod reading;
 pub mod rename;
+pub mod ring;
 pub mod requests;
 pub mod startup;
 mod quit;
@@ -161,6 +168,9 @@ pub const REPARSE_BYTES: usize = 256;
 
 /// How long the app waits, once its agents are stopped, to hear that every message is saved.
 const LAST_WORDS: Duration = Duration::from_secs(3);
+
+/// How long the agent's check goes on before the sidebar says so.
+const AGENT_SLOW: Duration = Duration::from_secs(3);
 
 /// How often [`App::subscription`] flushes a reply's unparsed tail while there is one.
 pub const MARKDOWN_FLUSH: Duration = Duration::from_millis(50);
@@ -296,6 +306,8 @@ pub enum Message {
     /// Result of the startup `agents().status()` check: the banner text, if the agent is
     /// not available.
     AgentStatus(Option<String>),
+    /// It takes long to answer.
+    AgentSlow,
     /// A click on a sidebar conversation (its id).
     Open(String),
     MessagesLoaded {
@@ -449,6 +461,8 @@ pub enum Message {
     Choices(choices::Event),
     /// Projects and their folders (HU #38).
     Projects(projects::Event),
+    /// The threads by project and worktree (HU #7).
+    ByProject(by_project::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -583,6 +597,8 @@ pub struct App {
     window_size: iced::Size,
     /// The startup agent check answered (`AgentStatus`).
     agent_checked: bool,
+    /// It takes long to answer.
+    agent_slow: bool,
     /// What is behind the content: the macOS glass or the solid sidebar color.
     backdrop: glass::Backdrop,
     /// What the chat side shows: the chat or Settings.
@@ -642,6 +658,7 @@ pub struct App {
     choices: choices::Choices,
     /// The folders of the projects, and the menus to choose one (HU #38).
     projects: projects::Projects,
+    tree: by_project::ByProject,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -716,6 +733,7 @@ impl App {
             window_id: None,
             window_size: WINDOW_SIZE,
             agent_checked: false,
+            agent_slow: false,
             backdrop: glass::Backdrop::default(),
             screen: Screen::Chat,
             chat_background: background::Preference::default(),
@@ -750,6 +768,7 @@ impl App {
             deletion: delete_dialog::Deletion::default(),
             choices: choices::Choices::default(),
             projects: projects::Projects::default(),
+            tree: by_project::ByProject::default(),
         }
     }
 
@@ -761,7 +780,7 @@ impl App {
                 let task = if check_agent {
                     Task::batch([
                         sidebar,
-                        Task::perform(agent_status(core.clone()), Message::AgentStatus),
+                        Task::stream(check_agent_status(core.clone())),
                     ])
                 } else {
                     sidebar
@@ -819,11 +838,12 @@ impl App {
             task = Task::batch([task, self.restore_reading()]);
         }
         quit::set_busy(self.is_busy());
-        let haze = self.request_haze();
-        if haze.is_empty() {
+        let mut more = self.request_haze();
+        more.extend(self.request_icons());
+        if more.is_empty() {
             task
         } else {
-            Task::batch(std::iter::once(task).chain(haze))
+            Task::batch(std::iter::once(task).chain(more))
         }
     }
 
@@ -866,6 +886,7 @@ impl App {
                     return self.load_models();
                 }
             }
+            Message::AgentSlow => self.agent_slow = true,
             Message::Open(id) => {
                 let Some(conversation) = self.sidebar.conversation(&id).cloned() else {
                     return Task::none();
@@ -1005,6 +1026,7 @@ impl App {
             Message::Question(event) => return self.question_event(event),
             Message::Choices(event) => return self.choose(event),
             Message::Projects(event) => return self.organize_projects(event),
+            Message::ByProject(event) => return self.tree_event(event),
             Message::Responded {
                 conversation_id,
                 request_id,
@@ -1176,9 +1198,12 @@ impl App {
             }
             Message::WindowOpened(id) => {
                 self.window_id = Some(id);
-                let quit = iced::window::run(id, |_| {
+                let quit = iced::window::run(id, |window| {
                     if let Err(reason) = quit::install() {
                         eprintln!("Quitting will not ask about running agents: {reason}");
+                    }
+                    if let Err(reason) = occlusion::install(window) {
+                        eprintln!("Repositories are looked at also out of sight: {reason}");
                     }
                     if let Err(reason) = menu::install() {
                         eprintln!("Could not put the menu bar in: {reason}");
@@ -1186,6 +1211,7 @@ impl App {
                 });
                 let scale = Task::batch([
                     iced::window::scale_factor(id).map(Message::ScaleFactor),
+                    by_project::ask_motion(id),
                     quit.discard(),
                 ]);
                 if self.backdrop == glass::Backdrop::Glass {
@@ -1312,7 +1338,13 @@ impl App {
                 );
             }
             Message::Tick(now) => self.now = now,
-            Message::WindowFocused(focused) => self.attention.focus(focused),
+            Message::WindowFocused(focused) => {
+                self.attention.focus(focused);
+                // It may have changed in System Settings.
+                if let Some(id) = self.window_id.filter(|_| focused) {
+                    return by_project::ask_motion(id);
+                }
+            }
             Message::ToggleWorking => self.attention.toggle_working(),
             Message::Organize(event) => return self.organize(event),
             Message::Rename(event) => return self.rename(event),
@@ -1936,6 +1968,20 @@ impl App {
                 projects::missing_folders(folders)
             }));
         }
+        let visible = Subscription::run(occlusion::visible);
+        subscriptions.push(visible.map(|seen| Message::ByProject(by_project::Event::Visible(seen))));
+        for project in self.listed_projects() {
+            subscriptions.push(Subscription::run_with(project, by_project::listed));
+        }
+        for worktree in self.counted_worktrees() {
+            let changed = |worktree: &PathBuf| by_project::changed(worktree);
+            subscriptions.push(Subscription::run_with(worktree, changed));
+        }
+        let folders = self.thread_folders();
+        if !folders.is_empty() {
+            let placed = |folders: &Vec<String>| by_project::folders(folders);
+            subscriptions.push(Subscription::run_with(folders, placed));
+        }
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
         }
@@ -2093,27 +2139,23 @@ impl App {
     }
 
     /// The top bar's share of the window's buttons and the button that hides the sidebar, then
-    /// `Projects` and `Threads`, and at the bottom the agent's status line and `Settings`.
+    /// the threads, and at the bottom `Settings`, under the agent's status line if it is not ready.
     fn sidebar_view(&self, width: f32) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
         let in_settings = self.screen == Screen::Settings;
-        let status = row![
-            container(space())
-                .width(6)
-                .height(6)
-                .style(styles::dot(self.agent_dot())),
-            text(self.agent_label()).size(12)
-        ]
-        .spacing(21)
-        .align_y(Center);
-        let bottom = column![
-            rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))),
-            container(status)
+        let status = self.agent_note().map(|note| {
+            let dot = container(space()).width(6).height(6);
+            let status = row![dot.style(styles::dot(self.agent_dot())), text(note).size(12)];
+            container(status.spacing(21).align_y(Center))
                 .height(32)
                 .padding([0, 13])
                 .align_y(Center)
-                .style(styles::tinted(p.muted_foreground)),
+                .style(styles::tinted(p.muted_foreground))
+        });
+        let bottom = column![
+            rule::horizontal(1).style(styles::divider(surface.on(p.sidebar_border))),
+            status,
             nav_button(
                 p,
                 surface,
@@ -2159,16 +2201,11 @@ impl App {
         }
     }
 
-    /// `Projects` and `Threads`, their titles cut to `title_chars`.
+    /// The threads by project, or the projects and the threads by section; their titles cut to
+    /// `title_chars`. Over them, the filter and the view.
     fn sidebar_details(&self, title_chars: usize) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
-        let heading = |label| {
-            text(label)
-                .size(12)
-                .font(medium())
-                .color(p.sidebar_foreground)
-        };
         // Talo's `New thread` button: `h-9 px-2 text-xs text-muted-foreground`, `MessageSquare`.
         let new_chat = button(
             row![
@@ -2184,19 +2221,27 @@ impl App {
         .padding([0, 8])
         .style(styles::list_item(p, surface, false))
         .on_press(Message::NewConversation);
-        let recent = column![
-            row![heading("Threads"), space::horizontal(), self.filter_view()].align_y(Center),
-            space().height(6),
-            new_chat,
-            self.threads_view(title_chars)
-        ]
-        .spacing(2);
-        column![self.projects_view(title_chars), space().height(24), recent]
+        // Next to it, `By project`.
+        let filter = self.filter_view(title_chars.saturating_sub(9));
+        let filter = container(filter).width(Fill).clip(true);
+        let line = row![filter, self.view_toggle()].spacing(4).align_y(Center);
+        // By project each one has a `+`.
+        let new_chat = (!self.by_project() || !self.has_plus())
+            .then(|| column![space().height(6), new_chat].spacing(2));
+        let threads = column![line, new_chat].spacing(2);
+        let details = if self.by_project() {
+            let projects = column![self.projects_heading(), self.tree_view(title_chars)];
+            column![threads, space().height(16), projects]
+        } else {
+            let threads = threads.push(self.threads_view(title_chars));
+            column![self.projects_view(title_chars), space().height(24), threads]
+        };
+        details
             .padding(Padding {
                 top: 8.0,
-                right: 16.0,
+                right: sidebar::SIDE,
                 bottom: 4.0,
-                left: 16.0,
+                left: sidebar::SIDE,
             })
             .into()
     }
@@ -2372,10 +2417,16 @@ impl App {
                 container(
                     row![
                         icon(Icon::Branch, 16.0, p.muted_foreground),
-                        text(label)
-                            .size(14)
-                            .color(p.muted_foreground)
-                            .wrapping(text::Wrapping::WordOrGlyph)
+                        column![
+                            text(label)
+                                .size(14)
+                                .color(p.muted_foreground)
+                                .wrapping(text::Wrapping::WordOrGlyph),
+                            text(by_project::CURRENT_CHECKOUT)
+                                .size(12)
+                                .color(styles::mix(p.background, p.muted_foreground, 0.75))
+                        ]
+                        .spacing(2)
                     ]
                     .spacing(8)
                     .align_y(Center)
@@ -2957,6 +3008,13 @@ impl App {
         format!("{name} · {}", self.agent_state())
     }
 
+    /// What the bottom of the sidebar says of the agent: nothing when it is ready or has just started.
+    pub fn agent_note(&self) -> Option<String> {
+        let ready = self.agent_state() == "ready";
+        let starting = !self.agent_checked && !self.agent_slow;
+        (!ready && !starting).then(|| self.agent_label())
+    }
+
     fn agent_state(&self) -> &'static str {
         match (self.agent_checked, &self.agent_error) {
             (false, _) => "checking",
@@ -3341,6 +3399,22 @@ fn decode_haze(path: &Path) -> Result<Arc<image::RgbImage>, String> {
 
 /// Banner text when the agent is not available, from `agents().status()`.
 ///
+/// [`agent_status`], and before it that it takes long, if it does.
+fn check_agent_status(core: Core) -> impl Stream<Item = Message> {
+    iced::stream::channel(2, async move |mut output: mpsc::Sender<Message>| {
+        let status = pin!(agent_status(core));
+        let slow = pin!(talo_core::worktrees::pause(AGENT_SLOW));
+        let status = match select(status, slow).await {
+            Either::Left((status, _)) => status,
+            Either::Right(((), status)) => {
+                let _ = output.send(Message::AgentSlow).await;
+                status.await
+            }
+        };
+        let _ = output.send(Message::AgentStatus(status)).await;
+    })
+}
+
 /// `status()` only reports. When it says the agent is not installed without a reason (OpenCode),
 /// `models()` asks talo-core for it (it starts nothing when the binary is missing). An installed
 /// but stopped OpenCode is started by talo-core on first send.
@@ -3449,6 +3523,13 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
 /// when it was already selected (there is no header for the ones without a project).
 pub fn project_click(project_id: &str, selected_project: Option<&str>) -> Message {
     Message::SelectProject((selected_project != Some(project_id)).then(|| project_id.to_owned()))
+}
+
+fn semibold() -> font::Font {
+    font::Font {
+        weight: font::Weight::Semibold,
+        ..font::Font::DEFAULT
+    }
 }
 
 fn medium() -> font::Font {

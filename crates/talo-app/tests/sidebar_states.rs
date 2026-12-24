@@ -6,7 +6,7 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use common::claude::{chats, finish, open, outputs, pull_until, send, start, type_text};
+use common::claude::{by_section, chats, finish, open, outputs, pull_until, send, start, type_text};
 use common::window::Window;
 use common::{boot, run};
 use iced::futures::StreamExt;
@@ -144,6 +144,7 @@ async fn example() -> (TempDir, App, Vec<String>) {
 #[tokio::test]
 async fn ca1_to_ca6_the_issues_example_and_its_flow() {
     let (_dir, mut app, ids) = example().await;
+    by_section(&mut app).await;
     let mut api = Run::start(&mut app, &ids[0]).await;
     let web = Run::start(&mut app, &ids[1]).await;
     let trace = Run::start(&mut app, &ids[2]).await;
@@ -213,7 +214,8 @@ async fn ca1_to_ca6_the_issues_example_and_its_flow() {
 
 #[tokio::test]
 async fn a_row_has_the_state_next_to_the_title_and_the_agents_logo_under_it() {
-    let (_dir, app, ids) = example().await;
+    let (_dir, mut app, ids) = example().await;
+    by_section(&mut app).await;
     let mut window = Window::open(app, Size::new(1100.0, 700.0)).await;
     let mut api = Run::start(&mut window.app, &ids[0]).await;
     api.asks(&mut window.app, "ls").await;
@@ -234,7 +236,8 @@ async fn a_row_has_the_state_next_to_the_title_and_the_agents_logo_under_it() {
 
 #[tokio::test]
 async fn ca2_a_long_line_is_cut_and_whole_in_its_tooltip() {
-    let (_dir, app, ids) = example().await;
+    let (_dir, mut app, ids) = example().await;
+    by_section(&mut app).await;
     let mut window = Window::open(app, Size::new(1100.0, 700.0)).await;
     let app = &mut window.app;
     let long = format!("cargo test {}", "--package something ".repeat(20));
@@ -288,7 +291,8 @@ async fn ca1_ca6_a_question_waits_until_it_is_answered_or_its_run_ends() {
 
 #[tokio::test]
 async fn ca3_working_folds_and_counts_and_is_not_there_when_empty() {
-    let (_dir, app, ids) = example().await;
+    let (_dir, mut app, ids) = example().await;
+    by_section(&mut app).await;
     let mut window = Window::open(app, Size::new(1100.0, 700.0)).await;
     assert!(window.visible("Active 4").is_some());
     assert!(!shows(&window.app, "Working 0"));
@@ -583,6 +587,7 @@ async fn ca8_without_threads_the_list_says_how_to_start_one() {
     let load = Task::perform(load_sidebar(core), Message::SidebarLoaded);
     run(&mut app, load).await;
     assert!(!shows(&app, NO_THREADS));
+    by_section(&mut app).await;
     assert!(shows(&app, "Active 1"));
 }
 

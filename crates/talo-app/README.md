@@ -75,12 +75,13 @@ and uses dark. The colors, the state colors
 
 ## What it does
 
-- **Sidebar** ([#26](https://github.com/imleticio/agent-deck/issues/26)): `Projects` (or `No
-  projects yet`) and `Threads`: a `New thread` row, then every conversation, with or without a
-  project ([below](#threads-in-the-sidebar)). At the bottom, `Claude · checking|ready|error` (its dot: the
-  `done` color when ready, `failed` on an error, `approval` when any thread needs one, `question` when one waits for another answer) and `Settings`.
-  A click on a conversation opens it (highlighted); a click on a project selects it for new threads,
-  a second click selects no project. It is 256 px wide at first; drag its edge from 208 px to the
+- **Sidebar** ([#26](https://github.com/imleticio/agent-deck/issues/26)): every
+  conversation, with or without a project: [by project](#by-project) at first, or the projects (or `No
+  projects yet`) and the threads [by section](#threads-in-the-sidebar), under a `New thread` row. At the bottom, `Settings`, and
+  over it the agent only while it is not ready: `Claude · checking` if it takes over 3 seconds, or `Claude · error` (its dot: the
+  `failed` color on an error, `approval` when any thread needs one, `question` when one waits for another answer).
+  A click on a conversation opens it (highlighted); by section, a click on a project selects it for new
+  threads and a second click selects no project. It is 256 px wide at first; drag its edge from 208 px to the
   window's width minus 640. A smaller window takes from it down to 208, and gives it back. `Cmd+B`,
   the button at its top or releasing the edge under 208 px hides it entirely; `Cmd+B` or the top
   bar's button brings it back with its last width. Width and visibility survive a restart.
@@ -91,7 +92,7 @@ and uses dark. The colors, the state colors
   worktrees go to it, by their folder and never by a name. Another folder says
   `Not a Git repository: ~/Downloads`, and one that is there `Project already added: ~/dev/api`, and
   selects it.
-  - `All projects`, next to `Threads`, lists only the threads of one project (`No threads in this
+  - `All projects`, over them, lists only the threads of one project (`No threads in this
     project` without any), and a new thread proposes it. It is not kept after a restart.
   - `Remove project`, over its row, takes it out of the list: its threads stay without a project and
     nothing on disk changes. With agents at work it asks first, and they go on.
@@ -99,6 +100,43 @@ and uses dark. The colors, the state colors
     every 2 seconds). Its threads can be read, and new ones cannot be started in it.
   - One from before projects had a folder says `No folder`, and `Choose folder…` gives it one. It is
     never guessed.
+- <a id="by-project"></a>**By project** ([#7](https://github.com/imleticio/agent-deck/issues/7)): the
+  threads are under the worktree their folder is in, the innermost one, and the worktrees under their
+  project, the main one first. `By project`, next to the filter, changes to the sections below and back;
+  the choice survives a restart.
+  - The `+` of a project (`New thread in api`) opens a new thread in its main checkout and does not fold
+    it. One whose folder is gone has none; when none has it, also without projects, the `New thread` row
+    is there.
+  - A worktree shows its branch, or `HEAD detached @ abc1234`, and `● 3` with 3 files changed or not
+    tracked; its path is in the tooltip, with `Could not read changes` when git does not say. Without
+    threads it says `No threads`. `New thread here`, over it, opens a new thread in that folder as it is
+    (`Current checkout`).
+  - The threads of a project in none of its worktrees go after them: `Folder not found` (their worktree
+    was removed; they can still be read), `Other folders` and `No repository`. The threads without a
+    project are last, in `No project`.
+  - Each project has a circle: the icon of its repository or, without one, the first letter or digit of
+    its name on one of 8 colors, the most unlike those of the projects before it if they look alike. Two projects have the same one only when there are more than 8, and one
+    more project does not change the others; without one of them, those added later may change. The icon is a `favicon`, `icon`,
+    `logo`, `app-icon` or `apple-touch-icon` (`svg`, `png`, `webp`, or an `ico` with a PNG inside) in the
+    root, `public`, `static`, `app`, `src/app`, `assets`, `src-tauri/icons` or `.github`. It is read out
+    of the window's thread, once, and again if the folder comes back; never from outside the repository,
+    nor over 2 MB or 2048 px. An `svg` is read first without drawing it: only plain shapes, gradients
+    and a few clips pass, in 64 KB (`src/plain_svg.rs`), as others could end the app or never finish. One
+    that cannot be read or drawn, or longer than twice its height, is as none. The lists of projects have the circle too.
+  - Around it, a ring has the project's most urgent state in its color, folded or not, and the state is
+    written on the right too; where the whole name does not fit with it, only its icon is, as with `Folder not found`, and the tooltip has the words. A name is only cut if it does not fit then. The blue one of a project at work turns, at 12.5 frames a second (some 3% of one core of an M4, as each draws the whole window), only while it can be seen, and is
+    still with "Reduce motion" on (read at launch and when the window gets the focus). Without anything
+    to say there is no ring, and a folder that is gone has a gray one, dashed.
+  - A click on a heading folds it. Folded, it has how many threads there are and their most urgent
+    state. Everything is unfolded when the app starts.
+  - There is no `Working` here: a reply is in its place, with its state. The pinned threads go first in
+    theirs, with a pin, and the settled ones are in a folded `Settled 2` at its end; the numbers do not
+    count these.
+  - What git says is looked at every 2 seconds or so, only for the unfolded projects and while the
+    sidebar is there and some of the window can be seen (not minimized, hidden or wholly covered), four
+    questions at a time and never two of the same worktree. Git takes no lock that an agent may need,
+    downloads nothing and runs nothing that the repository says to, but the filters of its files (git-lfs).
+    What is changed inside a submodule does not count.
 - <a id="threads-in-the-sidebar"></a>**Threads in the sidebar**
   ([#6](https://github.com/imleticio/agent-deck/issues/6)): each row has the title and, on
   its right, one state in its color; under them, its project, or the repo's folder without one, and the branch
@@ -255,10 +293,10 @@ and uses dark. The colors, the state colors
   events or 10 minutes in all. Only OpenCode 1.x works; with 2.x, sending
   says it is not supported yet.
 - **New thread** ([#18](https://github.com/imleticio/agent-deck/issues/18), #27): the `New thread`
-  row or Cmd+N open an empty thread, as does starting the app: `What do you want to work on?` and
+  row, the `+` of a project or Cmd+N open an empty thread, as does starting the app: `What do you want to work on?` and
   `Choose repository` over the message field, or with a repo `What do you want to work on in api?`,
-  whose name opens the projects (without any, the folder picker), and below it `~/dev/api · main` and
-  `×`, which removes it. With projects, the name is the project's, `Choose project` is next to
+  whose name opens the projects (without any, the folder picker), and below it `~/dev/api · main`,
+  `Current checkout` and `×`, which removes it. With projects, the name is the project's, `Choose project` is next to
   `Choose repository`, and the thread starts in the folder of the one chosen.
   An untouched one proposes the project of the filter or the selected one, else the repo of the most
   recently updated thread that has one
@@ -407,6 +445,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - The place where you were reading is not kept when you open another thread.
 - Removing a project forgets which of its threads were its own: added again, it takes only those whose
   folder is one of its worktrees.
+- What is folded by project is not kept after a restart.
+- Until git lists the worktrees of a project, its threads are together under it.
 - Unsent text is lost when the app closes.
 - While no agent works nothing is redrawn periodically: the times of the threads (`2m`) are updated when
   something happens in the app or its window gets the focus.
@@ -443,7 +483,7 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/choices.rs`, `tests/rename.rs`, `tests/delete.rs`, `tests/projects.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/choices.rs`, `tests/rename.rs`, `tests/delete.rs`, `tests/projects.rs`, `tests/by_project.rs`, `tests/project_tile.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. `tests/bundle_script.rs` runs `scripts/bundle-macos.sh` with a `cargo` that does not build, and
 `tests/menu_bar.rs` presses the keys of the real menu bar, without a window. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.

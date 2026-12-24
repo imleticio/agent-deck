@@ -12,7 +12,7 @@ use iced::keyboard;
 use iced::mouse::{self, ScrollDelta};
 use iced::{Event, Point, Rectangle, Size, Task, Vector};
 use iced_runtime::futures::BoxStream;
-use iced_runtime::user_interface::{Cache, UserInterface};
+use iced_runtime::user_interface::{Cache, State, UserInterface};
 use iced_runtime::{Action, clipboard};
 use iced_test::Selector;
 use iced_test::selector::Bounded;
@@ -234,6 +234,36 @@ impl Window {
     pub async fn finish(&mut self, mut run: BoxStream<Message>) {
         while let Some(message) = self.next(&mut run).await {
             self.send(message).await;
+        }
+    }
+
+    /// Whether something moves: a widget asks for another frame at once. A text cursor blinks slower.
+    pub fn moves(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let next = self.next_frame(now);
+        next.is_some_and(|next| next.saturating_duration_since(now) < Duration::from_millis(100))
+    }
+
+    /// When a widget asks for the frame after the one drawn at `now`.
+    pub fn next_frame(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let cache = self.cache.take().expect("one frame at a time");
+        let mut screen =
+            UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+        let (state, _) = screen.update(
+            &[Event::Window(iced::window::Event::RedrawRequested(now))],
+            mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        self.cache = Some(screen.into_cache());
+        match state {
+            State::Updated { redraw_request, .. } => match redraw_request {
+                iced::window::RedrawRequest::NextFrame => Some(now),
+                iced::window::RedrawRequest::At(at) => Some(at),
+                iced::window::RedrawRequest::Wait => None,
+            },
+            State::Outdated => None,
         }
     }
 

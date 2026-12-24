@@ -9,7 +9,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::boot;
-use common::claude::{fake, open, send, start};
+use common::claude::{fake, open, outputs, send, start};
 use common::window::Window;
 use iced::futures::StreamExt;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
@@ -402,6 +402,34 @@ async fn ca5_the_folder_and_the_project_of_a_new_thread_never_disagree() {
     assert_eq!(window.app.project_options(), ["api", "Add project…"]);
 }
 
+/// Whose the folder is comes a little later: a message sent before is in its project too.
+#[tokio::test]
+async fn ca5_a_message_sent_right_after_choosing_a_folder_is_in_its_project() {
+    let place = Place::new();
+    let mut app = place.boot().await;
+    place.add(&mut app, "dev/api").await;
+    let api = id_of(&app, "api");
+    send(&mut app, Message::ClearRepository).await;
+    assert_eq!(app.selected_project(), None);
+    let docs = Some(place.root.join("dev/docs"));
+    let mut chosen = outputs(app.update(Message::FolderPicked(docs)));
+    let resolved = chosen.next().await.unwrap();
+    // It is still being asked.
+    let asked = outputs(app.update(resolved));
+    assert_eq!(app.selected_project(), None);
+    let created = start(&mut app, "hello").next().await.unwrap();
+    let Message::ConversationCreated(Ok(thread)) = created else {
+        panic!("{created:?}");
+    };
+    assert_eq!(thread.project_id.as_deref(), Some(api.as_str()));
+    drop(asked);
+
+    // One of no project goes on without it.
+    let thread = place.thread("Web", Some("dev/web")).await;
+    let stored = place.core().get_conversation(thread).await.unwrap();
+    assert_eq!(stored.project_id, None);
+}
+
 #[tokio::test]
 async fn ca6_the_filter_lists_the_threads_of_a_project_and_new_ones_are_proposed_there() {
     let place = Place::new();
@@ -419,6 +447,7 @@ async fn ca6_the_filter_lists_the_threads_of_a_project_and_new_ones_are_proposed
     let core = place.core();
     let empty = core.create_project("empty".into(), None).await.unwrap().id;
     let mut app = place.boot().await;
+    common::claude::by_section(&mut app).await;
     let settle = app.threads().active[0].conversation.id.clone();
     let settled = talo_app::organize::Event::Settle(settle);
     let _ = app.update(Message::Organize(settled));

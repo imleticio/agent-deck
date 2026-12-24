@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use talo_core::models::RunResult;
 use talo_core::services::thread_state::{
-    Activity, Section, State, age, arrange, first_line, running_time, timestamp,
+    Activity, Section, State, age, arrange, first_line, running_time, timestamp, together,
 };
 
 const NOW: Duration = Duration::from_secs(1_800_000_000);
@@ -267,4 +267,44 @@ fn a_stored_time_is_read_and_one_that_is_not_a_time_is_the_oldest() {
     let expected = SystemTime::UNIX_EPOCH + Duration::from_micros(1_767_225_600_500_000);
     assert_eq!(timestamp("2026-01-01T00:00:00.500000Z"), expected);
     assert_eq!(timestamp(""), SystemTime::UNIX_EPOCH);
+}
+
+#[test]
+fn hu7_ca1_ca3_together_nothing_is_apart_but_the_settled_ones() {
+    let failed = Activity {
+        unseen: Some(RunResult::Failed),
+        ..idle(500)
+    };
+    let pinned = Activity {
+        pinned: Some(ago(9)),
+        ..idle(900)
+    };
+    let settled = Activity {
+        settled: Some(ago(9)),
+        ..idle(1)
+    };
+    let threads = [
+        ("old", idle(600)),
+        ("settled", settled),
+        ("works", running(60)),
+        ("failed", failed),
+        ("pinned", pinned),
+    ];
+    let (listed, apart) = together(threads);
+    let names = |threads: &[(&'static str, Activity)]| {
+        threads.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&listed), ["pinned", "failed", "works", "old"]);
+    assert_eq!(names(&apart), ["settled"]);
+    let states = listed.iter().map(|(_, activity)| activity.state());
+    assert_eq!(states.min(), Some(State::Failed), "the most urgent");
+    let urgent = [
+        State::Approval,
+        State::Question,
+        State::Failed,
+        State::Working,
+        State::Done,
+        State::Idle,
+    ];
+    assert!(urgent.is_sorted());
 }

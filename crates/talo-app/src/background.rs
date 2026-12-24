@@ -64,7 +64,7 @@ impl fmt::Display for Scope {
 
 /// The preferences as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity", "haze",
 /// "translucentWindow", "sidebarWidth", "sidebarVisible"}`, `"lastModels"` if there is one, and
-/// `"permissionLevel"` if it is not the one at first.
+/// `"permissionLevel"` and `"byProject"` if they are not the ones at first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
     /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
@@ -88,6 +88,8 @@ pub struct Preference {
     /// `Default permission level`: what the agents of the threads started later may do without
     /// asking (HU #34).
     pub permission: PermissionLevel,
+    /// `By project`: the threads are listed by project and worktree, and not by section (HU #7).
+    pub by_project: bool,
 }
 
 impl Default for Preference {
@@ -103,6 +105,7 @@ impl Default for Preference {
             sidebar_visible: true,
             last_models: BTreeMap::new(),
             permission: PermissionLevel::default(),
+            by_project: true,
         }
     }
 }
@@ -185,6 +188,10 @@ pub fn load(data_dir: &Path) -> Preference {
         permission: stored.get("permissionLevel").map_or(defaults.permission, |level| {
             PermissionLevel::from_key(level.as_str().unwrap_or_default())
         }),
+        by_project: stored
+            .get("byProject")
+            .and_then(Value::as_bool)
+            .unwrap_or(defaults.by_project),
     }
 }
 
@@ -210,6 +217,9 @@ pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
     if preference.permission != PermissionLevel::default() {
         let level = preference.permission.key();
         json.push_str(&format!(r#","permissionLevel":"{level}""#));
+    }
+    if !preference.by_project {
+        json.push_str(r#","byProject":false"#);
     }
     json.push('}');
     let temporary = data_dir.join(format!("{FILE}.tmp"));

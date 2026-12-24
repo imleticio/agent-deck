@@ -301,15 +301,14 @@ fn ca5_plain_cmd_b_works_in_the_window_the_terminal_and_the_message_field() {
 #[tokio::test]
 async fn ca6_the_sidebar_has_no_dead_navigation() {
     let (_dir, app) = with_thread().await;
-    for gone in ["Chat", "Repository", "Agents"] {
+    for gone in ["Chat", "Repository", "Agents", "Threads", "Claude · checking"] {
         assert_eq!(text_at(&app, gone), None, "{gone}");
     }
     for kept in [
         "New thread",
         "No projects yet",
-        "Threads",
+        "Add project…",
         "Fix the login",
-        "Claude · checking",
         "Settings",
     ] {
         assert!(text_at(&app, kept).is_some(), "{kept}");
