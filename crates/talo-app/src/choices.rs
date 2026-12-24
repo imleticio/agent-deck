@@ -8,7 +8,8 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Task};
 use talo_core::Core;
-use talo_core::agents::claude;
+use talo_core::agents::{claude, opencode};
+use talo_core::models::Message as ChatMessage;
 use talo_core::agents::{AgentModel, AgentModelChoice, PermissionLevel};
 
 use crate::effort_bar::effort_bar;
@@ -168,6 +169,31 @@ pub fn effort_name(level: &str) -> &str {
     }
 }
 
+/// The name of a model of Claude from its id, as in its list: `claude-opus-5-5` is `Opus 5.5`. Any
+/// other id, as it is.
+pub fn model_name(id: &str) -> String {
+    let known = || {
+        let parts = id.strip_prefix("claude-")?.split('[').next()?.split('-');
+        let (mut family, mut version) = (None, Vec::new());
+        for part in parts {
+            if part.is_empty() || !part.chars().all(|char| char.is_ascii_alphanumeric()) {
+                return None;
+            }
+            match part.parse::<u32>() {
+                // The day it came out.
+                Ok(_) if part.len() == 8 => {}
+                Ok(_) => version.push(part),
+                Err(_) if family.is_none() => family = Some(part),
+                Err(_) => return None,
+            }
+        }
+        let family = family.filter(|_| !version.is_empty())?;
+        let (first, rest) = family.split_at(1);
+        Some(format!("{}{rest} {}", first.to_uppercase(), version.join(".")))
+    };
+    known().unwrap_or_else(|| id.to_owned())
+}
+
 impl App {
     /// The agent of what is open, as talo-core takes it.
     fn agent_id(&self) -> Option<&str> {
@@ -230,17 +256,42 @@ impl App {
         })
     }
 
-    /// The mark of the agent whose models these are, next to each; `None` if it has none.
+    /// Who wrote a reply of what is open: its model, or its agent if that is not known.
+    pub fn writer(&self, message: &ChatMessage) -> String {
+        let agent = || self.core.as_ref().map(|core| core.agents().name_of(self.agent_id()));
+        match &message.model_id {
+            Some(id) => model_name(id),
+            None => agent().unwrap_or_default().to_owned(),
+        }
+    }
+
+    /// Over a reply: the mark of its agent and [`App::writer`].
+    pub(crate) fn writer_view(&self, message: &ChatMessage) -> Element<'_, Message> {
+        let name = text(self.writer(message)).size(12).color(self.palette.muted_foreground);
+        container(row![self.mark_view(), name].spacing(6).align_y(Center))
+            .id("writer")
+            .into()
+    }
+
+    /// The mark of the agent of what is open, next to its models and its replies; `None` if it has
+    /// none.
     pub fn model_mark(&self) -> Option<Icon> {
         let agents = self.core.as_ref()?.agents();
         match agents.id_of(self.agent_id()) {
             claude::PROVIDER => Some(Icon::Claude),
+            opencode::PROVIDER => Some(Icon::OpenCode),
             _ => None,
         }
     }
 
     fn mark_view(&self) -> Option<Element<'_, Message>> {
-        self.model_mark().map(|mark| icon(mark, 14.0, theme::CLAUDE))
+        self.model_mark().map(|mark| {
+            let color = match mark {
+                Icon::Claude => theme::CLAUDE,
+                _ => self.palette.muted_foreground,
+            };
+            icon(mark, 14.0, color)
+        })
     }
 
     /// `Default effort`, or the chosen level; `None` if the model has none.

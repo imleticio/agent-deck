@@ -190,6 +190,9 @@ and uses dark. The colors, the state colors
   the model. They are the thread's own, also after a restart, and count from its next message; a new thread
   starts with the last ones chosen. With `Claude default` no `--model` nor `--effort` is passed. If the
   models cannot be loaded, the panel says so, with `Retry`.
+- **Who wrote each reply**: over it, the logo of its agent and the model that wrote it (`Opus 5.5`), also
+  after another model is chosen or a restart. It says `Claude` until Claude Code tells the model, and in
+  the replies from before this version.
 - **Permission level** ([#34](https://github.com/imleticio/agent-deck/issues/34)): next to them, how
   much the agent may do without asking:
 

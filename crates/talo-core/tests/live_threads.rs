@@ -611,6 +611,7 @@ fn numbered_events_and_turns_can_be_written_and_read_back() {
         requests: vec![approval("a"), question("q")],
         took: Some(Duration::from_secs(130)),
         not_saved: Some("disk full".into()),
+        model: None,
     };
     let written = serde_json::to_string(&turn).unwrap();
     assert_eq!(

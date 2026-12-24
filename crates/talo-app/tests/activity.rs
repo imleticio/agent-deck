@@ -46,6 +46,7 @@ async fn running(before: usize) -> Thread {
         role,
         content,
         status,
+        model_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     };

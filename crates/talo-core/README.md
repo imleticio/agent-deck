@@ -128,6 +128,8 @@ of the user's hooks and MCP servers, and leaves no session. If it does not give 
 
 `core.choose_model(id, choice)` stores the model and the effort of a thread (`Conversation::model`,
 schema version 9; `last_model_id` is the one that answered), and `core.create` starts one with it.
+Each reply keeps the model that wrote it (`Message::model_id`, schema version 11; `None` in older ones).
+While it runs, `AgentEvent::Model` tells it as soon as the agent does.
 Each message is sent with the choice that it gets; one that the list does not have is not sent
 (`Selected Claude model is no longer available`).
 

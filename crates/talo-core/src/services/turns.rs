@@ -68,6 +68,8 @@ pub struct TurnSnapshot {
     /// Why what it did could not be saved, the first time that happened: it is not all there after a
     /// restart.
     pub not_saved: Option<String>,
+    /// The model that writes it, once its agent told it here; its message has it saved.
+    pub model: Option<String>,
 }
 
 /// A thread as it was right after its event `last_event`.
@@ -102,6 +104,7 @@ impl TurnSnapshot {
             requests: Vec::new(),
             took: None,
             not_saved: None,
+            model: None,
         }
     }
 
@@ -124,6 +127,10 @@ impl TurnSnapshot {
     pub fn add(&mut self, part_id: Option<&str>, event: &AgentEvent) -> Change {
         match event {
             AgentEvent::Started => Change::Nothing,
+            AgentEvent::Model { id } => {
+                self.model = Some(id.clone());
+                Change::Nothing
+            }
             AgentEvent::Delta { text } => {
                 let (index, block) = self.block(part_id);
                 block.push_str(text);
@@ -289,6 +296,9 @@ impl ThreadSnapshot {
                 .iter_mut()
                 .find(|message| message.id == turn.message_id)
         {
+            if turn.model.is_some() {
+                reply.model_id.clone_from(&turn.model);
+            }
             if turn.is_running() {
                 reply.content = turn.text();
                 reply.status = MessageStatus::Streaming;

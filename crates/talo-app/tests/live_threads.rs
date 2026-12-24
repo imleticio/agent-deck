@@ -196,6 +196,7 @@ fn loaded(thread: &str, text: &str, last_event: u64, activity: &[AgentEvent]) ->
         role,
         content: content.into(),
         status,
+        model_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -219,6 +220,7 @@ fn loaded(thread: &str, text: &str, last_event: u64, activity: &[AgentEvent]) ->
                 requests: Vec::new(),
                 took: None,
                 not_saved: None,
+                model: None,
             }],
         }),
     }

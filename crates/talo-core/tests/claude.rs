@@ -184,6 +184,15 @@ async fn ca2_ca3_ca4_streams_in_the_repo_and_resumes_the_session_after_a_restart
         })
         .collect();
     assert_eq!(deltas, ["Hola", " mundo"]);
+    // Told before its text, and saved with it.
+    let model = AgentEvent::Model {
+        id: "claude-opus-5-5".into(),
+    };
+    let told = events.iter().position(|event| *event == model).unwrap();
+    let text = events.iter().position(|event| matches!(event, AgentEvent::Delta { .. }));
+    assert!(told < text.unwrap());
+    assert_eq!(events.iter().filter(|event| **event == model).count(), 1);
+    assert_eq!(reply.model_id.as_deref(), Some("claude-opus-5-5"));
     let conversation = setup.db.get_conversation(&id).unwrap();
     assert_eq!(conversation.agent_id.as_deref(), Some("claude"));
     assert_eq!(

@@ -1838,6 +1838,7 @@ impl App {
                 role,
                 content: value,
                 status,
+                model_id: None,
                 created_at: String::new(),
                 updated_at: String::new(),
             });
@@ -2626,8 +2627,8 @@ impl App {
             .into()
     }
 
-    /// One message: my bubble on the right, or a reply as markdown on the left, with
-    /// `Interrupted` below it when it applies.
+    /// One message: my bubble on the right, or a reply as markdown on the left, under who wrote it
+    /// and with `Interrupted` below it when it applies.
     fn message_view<'a>(
         &'a self,
         chat: &'a Chat,
@@ -2658,6 +2659,11 @@ impl App {
                 .spacing(10)
                 .into(),
             None => body,
+        };
+        let body = if matches!(message.role, MessageRole::Assistant) {
+            column![self.writer_view(message), body].spacing(8).into()
+        } else {
+            body
         };
         let mut footer = row![].spacing(12).align_y(Center);
         let label = status_label(message.status);

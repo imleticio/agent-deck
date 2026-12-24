@@ -28,7 +28,7 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
@@ -39,6 +39,7 @@ const MIGRATIONS: [&str; 10] = [
     include_str!("migrations/008_saved_turns.sql"),
     include_str!("migrations/009_chosen_model.sql"),
     include_str!("migrations/010_permission_level.sql"),
+    include_str!("migrations/011_reply_model.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
@@ -394,14 +395,18 @@ impl Database {
         Ok(())
     }
 
-    /// The one that answered last.
-    pub fn set_conversation_model(
+    /// The one that answered last, and that writes its reply `message_id`.
+    pub fn set_answering_model(
         &self,
         id: &str,
+        message_id: &str,
         model: Option<&(String, String)>,
     ) -> AppResult<()> {
-        let changed = self
-            .connect()?
+        let mut connection = self.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        let changed = transaction
             .execute(
                 "UPDATE conversations SET last_provider_id = ?2, last_model_id = ?3 WHERE id = ?1",
                 params![id, model.map(|model| &model.0), model.map(|model| &model.1)],
@@ -410,7 +415,15 @@ impl Database {
         if changed == 0 {
             return Err(not_found("Thread"));
         }
-        Ok(())
+        if let Some((_, model)) = model {
+            transaction
+                .execute(
+                    "UPDATE messages SET model_id = ?2 WHERE id = ?1",
+                    params![message_id, model],
+                )
+                .map_err(sql_error)?;
+        }
+        transaction.commit().map_err(sql_error)
     }
 
     /// The results the conversation has now were seen; not the reply being written, if there is one.
@@ -478,6 +491,7 @@ impl Database {
             role,
             content: content.to_owned(),
             status,
+            model_id: None,
             created_at: now.clone(),
             updated_at: now.clone(),
         };
@@ -703,6 +717,7 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         role,
         content: row.get(4)?,
         status,
+        model_id: row.get("model_id")?,
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
     })

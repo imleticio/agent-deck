@@ -770,8 +770,12 @@ impl AgentService {
                 if response_model.as_ref() != Some(&next.response_model) {
                     let id = conversation_id.to_owned();
                     let model = next.response_model.clone();
-                    self.storage(move |db| db.set_conversation_model(&id, model.as_ref()))
+                    let reply = run.message_id.clone();
+                    self.storage(move |db| db.set_answering_model(&id, &reply, model.as_ref()))
                         .await?;
+                    if let Some((_, id)) = next.response_model.clone() {
+                        self.act(conversation_id, run, AgentEvent::Model { id }, emit).await;
+                    }
                     response_model = Some(next.response_model);
                 }
                 assistant_id = next.message_id;

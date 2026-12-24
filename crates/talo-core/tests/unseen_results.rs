@@ -137,7 +137,14 @@ fn rows(connection: &Connection) -> Vec<String> {
         while let Some(row) = found.next().unwrap() {
             let mut line = format!("{table}:");
             for (index, name) in names.iter().enumerate() {
-                let new = ["seen_sequence", "pinned_at", "settled_at", "permission_level"].contains(&name.as_str());
+                let new = [
+                    "seen_sequence",
+                    "pinned_at",
+                    "settled_at",
+                    "permission_level",
+                    "model_id",
+                ]
+                .contains(&name.as_str());
                 if !new && !name.starts_with("chosen_") {
                     let value: rusqlite::types::Value = row.get(index).unwrap();
                     line.push_str(&format!(" {name}={value:?}"));
@@ -194,7 +201,7 @@ fn ca7_a_version_5_database_keeps_everything_and_its_threads_count_as_seen() {
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
     }
 
     // Only what comes next is new.

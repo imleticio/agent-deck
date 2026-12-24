@@ -295,6 +295,11 @@ impl Chat {
             reply.content = turn.text();
         }
         match notification.event {
+            AgentEvent::Model { id: model } => {
+                if let Some(reply) = self.messages.iter_mut().rfind(|message| message.id == id) {
+                    reply.model_id = Some(model);
+                }
+            }
             AgentEvent::Delta { .. }
             | AgentEvent::Approval { .. }
             | AgentEvent::Question { .. }

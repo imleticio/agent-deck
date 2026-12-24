@@ -17,7 +17,7 @@ fn conversation_agent_comes_from_its_linked_service_not_model_provider() {
     db.link_session(&first.id, "opencode", "session-one")
         .unwrap();
     db.link_session(&second.id, "codex", "session-two").unwrap();
-    db.set_conversation_model(&first.id, Some(&("anthropic".into(), "claude".into())))
+    db.set_answering_model(&first.id, "", Some(&("anthropic".into(), "claude".into())))
         .unwrap();
     drop(db);
     let db = Database::initialize(dir.path()).unwrap();
@@ -111,7 +111,7 @@ fn migrates_empty_database_and_reopens_without_resetting_records() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        10
+        11
     );
     assert_eq!(service::get_project(&db, project.id).unwrap().name, "Home");
     assert_eq!(service::list_conversations(&db, None).unwrap().len(), 1);
@@ -149,7 +149,7 @@ fn upgrades_v1_without_removing_existing_data() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        10
+        11
     );
     assert_eq!(
         connection
@@ -677,7 +677,7 @@ fn conversation_model_survives_restart_and_can_be_cleared() {
     let conversation = service::create_conversation(&db, None, "Model".into()).unwrap();
     let other = service::create_conversation(&db, None, "Untouched".into()).unwrap();
     assert!(conversation.last_model_id.is_none());
-    db.set_conversation_model(&conversation.id, Some(&("provider".into(), "model".into())))
+    db.set_answering_model(&conversation.id, "", Some(&("provider".into(), "model".into())))
         .unwrap();
     drop(db);
     let db = Database::initialize(dir.path()).unwrap();
@@ -700,13 +700,13 @@ fn conversation_model_survives_restart_and_can_be_cleared() {
             .as_deref(),
         Some("model")
     );
-    db.set_conversation_model(&conversation.id, None).unwrap();
+    db.set_answering_model(&conversation.id, "", None).unwrap();
     let cleared = service::get_conversation(&db, conversation.id.clone()).unwrap();
     assert!(cleared.last_provider_id.is_none());
     assert!(cleared.last_model_id.is_none());
     service::delete_conversation(&db, conversation.id.clone()).unwrap();
     assert_eq!(
-        db.set_conversation_model(&conversation.id, None)
+        db.set_answering_model(&conversation.id, "", None)
             .unwrap_err()
             .kind,
         "not_found"
@@ -800,4 +800,42 @@ fn failed_migration_rolls_back_schema_and_preserves_existing_rows() {
         "Keep me"
     );
     assert!(connection.prepare("SELECT sequence FROM messages").is_err());
+}
+
+#[test]
+fn a_reply_keeps_the_model_that_wrote_it_and_the_older_ones_have_none() {
+    let dir = tempdir().unwrap();
+    let db = Database::initialize(dir.path()).unwrap();
+    let thread = service::create_conversation(&db, None, "Models".into()).unwrap().id;
+    let reply = |text: &str| {
+        let (role, status) = (MessageRole::Assistant, MessageStatus::Completed);
+        service::create_message(&db, thread.clone(), role, text.into(), status).unwrap().id
+    };
+    let (old, first, second) = (reply("old"), reply("first"), reply("second"));
+    // The database as it was before.
+    let connection = Connection::open(dir.path().join("talo.db")).unwrap();
+    connection
+        .execute_batch("ALTER TABLE messages DROP COLUMN model_id; PRAGMA user_version = 10;")
+        .unwrap();
+    drop(connection);
+
+    let db = Database::initialize(dir.path()).unwrap();
+    let model = |id: &str| Some(("claude".to_owned(), id.to_owned()));
+    db.set_answering_model(&thread, &first, model("opus").as_ref()).unwrap();
+    db.set_answering_model(&thread, &second, model("haiku").as_ref()).unwrap();
+    // One that is not told does not forget what is known of the reply.
+    db.set_answering_model(&thread, &second, None).unwrap();
+    let read: Vec<_> = service::list_messages(&db, thread)
+        .unwrap()
+        .into_iter()
+        .map(|message| (message.id, message.content, message.model_id))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (old, "old".to_owned(), None),
+            (first, "first".to_owned(), Some("opus".to_owned())),
+            (second, "second".to_owned(), Some("haiku".to_owned())),
+        ]
+    );
 }

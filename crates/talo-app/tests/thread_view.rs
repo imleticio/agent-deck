@@ -58,6 +58,7 @@ async fn thread_in(window: Size, messages: &[(MessageRole, &str)]) -> (TempDir, 
             } else {
                 MessageStatus::Completed
             },
+            model_id: None,
             created_at: String::new(),
             updated_at: String::new(),
         })
