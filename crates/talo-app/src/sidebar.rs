@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use iced::widget::{button, column, container, hover, row, text, tooltip};
-use iced::{Center, Element, Fill, Padding, Task};
+use iced::{Center, Element, Fill, Task};
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Conversation, RunResult};
 use talo_core::services::agent::AgentNotification;
@@ -22,8 +22,6 @@ pub const NO_THREADS: &str = "No threads yet. Press Cmd+N to start one.";
 /// The place of a thread without a repo.
 pub const NO_REPOSITORY: &str = "No repository";
 
-/// Where the lines of a row start: after the agent's icon.
-const INDENT: f32 = 22.0;
 
 /// The size of the tooltip with a whole request or error; what does not fit is in the thread.
 const TOOLTIP: iced::Size = iced::Size::new(480.0, 400.0);
@@ -448,7 +446,7 @@ impl App {
         hover(row, actions)
     }
 
-    /// A row: the agent's icon, the place and the state; the title; the request or the error. A
+    /// A row: the title and the state; the place and the mark of the agent; the request or the error. A
     /// click opens the thread. Over it, `Pin` or `Unpin`, and `Settle` if nothing is pending.
     fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
         let p = self.palette;
@@ -460,19 +458,12 @@ impl App {
                 .size(12)
                 .wrapping(text::Wrapping::None)
         };
-        // Talo's `ChatAgentMark`: OpenCode's mark once the chat has an OpenCode session, 12 pt in a
-        // 14 pt box, `muted-foreground` at 65 %.
-        let mark = if conversation.agent_id.as_deref() == Some("opencode") {
-            Icon::OpenCode
-        } else {
-            Icon::Chat
-        };
-        let mark = container(icon(mark, 12.0, surface.text(p.muted_foreground, 0.65))).center(14);
-        // The state's icon and its paddings take the place of some characters.
-        let around = if thread.state == State::Idle { 2 } else { 6 };
-        let place_chars = title_chars.saturating_sub(thread.label.chars().count() + around);
-        let place = line(&thread.place, place_chars).color(surface.text(p.muted_foreground, 0.75));
-        let title = line(&conversation.title, title_chars);
+        // `title_chars` counts an icon before the title: here it is the one of the state.
+        let icon = if thread.state == State::Idle { 3 } else { 0 };
+        let chars = (title_chars + icon).saturating_sub(thread.label.chars().count());
+        let title = line(&conversation.title, chars);
+        let place = line(&thread.place, title_chars).color(surface.text(p.muted_foreground, 0.75));
+        let mark = self.agent_mark_view(conversation.agent_id.as_deref());
         let title = if active { title.font(medium()) } else { title };
         let id = conversation.id.clone();
         let mut actions = vec![if thread.pinned {
@@ -485,15 +476,14 @@ impl App {
         }
         let mut content = column![
             row![
-                mark,
-                container(place).width(Fill).clip(true),
+                container(title).width(Fill).clip(true),
                 state_view(p, surface, thread.state, thread.label)
             ]
             .spacing(8)
             .align_y(Center),
-            indented(title),
+            row![container(place).width(Fill).clip(true), mark].spacing(8).align_y(Center),
         ]
-        .spacing(2);
+        .spacing(4);
         if let Some(detail) = thread.detail {
             let cut = line(&detail, title_chars).color(p.muted_foreground);
             let whole = container(
@@ -508,7 +498,7 @@ impl App {
             .max_width(TOOLTIP.width)
             .max_height(TOOLTIP.height)
             .style(styles::settings_card(p));
-            content = content.push(indented(tooltip(cut, whole, tooltip::Position::Right).gap(8)));
+            content = content.push(tooltip(cut, whole, tooltip::Position::Right).gap(8));
         }
         let row = button(content)
             .width(Fill)
@@ -549,20 +539,8 @@ fn state_view<'a>(
     let label = text(label).size(11).wrapping(text::Wrapping::None);
     match state_mark(p, state) {
         Some((mark, color)) => {
-            container(row![icon(mark, 11.0, color), label].spacing(4).align_y(Center))
-                .padding([1, 6])
-                .style(styles::tag(p, surface, color))
-                .into()
+            row![icon(mark, 12.0, color), label.color(color)].spacing(4).align_y(Center).into()
         }
         None => label.color(surface.text(p.muted_foreground, 0.75)).into(),
     }
-}
-
-fn indented<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(content)
-        .padding(Padding {
-            left: INDENT,
-            ..Padding::ZERO
-        })
-        .into()
 }

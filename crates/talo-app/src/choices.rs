@@ -276,8 +276,12 @@ impl App {
     /// The mark of the agent of what is open, next to its models and its replies; `None` if it has
     /// none.
     pub fn model_mark(&self) -> Option<Icon> {
-        let agents = self.core.as_ref()?.agents();
-        match agents.id_of(self.agent_id()) {
+        self.agent_mark(self.agent_id())
+    }
+
+    /// The mark of an agent; a thread without one starts with the agent of new threads.
+    pub fn agent_mark(&self, agent: Option<&str>) -> Option<Icon> {
+        match self.core.as_ref()?.agents().id_of(agent) {
             claude::PROVIDER => Some(Icon::Claude),
             opencode::PROVIDER => Some(Icon::OpenCode),
             _ => None,
@@ -285,7 +289,11 @@ impl App {
     }
 
     fn mark_view(&self) -> Option<Element<'_, Message>> {
-        self.model_mark().map(|mark| {
+        self.agent_mark_view(self.agent_id())
+    }
+
+    pub(crate) fn agent_mark_view<'a>(&self, agent: Option<&str>) -> Option<Element<'a, Message>> {
+        self.agent_mark(agent).map(|mark| {
             let color = match mark {
                 Icon::Claude => theme::CLAUDE,
                 _ => self.palette.muted_foreground,

@@ -85,8 +85,9 @@ and uses dark. The colors, the state colors
   the button at its top or releasing the edge under 208 px hides it entirely; `Cmd+B` or the top
   bar's button brings it back with its last width. Width and visibility survive a restart.
 - <a id="threads-in-the-sidebar"></a>**Threads in the sidebar**
-  ([#6](https://github.com/imleticio/agent-deck/issues/6)): each row has the repo's folder and branch
-  (`api · fix-auth`) or `No repository`, the title, and one state on the right, the first that applies:
+  ([#6](https://github.com/imleticio/agent-deck/issues/6)): each row has the title and, on
+  its right, one state in its color; under them, the repo's folder and branch (`api · fix-auth`) or
+  `No repository`, and the logo of its agent. The state is the first that applies:
 
   | State | Means | Until |
   | --- | --- | --- |

@@ -76,22 +76,6 @@ fn h26_ca2_the_state_colors_of_both_palettes() {
     );
 }
 
-#[test]
-fn h26_ca2_a_tag_is_filled_with_its_color_at_16_percent_in_dark_and_8_in_light() {
-    for (p, alpha) in [(&theme::DARK, 0.16), (&theme::LIGHT, 0.08)] {
-        let surface = styles::Surface {
-            color: p.sidebar,
-            alpha: 1.0,
-        };
-        let style = styles::tag(p, surface, p.approval)(&iced::Theme::Dark);
-        assert_eq!(style.text_color, Some(p.approval));
-        assert_eq!(
-            style.background,
-            Some(styles::mix(p.sidebar, p.approval, alpha).into())
-        );
-    }
-}
-
 #[tokio::test]
 async fn h26_ca2_the_agent_dot_uses_the_palette_of_the_theme() {
     let dir = tempfile::tempdir().unwrap();
