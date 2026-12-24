@@ -217,6 +217,8 @@ fn loaded(thread: &str, text: &str, last_event: u64, activity: &[AgentEvent]) ->
                 .chain(activity.iter().cloned().map(TurnItem::Event))
                 .collect(),
                 requests: Vec::new(),
+                took: None,
+                not_saved: None,
             }],
         }),
     }

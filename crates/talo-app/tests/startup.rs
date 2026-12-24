@@ -48,6 +48,9 @@ async fn folders() -> (TempDir, PathBuf, PathBuf) {
             "ALTER TABLE conversations DROP COLUMN seen_sequence;
              ALTER TABLE conversations DROP COLUMN pinned_at;
              ALTER TABLE conversations DROP COLUMN settled_at;
+             DROP TABLE turn_requests;
+             DROP TABLE turn_items;
+             DROP TABLE turns;
              PRAGMA user_version = 5;",
         )
         .unwrap();

@@ -32,6 +32,7 @@ fn action(id: &str, kind: &str, subject: &str, state: &str) -> (Option<&'static 
         state: state.into(),
         action: kind.into(),
         title: subject.into(),
+        approved: false,
         files: path
             .iter()
             .filter(|_| changes && state == "completed")

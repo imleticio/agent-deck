@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use crate::agents::{AgentEvent, AgentTask};
+use crate::agents::{AgentEvent, AgentTask, Question};
 use crate::models::MessageStatus;
 use crate::services::turns::{TurnItem, TurnSnapshot};
 
@@ -21,9 +21,24 @@ pub enum Kind {
     Subagent,
     /// The agent's list of tasks.
     Tasks,
-    /// One question to the user, with their answer.
+    /// One question to the user, with their answer or expired.
     Question,
+    /// An approval that expired, or something that this version cannot read.
+    Other,
 }
+
+/// What an action that the user approved says when it is open.
+pub const APPROVED: &str = "Approved";
+
+/// The output of an action, when its turn has too many to keep it.
+pub const OUTPUT_NOT_SAVED: &str = "Output not saved: this turn is too large";
+
+/// The state of a request that nobody waits for any more.
+const EXPIRED: &str = "Expired";
+
+/// What a row that this version cannot read says, and why, when it is open.
+const UNKNOWN: &str = "Unknown activity";
+const UNKNOWN_DETAIL: &str = "Damaged, or saved by another version of agent-deck";
 
 /// The longest answer that a row says in its note; a longer one is cut with its question.
 const MAX_ANSWER_NOTE: usize = 40;
@@ -38,10 +53,12 @@ pub enum State {
     Declined,
     /// The turn ended before it did.
     Stopped,
+    /// The app ended before it did.
+    Interrupted,
 }
 
 /// Something a turn shows. `item` is the place in [`TurnSnapshot::items`] where it starts, which
-/// does not change while the turn goes on.
+/// does not change while the turn goes on; the requests that expired go on counting after them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     /// The text between two rows.
@@ -78,6 +95,8 @@ pub struct Detail<'a> {
     /// `None`: it said nothing (yet). Of a task, its state.
     pub output: Option<&'a str>,
     pub state: State,
+    /// The user was asked for it, and approved it.
+    pub approved: bool,
 }
 
 /// What `turn` shows, in order. Paths inside `folder`, the thread's, are relative to it.
@@ -97,6 +116,10 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
                         text: text.clone(),
                     }),
                 }
+                continue;
+            }
+            TurnItem::Unknown { .. } => {
+                entries.push(Entry::Row(Row::new(item, Kind::Other)));
                 continue;
             }
             TurnItem::Event(event) => event,
@@ -132,6 +155,13 @@ pub fn entries(turn: &TurnSnapshot, folder: Option<&Path>) -> Vec<Entry> {
             _ => {}
         }
     }
+    for (index, request) in expired(turn).iter().enumerate() {
+        let kind = match request {
+            AgentEvent::Question { .. } => Kind::Question,
+            _ => Kind::Other,
+        };
+        entries.push(Entry::Row(Row::new(turn.items.len() + index, kind)));
+    }
     for entry in &mut entries {
         if let Entry::Row(row) = entry {
             describe(turn, row, folder);
@@ -154,20 +184,25 @@ pub fn last_text(entries: &[Entry]) -> Range<usize> {
     after + first.unwrap_or_default()..last + 1
 }
 
-/// How a turn that used tools ended, after `took`: `Worked for 2m 10s · 1 failed`. `None` while it
-/// runs, or without tools.
-pub fn outcome(turn: &TurnSnapshot, took: Duration) -> Option<String> {
+/// How a turn that used tools ended, after `took`: `Worked for 2m 10s · 1 failed`, or
+/// `Worked · 1 failed` if that is not known. `None` while it runs, or without tools.
+pub fn outcome(turn: &TurnSnapshot, took: impl Into<Option<Duration>>) -> Option<String> {
     let how = match turn.status {
         MessageStatus::Streaming => return None,
-        MessageStatus::Completed => "Worked for",
-        MessageStatus::Interrupted => "Stopped after",
-        MessageStatus::Failed => "Failed after",
+        MessageStatus::Completed => "Worked",
+        MessageStatus::Interrupted => "Stopped",
+        MessageStatus::Failed => "Failed",
     };
-    let mut worked = false;
+    let took = match (turn.status, took.into()) {
+        (_, None) => String::new(),
+        (MessageStatus::Completed, Some(took)) => format!(" for {}", duration(took)),
+        (_, Some(took)) => format!(" after {}", duration(took)),
+    };
+    let mut worked = !expired(turn).is_empty();
     let mut failed = 0;
     for (item, content) in turn.items.iter().enumerate() {
         match content {
-            TurnItem::Event(AgentEvent::Tool { .. }) => {
+            TurnItem::Event(AgentEvent::Tool { .. }) | TurnItem::Unknown { .. } => {
                 worked = true;
                 failed += usize::from(state(turn, item) == State::Failed);
             }
@@ -181,7 +216,22 @@ pub fn outcome(turn: &TurnSnapshot, took: Duration) -> Option<String> {
         0 => String::new(),
         failed => format!(" · {failed} failed"),
     };
-    worked.then(|| format!("{how} {}{failed}", duration(took)))
+    worked.then(|| format!("{how}{took}{failed}"))
+}
+
+/// What an ended turn asked and nobody answered.
+fn expired(turn: &TurnSnapshot) -> &[AgentEvent] {
+    if turn.is_running() {
+        &[]
+    } else {
+        &turn.requests
+    }
+}
+
+/// Whether there is something else than text to show in `turn`.
+pub fn has_rows(turn: &TurnSnapshot) -> bool {
+    let is_text = |item: &TurnItem| matches!(item, TurnItem::Text { .. });
+    !turn.items.iter().all(is_text) || !expired(turn).is_empty()
 }
 
 /// The files that an ended turn changed, once each, as the agent told them: what its commands
@@ -261,19 +311,30 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
                 _ => "Pending",
             }),
             state: State::Done,
+            approved: false,
         };
         return tasks.iter().map(detail).collect();
     }
-    if let Some(AgentEvent::Answered {
-        question, answer, ..
-    }) = event(turn, row.item)
-    {
-        return vec![Detail {
-            item: row.item,
-            title: question,
-            output: Some(answer.as_deref().unwrap_or("Skipped")),
-            state: State::Done,
-        }];
+    let said = |title, output| Detail {
+        item: row.item,
+        title,
+        output: Some(output),
+        state: state(turn, row.item),
+        approved: false,
+    };
+    match event(turn, row.item) {
+        Some(AgentEvent::Answered {
+            question, answer, ..
+        }) => return vec![said(question, answer.as_deref().unwrap_or("Skipped"))],
+        Some(AgentEvent::Approval { detail, .. }) => return vec![said(detail, EXPIRED)],
+        Some(AgentEvent::Question { questions, .. }) => {
+            let question = |question: &'a Question| said(&question.text, EXPIRED);
+            return questions.iter().map(question).collect();
+        }
+        _ => {}
+    }
+    if let Some(TurnItem::Unknown { kind, .. }) = turn.items.get(row.item) {
+        return vec![said(kind, UNKNOWN_DETAIL)];
     }
     row.actions
         .iter()
@@ -283,6 +344,7 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
                 path,
                 command,
                 output,
+                approved,
                 ..
             } = event(turn, item)?
             else {
@@ -293,15 +355,18 @@ pub fn details<'a>(turn: &'a TurnSnapshot, row: &Row) -> Vec<Detail<'a>> {
                 title: command.as_ref().or(path.as_ref()).unwrap_or(title),
                 output: output.as_deref().filter(|text| !text.trim().is_empty()),
                 state: state(turn, item),
+                approved: *approved,
             })
         })
         .collect()
 }
 
+/// What happened at `item`; after the items, a request that expired.
 fn event(turn: &TurnSnapshot, item: usize) -> Option<&AgentEvent> {
-    match turn.items.get(item)? {
-        TurnItem::Event(event) => Some(event),
-        TurnItem::Text { .. } => None,
+    match turn.items.get(item) {
+        Some(TurnItem::Event(event)) => Some(event),
+        Some(TurnItem::Text { .. } | TurnItem::Unknown { .. }) => None,
+        None => expired(turn).get(item - turn.items.len()),
     }
 }
 
@@ -316,14 +381,22 @@ fn kind(action: &str) -> Kind {
 }
 
 fn state(turn: &TurnSnapshot, item: usize) -> State {
+    if let Some(TurnItem::Unknown { state, .. }) = turn.items.get(item) {
+        return match state.as_deref() {
+            Some("error") => State::Failed,
+            _ => State::Done,
+        };
+    }
     match event(turn, item) {
         Some(AgentEvent::Tool { state, .. }) => match state.as_str() {
             "completed" => State::Done,
             "error" => State::Failed,
             "declined" => State::Declined,
+            "interrupted" => State::Interrupted,
             _ if turn.is_running() => State::Running,
             _ => State::Stopped,
         },
+        Some(AgentEvent::Approval { .. } | AgentEvent::Question { .. }) => State::Stopped,
         _ => State::Done,
     }
 }
@@ -333,12 +406,15 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     let states: Vec<State> = row.actions.iter().map(|&item| state(turn, item)).collect();
     let count = |state| states.iter().filter(|&&other| other == state).count();
     let (failed, stopped) = (count(State::Failed), count(State::Stopped));
+    let interrupted = count(State::Interrupted);
     row.state = if count(State::Running) > 0 {
         State::Running
     } else if failed > 0 {
         State::Failed
     } else if stopped > 0 {
         State::Stopped
+    } else if interrupted > 0 {
+        State::Interrupted
     } else {
         State::Done
     };
@@ -348,7 +424,7 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
         return;
     }
     match row.kind {
-        Kind::Question => {
+        Kind::Question | Kind::Other => {
             describe_answer(turn, row);
             return;
         }
@@ -363,12 +439,18 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
                 State::Failed => "Failed",
                 State::Declined => "Declined",
                 State::Stopped => "Stopped",
+                State::Interrupted => "Interrupted",
             };
             row.label = name(turn, row.item);
             row.note = format!("· {how}");
             return;
         }
         _ => {}
+    }
+    if interrupted == states.len() {
+        row.label = subject(turn, row, folder);
+        row.note = "· Interrupted".into();
+        return;
     }
     let verb = match (row.state, row.kind) {
         _ if stopped == states.len() => "Stopped",
@@ -384,7 +466,12 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     let several = states.len() > 1;
     row.label = format!("{verb} {}", subject(turn, row, folder));
     let mut notes = Vec::new();
-    for (count, what) in [(failed, "failed"), (stopped, "stopped")] {
+    let counts = [
+        (failed, "failed"),
+        (stopped, "stopped"),
+        (interrupted, "interrupted"),
+    ];
+    for (count, what) in counts {
         if count == 0 || stopped == states.len() {
             continue;
         }
@@ -397,13 +484,34 @@ fn describe(turn: &TurnSnapshot, row: &mut Row, folder: Option<&Path>) {
     row.note = notes.join(" ");
 }
 
-/// `Answered · Which database? · PostgreSQL`, or `Skipped · Which database?`.
+/// `Answered · Which database? · PostgreSQL`, or `Skipped · Which database?`. Without an answer,
+/// `Expired · Run this command? · touch a.txt`.
 fn describe_answer(turn: &TurnSnapshot, row: &mut Row) {
-    let Some(AgentEvent::Answered {
-        question, answer, ..
-    }) = event(turn, row.item)
-    else {
-        return;
+    let (question, answer) = match event(turn, row.item) {
+        Some(AgentEvent::Answered {
+            question, answer, ..
+        }) => (question, answer),
+        Some(AgentEvent::Approval { title, detail, .. }) => {
+            row.label = format!("{EXPIRED} · {title}");
+            let detail = one_line(detail);
+            // The first line of an input may be only a brace.
+            if detail.contains(char::is_alphanumeric) {
+                row.label = format!("{} · {detail}", row.label);
+            }
+            return;
+        }
+        Some(AgentEvent::Question { questions, .. }) => {
+            let question = questions.first().map(|question| one_line(&question.text));
+            row.label = format!("{EXPIRED} · {}", question.unwrap_or_default());
+            return;
+        }
+        _ => {
+            row.label = UNKNOWN.into();
+            if row.state == State::Failed {
+                row.note = "· failed".into();
+            }
+            return;
+        }
     };
     let question = one_line(question);
     let Some(answer) = answer else {
@@ -425,9 +533,12 @@ fn subject(turn: &TurnSnapshot, row: &Row, folder: Option<&Path>) -> String {
     match row.kind {
         Kind::Command if several => format!("{} commands", row.actions.len()),
         Kind::Tool if several => format!("{} tools", row.actions.len()),
-        Kind::Command | Kind::Tool | Kind::Subagent | Kind::Tasks | Kind::Question => {
-            name(turn, row.item)
-        }
+        Kind::Command
+        | Kind::Tool
+        | Kind::Subagent
+        | Kind::Tasks
+        | Kind::Question
+        | Kind::Other => name(turn, row.item),
         Kind::Read | Kind::Change => {
             let mut files = BTreeSet::new();
             for &item in &row.actions {

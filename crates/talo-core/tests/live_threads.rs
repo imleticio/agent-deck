@@ -283,6 +283,7 @@ fn tool(id: &str, state: &str) -> AgentEvent {
         output: None,
         exit_code: Some(0),
         files: vec!["a.txt".into()],
+        approved: false,
     }
 }
 
@@ -608,6 +609,8 @@ fn numbered_events_and_turns_can_be_written_and_read_back() {
         .chain(events.map(TurnItem::Event))
         .collect(),
         requests: vec![approval("a"), question("q")],
+        took: Some(Duration::from_secs(130)),
+        not_saved: Some("disk full".into()),
     };
     let written = serde_json::to_string(&turn).unwrap();
     assert_eq!(
@@ -858,7 +861,11 @@ async fn hu30_ca1_the_events_alone_and_the_snapshot_give_the_same_turn() {
     assert_eq!(followed.items, [text("a", "I look.!"), one, text("b", " Done.")]);
     assert_eq!(message.content, "I look.! Done.");
     assert_eq!(followed.text(), message.content);
-    assert_eq!(setup.thread().await.turns, [followed]);
+    // Only the snapshot has the time that is saved.
+    let turns = setup.thread().await.turns;
+    assert!(turns[0].took.is_some());
+    followed.took = turns[0].took;
+    assert_eq!(turns, [followed]);
 }
 
 /// HU #30: a thread keeps every turn while the service lives, not only the last one.

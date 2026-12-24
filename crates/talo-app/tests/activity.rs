@@ -13,7 +13,9 @@ use iced::futures::StreamExt;
 use iced::futures::stream::BoxStream;
 use iced_test::selector::id;
 use talo_app::Message;
+use talo_app::delete_dialog::Event;
 use talo_app::reading::JUMP;
+use talo_app::requests::EXPIRED;
 use talo_core::Core;
 use talo_core::agents::{AgentEvent, AgentTask};
 use talo_core::models::{Message as ChatMessage, MessageRole, MessageStatus};
@@ -128,6 +130,7 @@ impl Thread {
             output: output.map(str::to_owned),
             exit_code: None,
             files: Vec::new(),
+            approved: false,
         };
         self.event(None, event).await;
     }
@@ -145,6 +148,7 @@ impl Thread {
             output: None,
             exit_code: None,
             files: (!failed).then(|| path.into()).into_iter().collect(),
+            approved: false,
         };
         self.event(None, event).await;
     }
@@ -162,6 +166,7 @@ impl Thread {
     /// The turn ends, as the history says it.
     async fn end(&mut self, status: MessageStatus) {
         self.turn.end(status);
+        self.turn.took = Some(Duration::ZERO);
         let last = self.window.app.chat().unwrap().last_event();
         self.load(last + 1).await;
     }
@@ -380,14 +385,24 @@ async fn ca1_a_command_in_progress_when_i_stop_says_stopped() {
     assert!(app.activity().is_empty());
     open(&mut app, &ids[0]).await;
     let mut window = Window::open(app, SIZE).await;
-    window.press("Stopped after 0s").await;
+    let line = &*line(&mut window, "Stopped after", "");
+    window.press(line).await;
     assert!(window.visible("Stopped touch a.txt && echo ok").is_some());
+}
+
+/// The line of a turn: how it ended, the few seconds that it really took, and `rest`.
+fn line(window: &mut Window, how: &str, rest: &str) -> String {
+    (0..60)
+        .map(|seconds| format!("{how} {seconds}s{rest}"))
+        .find(|line| window.visible(line.as_str()).is_some())
+        .expect("the turn has its line")
 }
 
 /// A thread whose fake `claude` was sent `text`, in a window.
 struct Run {
-    _dir: TempDir,
+    dir: TempDir,
     window: Window,
+    id: String,
     sending: BoxStream<'static, Message>,
     /// Just after it was sent.
     started: SystemTime,
@@ -399,8 +414,9 @@ async fn run(text: &str) -> Run {
     let sending = start(&mut app, text);
     let started = SystemTime::now();
     Run {
-        _dir: dir,
+        dir,
         window: Window::open(app, SIZE).await,
+        id: ids[0].clone(),
         sending,
         started,
     }
@@ -424,6 +440,22 @@ impl Run {
     async fn pass(&mut self, seconds: u64) {
         let now = self.started + Duration::from_secs(seconds);
         self.window.send(Message::Tick(now)).await;
+    }
+
+    fn line(&mut self, how: &str, rest: &str) -> String {
+        line(&mut self.window, how, rest)
+    }
+
+    fn sqlite(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.dir.path().join("talo.db")).unwrap()
+    }
+
+    /// Another app on the same data shows the thread. This one stays as it is: with a run, it is as
+    /// if it had died.
+    async fn reopened(&self) -> Window {
+        let mut app = boot(self.dir.path().to_path_buf()).await;
+        open(&mut app, &self.id).await;
+        Window::open(app, SIZE).await
     }
 
     fn shows(&mut self, text: &str) -> bool {
@@ -457,12 +489,9 @@ async fn ca4_the_time_advances_with_each_second_and_only_while_it_runs() {
 #[tokio::test]
 async fn ca5_what_it_did_folds_and_a_click_opens_it() {
     let mut run = run("trabaja").await;
-    run.until("README.md").await;
-    run.pass(130).await;
     run.end().await;
 
-    let line = "Worked for 2m 10s · 1 failed";
-    assert!(run.shows(line));
+    let line = &*run.line("Worked for", " · 1 failed");
     // The last text, once: the one of the history is the same.
     assert_eq!(run.texts(), [false, false, false, false, true, false]);
     assert!(run.window.visible(id("reply")).is_some());
@@ -480,10 +509,10 @@ async fn ca5_what_it_did_folds_and_a_click_opens_it() {
 async fn ca5_a_stopped_turn_says_when_and_its_command_is_not_running() {
     let mut run = run("corre").await;
     run.until("Tool").await;
-    run.pass(45).await;
     run.window.send(Message::Stop).await;
     run.end().await;
-    run.window.press("Stopped after 45s").await;
+    let line = &*run.line("Stopped after", "");
+    run.window.press(line).await;
     assert!(run.shows("Stopped sleep 20"));
     assert_eq!(run.window.app.activity(), ["Stopped sleep 20"]);
 }
@@ -624,7 +653,8 @@ async fn hu28_the_history_of_an_ended_turn_shows_what_its_events_did() {
     thread.change("1", "/c.rs", false).await;
     thread.say("b", "\n\nDone.").await;
     thread.event(None, AgentEvent::Completed).await;
-    let line = "Worked for 0s";
+    // Nobody said how long it took.
+    let line = "Worked";
     let places =
         |thread: &mut Thread| [thread.y(line), thread.text_y(3), thread.y("Changed 1 file")];
     let live = places(&mut thread);
@@ -698,4 +728,239 @@ async fn hu35_what_i_open_in_an_ended_turn_stays_where_i_clicked() {
     thread.window.press("Worked for 0s").await;
     assert!(thread.window.at_end());
     assert!(!thread.shows(JUMP));
+}
+
+#[tokio::test]
+async fn hu32_ca1_after_a_restart_the_line_and_its_rows_are_the_same() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    let rows = run.window.app.activity();
+    // It began 130 seconds before it ended.
+    run.sqlite()
+        .execute_batch(
+            "UPDATE turns SET started_at = '2026-12-23T10:00:00.000000Z', \
+             ended_at = '2026-12-23T10:02:10.000000Z'",
+        )
+        .unwrap();
+    let mut window = run.reopened().await;
+    assert_eq!(window.app.activity(), rows);
+    assert!(window.visible("Read a.rs").is_none(), "it is folded");
+    window.press("Worked for 2m 10s · 1 failed").await;
+    assert!(window.visible("Read a.rs").is_some());
+}
+
+#[tokio::test]
+async fn hu32_ca2_what_i_approved_says_it_in_its_detail() {
+    let mut run = run("permiso").await;
+    run.until("event: Approval").await;
+    run.window.press("Approve").await;
+    run.end().await;
+    let mut window = run.reopened().await;
+    let line = &*run.line("Worked for", "");
+    window.press(line).await;
+    assert!(window.visible("Approved").is_none());
+    window.press("Ran touch a.txt && echo ok").await;
+    assert!(window.visible("Approved").is_some());
+    assert!(window.visible("salida").is_some());
+}
+
+#[tokio::test]
+async fn hu32_ca6_after_a_crash_nothing_runs_and_what_waited_has_no_buttons() {
+    let mut run = run("permiso").await;
+    run.until("event: Approval").await;
+    assert!(run.shows("Approve"));
+    // It is saved just after it is shown, while its run goes on.
+    let sqlite = run.sqlite();
+    let saved = || {
+        let query = "SELECT COUNT(*) FROM turn_requests";
+        sqlite.query_row(query, [], |row| row.get::<_, i64>(0)).unwrap() == 1
+    };
+    let asked = async {
+        while !saved() {
+            assert!(iced::futures::poll!(run.sending.next()).is_pending());
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), asked).await.expect("it is saved");
+    let mut window = run.reopened().await;
+    assert_eq!(
+        window.app.activity(),
+        [
+            "touch a.txt && echo ok · Interrupted",
+            "Expired · Run this command? · touch a.txt && echo ok",
+        ]
+    );
+    assert!(window.visible(EXPIRED).is_some());
+    for button in ["Approve", "Decline"] {
+        assert!(window.visible(button).is_none(), "{button}");
+    }
+    assert!(!window.app.ticks());
+}
+
+#[tokio::test]
+async fn hu32_ca6_what_expired_is_not_asked_again_under_a_later_message() {
+    let mut thread = running(0).await;
+    let approval = AgentEvent::Approval {
+        id: "p".into(),
+        title: "Run this command?".into(),
+        detail: "ls".into(),
+        subagent: None,
+    };
+    thread.event(None, approval).await;
+    thread.end(MessageStatus::Failed).await;
+    assert!(thread.shows(EXPIRED));
+    // One that was kept as the app closed has no turn.
+    let mut later = thread.messages[0].clone();
+    later.id = "later".into();
+    later.sequence += 1;
+    thread.messages.push(later);
+    let loaded = Message::MessagesLoaded {
+        conversation_id: thread.id.clone(),
+        result: Ok(ThreadSnapshot {
+            messages: thread.messages.clone(),
+            last_event: 100,
+            turns: vec![thread.turn.clone()],
+        }),
+    };
+    thread.window.send(loaded).await;
+    assert!(!thread.shows(EXPIRED));
+}
+
+#[tokio::test]
+async fn hu32_ca8_what_could_not_be_saved_is_said_until_the_app_closes() {
+    const NOTICE: &str = "This turn's activity could not be saved: \
+        Database relationship or value constraint failed";
+    let mut run = run("trabaja").await;
+    run.sqlite()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON turn_items \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+    run.end().await;
+    // Folded, and open.
+    assert!(run.shows(NOTICE));
+    assert_eq!(run.window.count(NOTICE), 1);
+    let line = &*run.line("Worked for", " · 1 failed");
+    run.window.press(line).await;
+    assert!(run.shows("Read a.rs"));
+    assert_eq!(run.window.count(NOTICE), 1);
+    assert_eq!(run.window.app.chat().unwrap().error, None);
+
+    let mut window = run.reopened().await;
+    assert!(window.visible(NOTICE).is_none());
+    assert!(window.visible(id("reply")).is_some());
+}
+
+#[tokio::test]
+async fn hu32_ca2_what_i_declined_answered_and_skipped_is_there_after_a_restart() {
+    const QUESTION: &str = "Which database should I use?";
+    for (prompt, clicks, row) in [
+        ("permiso", &["Decline"][..], "Declined · touch a.txt && echo ok".to_owned()),
+        ("pregunta", &["SQLite", "Send answer"], format!("Answered · {QUESTION} · SQLite")),
+        ("pregunta", &["Skip"], format!("Skipped · {QUESTION}")),
+    ] {
+        let mut run = run(prompt).await;
+        run.until(if prompt == "permiso" { "event: Approval" } else { "event: Question" }).await;
+        for click in clicks {
+            run.window.press(*click).await;
+        }
+        run.end().await;
+        let mut window = run.reopened().await;
+        assert_eq!(window.app.activity(), [&*row]);
+        let line = &*line(&mut window, "Worked for", "");
+        window.press(line).await;
+        assert!(window.app.questions(&run.id).is_empty());
+        assert!(window.app.approvals(&run.id).is_empty());
+    }
+}
+
+/// The replies from before the app saved the turns.
+#[tokio::test]
+async fn hu32_ca3_a_reply_without_a_saved_turn_is_only_its_text() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    run.sqlite().execute_batch("PRAGMA foreign_keys = ON; DELETE FROM turns").unwrap();
+    let mut window = run.reopened().await;
+    let chat = window.app.chat().unwrap();
+    assert_eq!(chat.error, None);
+    assert_eq!(chat.messages[1].content, "Voy a mirar.\n\nTodo listo.");
+    assert!(window.app.activity().is_empty());
+    assert!(window.visible(id("reply")).is_some());
+    for seconds in 0..60 {
+        for rest in ["", " · 1 failed"] {
+            assert_eq!(window.count(&format!("Worked for {seconds}s{rest}")), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn hu32_ca4_a_long_output_says_how_much_is_hidden() {
+    let mut run = run("larga").await;
+    run.end().await;
+    let (start, end) = ("a".repeat(2_000), "z".repeat(6_000));
+    let output = format!("{start}\nOutput shortened: 45120 characters hidden\n{end}");
+    let line = &*run.line("Worked for", "");
+    let mut reopened = run.reopened().await;
+    for window in [&mut run.window, &mut reopened] {
+        window.press(line).await;
+        window.press("Ran cat log").await;
+        assert_eq!(window.count(&output), 1);
+    }
+}
+
+#[tokio::test]
+async fn hu32_ca5_past_1_mb_an_action_says_that_its_output_is_not_saved() {
+    let mut run = run("enorme").await;
+    run.end().await;
+    let line = &*run.line("Worked for", " · 1 failed");
+    let mut reopened = run.reopened().await;
+    for window in [&mut run.window, &mut reopened] {
+        assert_eq!(window.app.activity(), ["Ran 32 commands", "Ran cat more · failed"]);
+        window.press(line).await;
+        let copies = window.count("Copy");
+        window.press("Ran cat more").await;
+        // There is no output to copy.
+        assert_eq!(window.count("Copy"), copies);
+        assert_eq!(window.count("cat more"), 1);
+        assert_eq!(window.count("Output not saved: this turn is too large"), 1);
+        assert_eq!(window.count("why"), 0);
+    }
+}
+
+#[tokio::test]
+async fn hu32_ca7_a_thread_deleted_in_the_app_leaves_no_row() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    let rows = |run: &Run| -> i64 {
+        let query = "SELECT (SELECT COUNT(*) FROM turns) + (SELECT COUNT(*) FROM turn_items)";
+        run.sqlite().query_row(query, [], |row| row.get(0)).unwrap()
+    };
+    // Its turn, two texts and three actions.
+    assert_eq!(rows(&run), 6);
+    run.window.send(Message::Delete(Event::Ask)).await;
+    run.window.send(Message::Delete(Event::Confirm)).await;
+    run.window.wait(Duration::from_millis(500)).await;
+    assert_eq!(run.window.app.chat().map(|chat| &chat.conversation.id), None);
+    assert_eq!(rows(&run), 0);
+}
+
+#[tokio::test]
+async fn hu32_a_saved_time_that_cannot_be_read_is_not_the_one_of_another_run() {
+    let mut run = run("trabaja").await;
+    run.end().await;
+    run.sqlite().execute_batch("UPDATE turns SET ended_at = x'ff00'").unwrap();
+    let mut window = run.reopened().await;
+    assert!(window.visible("Worked · 1 failed").is_some());
+
+    let mut sending = start(&mut window.app, "corre");
+    let now = SystemTime::now() + Duration::from_secs(45);
+    for message in pull_until(&mut sending, |text| text.contains("Tool")).await {
+        window.send(message).await;
+    }
+    window.send(Message::Tick(now)).await;
+    assert!(window.visible("Working for 45s").is_some());
+    assert_eq!(window.count("Worked · 1 failed"), 1);
+    window.send(Message::Stop).await;
+    window.finish(sending).await;
 }

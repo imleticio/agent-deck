@@ -520,8 +520,6 @@ pub struct App {
     loading: HashMap<String, usize>,
     /// Conversations with a run in progress.
     running: HashMap<String, Run>,
-    /// How long each run that ended took, by the id of its reply. Kept while the app runs.
-    took: HashMap<String, Duration>,
     /// The folder of the threads without a repo, without links, as their agents say it.
     scratch: Option<PathBuf>,
     /// The time of the last [`Message::Tick`] or start of a run, for the times on screen. Without
@@ -671,7 +669,6 @@ impl App {
             unsent: HashMap::new(),
             loading: HashMap::new(),
             running: HashMap::new(),
-            took: HashMap::new(),
             scratch: None,
             now: SystemTime::now(),
             answered: None,
@@ -916,8 +913,6 @@ impl App {
             } => {
                 let took = self.elapsed(&conversation_id);
                 let sent = self.running.remove(&conversation_id);
-                let reply = sent.as_ref().and_then(|run| run.reply.clone());
-                self.took.extend(reply.zip(took));
                 let failed = error.is_some();
                 self.attention.ended(&conversation_id, error.as_deref());
                 // Before closing, if it was the last one: it waits until this is stored.
@@ -928,7 +923,7 @@ impl App {
                 }
                 let error = error.map(|error| format!("Could not send the message: {error}"));
                 if let Some(chat) = self.chat_mut(&conversation_id) {
-                    chat.ended(failed);
+                    chat.ended(failed, took);
                     chat.set_error(error);
                 }
                 if self.selected() == Some(conversation_id.as_str()) {
@@ -2591,6 +2586,12 @@ impl App {
             Body::Markdown(items) => self.prose_view(index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         });
+        let body = match chat.work.not_saved(&message.id) {
+            Some(reason) => column![body, self.not_saved_view(reason)]
+                .spacing(10)
+                .into(),
+            None => body,
+        };
         let mut footer = row![].spacing(12).align_y(Center);
         let label = status_label(message.status);
         if let Some(label) = label {

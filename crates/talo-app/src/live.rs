@@ -3,7 +3,7 @@
 //! includes, and [`Chat::receive`] and [`Chat::load`] apply each one once and in order.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use talo_core::agents::AgentEvent;
 use talo_core::models::{Conversation, MessageRole, MessageStatus};
@@ -64,14 +64,20 @@ impl Chat {
             .filter(|event| !self.live.answered.contains(id_of(event)))
     }
 
-    /// Those that nobody waits for any more, because the agent failed: until the next message.
+    /// Those that nobody waits for any more, because the agent failed or the app died: until the next
+    /// message.
     pub(crate) fn expired(&self) -> impl Iterator<Item = &AgentEvent> {
         let dismissed = self.live.dismissed.as_ref();
-        self.requests(move |turn| !turn.is_running() && Some(&turn.message_id) != dismissed)
-            .filter(|event| {
-                let id = id_of(event);
-                !self.live.answered.contains(id) || self.live.lost.contains(id)
-            })
+        // A later message may have no turn: one that was kept as the app closed.
+        let last = self.messages.last().map(|message| &message.id);
+        self.requests(move |turn| {
+            let id = Some(&turn.message_id);
+            !turn.is_running() && id != dismissed && id == last
+        })
+        .filter(|event| {
+            let id = id_of(event);
+            !self.live.answered.contains(id) || self.live.lost.contains(id)
+        })
     }
 
     /// The requests of the last turn, if it is `one`.
@@ -141,7 +147,7 @@ impl Chat {
             .messages
             .last()
             .filter(|message| message.status == MessageStatus::Streaming);
-        if let (None, Some(reply)) = (self.work.last(), streaming) {
+        if let Some(reply) = streaming.filter(|reply| self.work.turn(&reply.id).is_none()) {
             self.work.resume(reply.id.clone(), reply.content.clone());
         }
         let running = self.work.last().filter(|turn| turn.is_running());
@@ -183,8 +189,13 @@ impl Chat {
     }
 
     /// Its run ended: nothing waits for an answer, and nothing changes its reply. The history says
-    /// it too, but later.
-    pub(crate) fn ended(&mut self, failed: bool) {
+    /// it too, but later. `took` is how long it was here; the history has the time that is saved.
+    pub(crate) fn ended(&mut self, failed: bool, took: Option<Duration>) {
+        if let Some(turn) = self.work.last_mut()
+            && self.live.reply.as_ref() == Some(&turn.message_id)
+        {
+            turn.took = turn.took.or(took);
+        }
         if let Some(turn) = self.work.last_mut().filter(|turn| turn.is_running()) {
             turn.end(if failed {
                 MessageStatus::Failed

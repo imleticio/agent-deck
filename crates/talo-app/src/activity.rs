@@ -85,10 +85,18 @@ impl Work {
         }
     }
 
+    pub(crate) fn turn(&self, id: &str) -> Option<&TurnSnapshot> {
+        self.turns.iter().find(|turn| turn.message_id == id)
+    }
+
     /// The turn of reply `id` if it has anything else than text.
     pub(crate) fn rows_of(&self, id: &str) -> Option<&TurnSnapshot> {
-        let turn = self.turns.iter().find(|turn| turn.message_id == id)?;
-        has_rows(turn).then_some(turn)
+        self.turn(id).filter(|turn| activity::has_rows(turn))
+    }
+
+    /// Why what reply `id` did could not be saved.
+    pub(crate) fn not_saved(&self, id: &str) -> Option<&str> {
+        self.turn(id)?.not_saved.as_deref()
     }
 
     /// Parses every text that is not parsed yet.
@@ -111,15 +119,9 @@ impl Work {
     }
 }
 
-fn has_rows(turn: &TurnSnapshot) -> bool {
-    turn.items
-        .iter()
-        .any(|item| matches!(item, TurnItem::Event(_)))
-}
-
 /// Text only grows, so one with the length of its parse has not changed.
 fn parse_texts(turn: &TurnSnapshot, texts: &mut HashMap<Key, Parsed>) {
-    if !has_rows(turn) {
+    if !activity::has_rows(turn) {
         return;
     }
     for entry in activity::entries(turn, None) {
@@ -202,11 +204,11 @@ impl App {
         Some(label.color(self.palette.muted_foreground).into())
     }
 
-    /// How long `turn` of `chat` took, or has until now.
-    fn took(&self, chat: &Chat, turn: &TurnSnapshot) -> Duration {
-        let took = self.took.get(&turn.message_id).copied();
-        took.or_else(|| self.elapsed(&chat.conversation.id))
-            .unwrap_or_default()
+    /// How long `turn` of `chat` took, if it is known: until the history says it, what its run has.
+    fn took(&self, chat: &Chat, turn: &TurnSnapshot) -> Option<Duration> {
+        let id = &chat.conversation.id;
+        let run = self.running.get(id)?;
+        (run.reply.as_ref() == Some(&turn.message_id)).then(|| self.elapsed(id))?
     }
 
     /// The reply of `turn`, message `message` of `chat`: its texts with the rows between them.
@@ -221,7 +223,7 @@ impl App {
         let mut entries = activity::entries(turn, folder);
         let mut reply = column![].spacing(10).width(Fill);
         let held = chat.work.held.as_ref() == Some(&turn.message_id);
-        let outcome = activity::outcome(turn, self.took(chat, turn));
+        let outcome = activity::outcome(turn, turn.took.or_else(|| self.took(chat, turn)));
         if let Some(outcome) = outcome.filter(|_| !held) {
             let key = key(turn, None);
             let open = chat.work.open.contains(&key);
@@ -254,6 +256,12 @@ impl App {
             reply = reply.push(self.changed_view(changed));
         }
         reply.into()
+    }
+
+    /// Under the reply, folded or not: what it did will not all be there after a restart.
+    pub(crate) fn not_saved_view<'a>(&self, reason: &str) -> Element<'a, Message> {
+        let notice = format!("This turn's activity could not be saved: {reason}");
+        text(notice).size(12).color(self.palette.failed).into()
     }
 
     /// The files that a turn changed.
@@ -310,7 +318,7 @@ impl App {
             Kind::Command => Icon::Command,
             Kind::Read => Icon::Read,
             Kind::Change => Icon::Change,
-            Kind::Tool => Icon::Tool,
+            Kind::Tool | Kind::Other => Icon::Tool,
             Kind::Subagent => Icon::Subagent,
             Kind::Tasks => Icon::Tasks,
             Kind::Question => Icon::Question,
@@ -318,7 +326,9 @@ impl App {
         let color = match row.state {
             State::Failed => p.failed,
             State::Running => p.working,
-            State::Done | State::Declined | State::Stopped => p.muted_foreground,
+            State::Done | State::Declined | State::Stopped | State::Interrupted => {
+                p.muted_foreground
+            }
         };
         let key = key(turn, Some(row.item));
         let details = chat
@@ -374,7 +384,12 @@ impl App {
             .into();
         }
         let mut head = row![container(title).width(Fill)].spacing(8);
-        if let Some(output) = detail.output.filter(|_| kind == Kind::Command) {
+        if detail.approved {
+            let approved = text(activity::APPROVED).size(12);
+            head = head.push(approved.color(p.muted_foreground));
+        }
+        let copies = |output: &&str| kind == Kind::Command && *output != activity::OUTPUT_NOT_SAVED;
+        if let Some(output) = detail.output.filter(copies) {
             let item = detail.item;
             head = head.push(copy_button(
                 p,

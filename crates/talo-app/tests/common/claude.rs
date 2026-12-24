@@ -20,7 +20,29 @@ const SUBAGENT: &str = r#"*delega*)
     say '{"type":"assistant","parent_tool_use_id":"toolu_task","message":{"id":"msg_s","content":[{"type":"tool_use","id":"toolu_s","name":"Bash","input":{"command":"npm test"}}]}}'
     say '{"type":"control_request","request_id":"req_s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"toolu_s","agent_id":"agent-1"}}'
     read -r answer
+    case "$answer" in *'"behavior":"allow"'*) failed=false ;; *) failed=true ;; esac
+    say "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"toolu_s\",\"type\":\"tool_result\",\"content\":\"ok\",\"is_error\":$failed}]},\"parent_tool_use_id\":\"toolu_task\"}"
     result toolu_task false
+    text "Lis" "to" ;;
+"#;
+
+/// Commands that say much: 53,120 characters; and 1 MB and a bit in 32 of them, then one more.
+const LONG: &str = r#"*larga*)
+    use l1 Bash '{"command":"cat log"}'
+    many() { printf "%0$1d" 0 | sed "s/0/$2/g"; }
+    answered l1 "$(many 2000 a)$(many 45120 -)$(many 6000 z)" false '{}'
+    text "Lis" "to" ;;
+*enorme*)
+    crab=$(printf '%08000d' 0 | sed 's/0/🦀/g')
+    n=0
+    while [ $n -lt 32 ]; do
+        n=$((n + 1))
+        use "e$n" Bash "{\"command\":\"echo $n\"}"
+        answered "e$n" "$crab" false '{}'
+    done
+    text "Lle" "no."
+    use last Bash '{"command":"cat more"}'
+    answered last "why" true '"Error"'
     text "Lis" "to" ;;
 "#;
 
@@ -37,7 +59,7 @@ pub fn fake() -> &'static Path {
         let script = std::fs::read_to_string(fake).unwrap();
         let known = "*permiso*)\n";
         assert_eq!(script.matches(known).count(), 1);
-        let script = script.replace(known, &format!("{SUBAGENT}{known}"));
+        let script = script.replace(known, &format!("{SUBAGENT}{LONG}{known}"));
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: set once, inside the OnceLock, before any test of the binary creates a Core.

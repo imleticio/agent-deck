@@ -3,6 +3,7 @@
 //! at `last_event`, so it applies the later events only, whatever arrives first.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,20 @@ pub enum TurnItem {
     Text { part_id: Option<String>, text: String },
     /// What the agent did, as it last was: one per tool, and one for its tasks.
     Event(AgentEvent),
+    /// Something saved that this version cannot read: its kind, and its state if it had one.
+    Unknown { kind: String, state: Option<String> },
+}
+
+/// What an event changed in a [`TurnSnapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Nothing that is kept, or it was already so.
+    Nothing,
+    /// The item at this place, new or not.
+    Item(usize),
+    Requests,
+    /// The turn ended; its requests may have gone.
+    End,
 }
 
 /// A turn of a thread. Events change it only through [`TurnSnapshot::add`], here and in whoever
@@ -44,9 +59,15 @@ pub struct TurnSnapshot {
     pub status: MessageStatus,
     /// In the order they began. New ones go at the end, so the place of one never changes.
     pub items: Vec<TurnItem>,
-    /// The `Approval`s and `Question`s nobody answered yet, oldest first. In a turn that failed they
-    /// expired: nobody waits for their answer any more.
+    /// The `Approval`s and `Question`s nobody answered yet, oldest first. In a turn that failed, or
+    /// that the app left halfway, they expired: nobody waits for their answer any more.
     pub requests: Vec<AgentEvent>,
+    /// How long it took, once the service ended it. Saved, so it is the same after a restart;
+    /// `None` if what is saved cannot be read.
+    pub took: Option<Duration>,
+    /// Why what it did could not be saved, the first time that happened: it is not all there after a
+    /// restart.
+    pub not_saved: Option<String>,
 }
 
 /// A thread as it was right after its event `last_event`.
@@ -56,8 +77,9 @@ pub struct ThreadSnapshot {
     pub messages: Vec<Message>,
     /// `0`: nothing happened since the service started.
     pub last_event: u64,
-    /// The turns since the service started, oldest first; the last one may run, and has every
-    /// event up to `last_event`.
+    /// The turns, oldest first: those saved, then those since the service started. The last one may
+    /// run, and has every event up to `last_event`. The replies from before turns were saved have
+    /// none.
     pub turns: Vec<TurnSnapshot>,
 }
 
@@ -78,6 +100,8 @@ impl TurnSnapshot {
             status: MessageStatus::Streaming,
             items: Vec::new(),
             requests: Vec::new(),
+            took: None,
+            not_saved: None,
         }
     }
 
@@ -91,22 +115,31 @@ impl TurnSnapshot {
             .iter()
             .filter_map(|item| match item {
                 TurnItem::Text { text, .. } => Some(text.as_str()),
-                TurnItem::Event(_) => None,
+                TurnItem::Event(_) | TurnItem::Unknown { .. } => None,
             })
             .collect()
     }
 
     /// Adds an event; `part_id` is the block of a text.
-    pub fn add(&mut self, part_id: Option<&str>, event: &AgentEvent) {
+    pub fn add(&mut self, part_id: Option<&str>, event: &AgentEvent) -> Change {
         match event {
-            AgentEvent::Started => {}
-            AgentEvent::Delta { text } => self.block(part_id).push_str(text),
-            AgentEvent::Rewritten { text } => self.block(part_id).clone_from(text),
-            AgentEvent::Tool { id, .. } => self.put(event, |known| {
-                matches!(known, AgentEvent::Tool { id: known, .. } if known == id)
-            }),
+            AgentEvent::Started => Change::Nothing,
+            AgentEvent::Delta { text } => {
+                let (index, block) = self.block(part_id);
+                block.push_str(text);
+                Change::Item(index)
+            }
+            AgentEvent::Rewritten { text } => {
+                let (index, block) = self.block(part_id);
+                block.clone_from(text);
+                Change::Item(index)
+            }
+            AgentEvent::Tool { id, .. } => self.put(
+                event,
+                |known| matches!(known, AgentEvent::Tool { id: known, .. } if known == id),
+            ),
             AgentEvent::Tasks { .. } => {
-                self.put(event, |known| matches!(known, AgentEvent::Tasks { .. }));
+                self.put(event, |known| matches!(known, AgentEvent::Tasks { .. }))
             }
             AgentEvent::Status { .. }
             | AgentEvent::Attention { .. }
@@ -114,9 +147,20 @@ impl TurnSnapshot {
             | AgentEvent::FilesChanged { .. } => self.put(event, |_| false),
             AgentEvent::Approval { .. } | AgentEvent::Question { .. } => {
                 self.requests.push(event.clone());
+                Change::Requests
             }
             AgentEvent::AttentionResolved { id } => {
+                let before = self.requests.len();
                 self.requests.retain(|event| event.request_id() != Some(id));
+                if self.requests.len() == before {
+                    Change::Nothing
+                } else {
+                    Change::Requests
+                }
+            }
+            AgentEvent::NotSaved { reason } => {
+                self.not_saved.get_or_insert_with(|| reason.clone());
+                Change::Nothing
             }
             AgentEvent::Completed => self.end(MessageStatus::Completed),
             AgentEvent::Error { .. } => self.end(MessageStatus::Failed),
@@ -124,11 +168,10 @@ impl TurnSnapshot {
         }
     }
 
-    /// The text of block `part_id`, new at the end if there is none.
-    fn block(&mut self, part_id: Option<&str>) -> &mut String {
-        let known = self.items.iter().position(|item| match item {
-            TurnItem::Text { part_id: known, .. } => known.as_deref() == part_id,
-            TurnItem::Event(_) => false,
+    /// The text of block `part_id` and its place, new at the end if there is none.
+    fn block(&mut self, part_id: Option<&str>) -> (usize, &mut String) {
+        let known = self.items.iter().position(|item| {
+            matches!(item, TurnItem::Text { part_id: known, .. } if known.as_deref() == part_id)
         });
         let index = known.unwrap_or_else(|| {
             self.items.push(TurnItem::Text {
@@ -138,29 +181,36 @@ impl TurnSnapshot {
             self.items.len() - 1
         });
         match &mut self.items[index] {
-            TurnItem::Text { text, .. } => text,
-            TurnItem::Event(_) => unreachable!("it is a text"),
+            TurnItem::Text { text, .. } => (index, text),
+            _ => unreachable!("it is a text"),
         }
     }
 
     /// Puts `event` in the place of the one it updates, or at the end.
-    fn put(&mut self, event: &AgentEvent, updates: impl Fn(&AgentEvent) -> bool) {
-        let known = self.items.iter_mut().find_map(|item| match item {
-            TurnItem::Event(known) if updates(known) => Some(known),
-            _ => None,
-        });
+    fn put(&mut self, event: &AgentEvent, updates: impl Fn(&AgentEvent) -> bool) -> Change {
+        let known = self
+            .items
+            .iter()
+            .position(|item| matches!(item, TurnItem::Event(known) if updates(known)));
+        let new = TurnItem::Event(event.clone());
         match known {
-            Some(known) => known.clone_from(event),
-            None => self.items.push(TurnItem::Event(event.clone())),
+            Some(index) if self.items[index] == new => return Change::Nothing,
+            Some(index) => {
+                self.items[index] = new;
+                return Change::Item(index);
+            }
+            None => self.items.push(new),
         }
+        Change::Item(self.items.len() - 1)
     }
 
     /// It ended, with `status`.
-    pub fn end(&mut self, status: MessageStatus) {
+    pub fn end(&mut self, status: MessageStatus) -> Change {
         self.status = status;
         if status != MessageStatus::Failed {
             self.requests.clear();
         }
+        Change::End
     }
 }
 
@@ -201,6 +251,20 @@ impl Turns {
             part_id,
             event,
         })
+    }
+
+    /// How long the turn of a reply took, told with its end.
+    pub fn time(&mut self, conversation_id: &str, message_id: &str, took: Duration) {
+        let turns = self
+            .0
+            .get_mut(conversation_id)
+            .map(|thread| &mut thread.turns);
+        if let Some(turn) = turns
+            .and_then(|turns| turns.last_mut())
+            .filter(|turn| turn.message_id == message_id)
+        {
+            turn.took = Some(took);
+        }
     }
 
     /// The last event of a thread and its turns.
