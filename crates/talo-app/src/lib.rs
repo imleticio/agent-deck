@@ -1784,6 +1784,7 @@ impl App {
                 title: conversation_title(&content),
                 repository_path: repository,
                 model: self.model().cloned(),
+                ..NewConversation::default()
             };
             self.creating = Some(content);
             return Task::perform(
@@ -3163,8 +3164,7 @@ fn run_agent(
             }
             let context = directory.map(|directory| PromptContext {
                 directory: Some(directory),
-                files: Vec::new(),
-                skills: Vec::new(),
+                ..PromptContext::default()
             });
             core.agents()
                 .send_with_context(id, content, model, context, move |update| {

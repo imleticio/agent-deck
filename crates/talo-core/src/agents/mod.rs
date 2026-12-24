@@ -220,6 +220,59 @@ pub struct AgentModelChoice {
     pub variant: Option<String>,
 }
 
+/// What an agent may do without asking. Its questions always wait for the user, and the rules of its
+/// own settings still count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLevel {
+    /// Nothing that it asks for.
+    AskFirst,
+    /// Ordinary edits in the thread's folder.
+    #[default]
+    AcceptEdits,
+    /// Any command, and edits anywhere.
+    FullAccess,
+}
+
+impl PermissionLevel {
+    pub const ALL: [Self; 3] = [Self::AskFirst, Self::AcceptEdits, Self::FullAccess];
+
+    /// As it is stored.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::AskFirst => "ask_first",
+            Self::AcceptEdits => "accept_edits",
+            Self::FullAccess => "full_access",
+        }
+    }
+
+    /// The one stored as `key`. One that cannot be read is the strictest: it was chosen for something.
+    pub fn from_key(key: &str) -> Self {
+        let level = Self::ALL.into_iter().find(|level| level.key() == key);
+        level.unwrap_or(Self::AskFirst)
+    }
+
+    /// What it means, as shown.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::AskFirst => "Asks before commands and file changes",
+            Self::AcceptEdits => "Edits files in this folder; asks before commands",
+            Self::FullAccess => "Runs commands and edits any file without asking",
+        }
+    }
+}
+
+/// Its name as shown.
+impl std::fmt::Display for PermissionLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AskFirst => "Ask first",
+            Self::AcceptEdits => "Accept edits",
+            Self::FullAccess => "Full access",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AgentSkill {
     pub name: String,
@@ -237,6 +290,9 @@ pub struct PromptContext {
     pub files: Vec<String>,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// `None`: the one stored with the thread.
+    #[serde(default)]
+    pub permission: Option<PermissionLevel>,
 }
 
 #[derive(Debug, Default)]
@@ -245,6 +301,8 @@ pub struct PromptAttachments {
     pub directory: Option<String>,
     pub files: Vec<(String, String)>,
     pub instructions: Vec<String>,
+    /// What this message's run may do without asking, to its end.
+    pub permission: PermissionLevel,
 }
 
 #[async_trait]
@@ -260,6 +318,10 @@ pub trait AgentAdapter: Send + Sync {
     /// Whether the user can choose the model of a thread, from [`AgentAdapter::models`].
     fn picks_models(&self) -> bool {
         false
+    }
+    /// The levels it can enforce, for the user to choose from; empty if none.
+    fn permission_levels(&self) -> &'static [PermissionLevel] {
+        &[]
     }
     async fn info(&self) -> AppResult<AgentInfo>;
     async fn ensure_available(&self) -> AppResult<()>;

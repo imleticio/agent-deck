@@ -11,7 +11,7 @@ use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 use crate::agents::{
     AgentAdapter, AgentEvent, AgentInfo, AgentModel, AgentModelChoice, AgentSkill, Answer,
-    EventStream, MODELS_UNKNOWN, PromptAttachments, PromptContext,
+    EventStream, MODELS_UNKNOWN, PermissionLevel, PromptAttachments, PromptContext,
 };
 use crate::database::{Database, ExternalSession};
 use crate::errors::{AppError, AppResult};
@@ -297,6 +297,11 @@ impl AgentService {
         self.agent_of(agent_id).picks_models()
     }
 
+    /// As [`AgentService::name_of`], the permission levels it can enforce.
+    pub fn permission_levels(&self, agent_id: Option<&str>) -> &'static [PermissionLevel] {
+        self.agent_of(agent_id).permission_levels()
+    }
+
     fn agent_of(&self, agent_id: Option<&str>) -> &Arc<dyn AgentAdapter> {
         let agent = |id| self.adapters.iter().find(|agent| agent.provider() == id);
         agent_id.and_then(agent).unwrap_or(self.adapter())
@@ -531,7 +536,15 @@ impl AgentService {
             }
             result => result?,
         };
-        let attachments = if let Some(mut context) = context {
+        let mut context = context.unwrap_or_default();
+        if context.permission.is_none() {
+            let id = conversation_id.to_owned();
+            let conversation = self
+                .storage(move |db| persistence::get_conversation(&db, id))
+                .await?;
+            context.permission = Some(conversation.permission);
+        }
+        let attachments = {
             context.directory = context
                 .directory
                 .map(|path| prompt_context::workspace_directory(&path))
@@ -544,8 +557,6 @@ impl AgentService {
             tokio::task::spawn_blocking(move || prompt_context::prepare(context, skills))
                 .await
                 .map_err(|_| AppError::new("storage", "Could not prepare message references"))??
-        } else {
-            PromptAttachments::default()
         };
         if let Some(choice) = model {
             let offered = |available: &AgentModel| {

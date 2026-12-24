@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::types::ValueRef;
 use rusqlite::{
-    Connection, Error as SqlError, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    Connection, Error as SqlError, ErrorCode, OptionalExtension, Row, Transaction,
+    TransactionBehavior, params,
 };
 use uuid::Uuid;
 
-use crate::agents::AgentModelChoice;
+use crate::agents::{AgentModelChoice, PermissionLevel};
 use crate::errors::{AppError, AppResult};
 use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
@@ -26,7 +28,7 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
@@ -36,6 +38,7 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("migrations/007_organized_threads.sql"),
     include_str!("migrations/008_saved_turns.sql"),
     include_str!("migrations/009_chosen_model.sql"),
+    include_str!("migrations/010_permission_level.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
@@ -290,11 +293,12 @@ impl Database {
             pinned_at: None,
             settled_at: None,
             model: new.model,
+            permission: new.permission,
         };
         let model = conversation.model.as_ref();
         self.connect()?
             .execute(
-                "INSERT INTO conversations (id, project_id, title, created_at, updated_at, repository_path, branch, chosen_provider_id, chosen_model_id, chosen_effort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO conversations (id, project_id, title, created_at, updated_at, repository_path, branch, chosen_provider_id, chosen_model_id, chosen_effort, permission_level) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     conversation.id,
                     conversation.project_id,
@@ -306,6 +310,7 @@ impl Database {
                     model.map(|model| &model.provider_id),
                     model.map(|model| &model.model_id),
                     model.and_then(|model| model.variant.as_ref()),
+                    conversation.permission.key(),
                 ],
             )
             .map_err(sql_error)?;
@@ -366,6 +371,21 @@ impl Database {
                     model.map(|model| &model.model_id),
                     model.and_then(|model| model.variant.as_ref()),
                 ],
+            )
+            .map_err(sql_error)?;
+        if changed == 0 {
+            return Err(not_found("Thread"));
+        }
+        Ok(())
+    }
+
+    /// It is not activity: `updated_at` stays.
+    pub fn choose_permission(&self, id: &str, level: PermissionLevel) -> AppResult<()> {
+        let changed = self
+            .connect()?
+            .execute(
+                "UPDATE conversations SET permission_level = ?2 WHERE id = ?1",
+                params![id, level.key()],
             )
             .map_err(sql_error)?;
         if changed == 0 {
@@ -648,6 +668,11 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
                 model_id,
                 variant,
             }),
+        permission: match row.get_ref("permission_level")? {
+            ValueRef::Null => PermissionLevel::AcceptEdits,
+            // Also one that is not text.
+            level => PermissionLevel::from_key(level.as_str().unwrap_or_default()),
+        },
     })
 }
 

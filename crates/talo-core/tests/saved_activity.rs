@@ -603,7 +603,7 @@ async fn ca3_a_version_7_database_keeps_everything_and_its_replies_have_no_turn(
     let mut app = open(data);
     for _ in 0..2 {
         assert_eq!(everything(&app.sqlite()), before);
-        assert_eq!(app.count("PRAGMA user_version"), 9);
+        assert_eq!(app.count("PRAGMA user_version"), 10);
         for (id, messages) in [(thread, 4), (other, 2)] {
             let snapshot = app.read(&id.to_string()).await;
             assert_eq!(snapshot.messages.len(), messages);
@@ -651,7 +651,7 @@ async fn ca3_every_older_version_opens() {
         }
         drop(connection);
         let app = open(data).restart();
-        assert_eq!(app.count("PRAGMA user_version"), 9, "from {version}");
+        assert_eq!(app.count("PRAGMA user_version"), 10, "from {version}");
         if version > 0 {
             let thread = app.read(&id).await;
             assert_eq!(thread.messages[0].content, "hi", "from {version}");

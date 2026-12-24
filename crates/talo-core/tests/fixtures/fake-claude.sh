@@ -50,8 +50,19 @@ echo $$ >>"$here/pids"
 say() { printf '%s\n' "$1"; }
 read -r initialize
 read -r prompt
-say "$prompt" >>"$here/prompts"
 say '{"type":"control_response","response":{"subtype":"success","request_id":"initialize","response":{}}}'
+# Only with full access. The file `rules` has the user's `ask` rules.
+case "$prompt" in *get_settings*)
+    if [ -e "$here/no-settings" ]; then
+        say '{"type":"control_response","response":{"subtype":"error","request_id":"settings","error":"Unknown"}}'
+    elif [ -e "$here/rules" ]; then
+        say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"settings\",\"response\":{\"effective\":{\"permissions\":{\"ask\":[$(cat "$here/rules")]}}}}}"
+    else
+        say '{"type":"control_response","response":{"subtype":"success","request_id":"settings","response":{"effective":{"permissions":{"deny":["Read(.env)"]}}}}}'
+    fi
+    read -r prompt ;;
+esac
+say "$prompt" >>"$here/prompts"
 case "$prompt" in *muere*) echo "se rompió algo" >&2; exit 3 ;; esac
 touch "$here/session-$session"
 say '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
@@ -169,6 +180,38 @@ case "$prompt" in
     say '{"type":"control_request","request_id":"req_toolu_1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a.txt"},"tool_use_id":"toolu_1"}}'
     wait_for die
     exit 3 ;;
+*ejemplo*)
+    ask toolu_1 Write "{\"file_path\":\"$(pwd -P)/notes.txt\",\"content\":\"ok\"}" ''
+    [ "$outcome" = permitido ] && printf ok >notes.txt
+    first=$outcome
+    [ -e "$here/slow-second" ] && wait_for second
+    ask toolu_2 Bash '{"command":"cargo test"}' ''
+    text "$first " "$outcome" ;;
+# As recorded with an `ask` rule of the user's. The last two are of several commands: Claude Code
+# does not say that there is a rule, and with none it nearly always offers one.
+*"regla de comando"*)
+    ask toolu_1 Bash '{"command":"touch a.txt"}' ',"decision_reason_type":"rule","decision_reason_rule_source":"userSettings"'
+    text "" "$outcome" ;;
+*"regla de archivo"*)
+    ask toolu_1 Write "{\"file_path\":\"$(pwd -P)/a.txt\",\"content\":\"x\"}" ',"matched_ask_rule":{"source":"userSettings","tool_name":"Write"}'
+    text "" "$outcome" ;;
+*"varios comandos"*)
+    ask toolu_1 Bash '{"command":"mkdir d && touch a.txt"}' ',"decision_reason_type":"subcommandResults"'
+    text "" "$outcome" ;;
+*"comandos sin regla"*)
+    ask toolu_1 Bash '{"command":"mkdir d && touch a.txt"}' ',"decision_reason_type":"subcommandResults","permission_suggestions":[{"type":"addRules"}]'
+    text "" "$outcome" ;;
+# Asks after it was told to stop.
+*tarde*)
+    text "Pensando" ""
+    read -r answer
+    say "$answer" >>"$here/answers"
+    say '{"type":"control_request","request_id":"req_late","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch late"},"tool_use_id":"late"}}'
+    read -r answer
+    say "$answer" >>"$here/answers" ;;
+*atendida*)
+    ask toolu_1 mcp__forms__ask '{"body":"x"}' ',"requires_user_interaction":true'
+    text "" "$outcome" ;;
 *permiso*)
     text "Voy a " "probar."
     ask toolu_1 Bash '{"command":"touch a.txt && echo ok","description":"Crear"}' ''
