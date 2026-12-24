@@ -107,7 +107,8 @@ open the database any more (`unsupported_schema`), and leaves it as it was.
 `services::thread_state` has the rules of the list, pure and with the time as an argument: from the
 `Activity` of a thread, its `State` (`Approval`, `Question`, `Failed`, `Working`, `Done` or idle, by
 priority) with its label, its section (`Pinned`, `Active`, `Working` or `Settled`) and its order
-(`arrange`).
+(`arrange`). `together` is for a list without sections: the pinned threads, the rest, and the settled
+ones apart. States are ordered, the most urgent first.
 
 `core.place_conversation(id, placement)` stores when a thread was pinned or settled
 (`Conversation::pinned_at` and `settled_at`, schema version 7), or puts it back. A settled thread is
@@ -134,7 +135,10 @@ nothing on disk changes.
 `worktrees::worktrees(folder)` lists what `git worktree list` does, the main one first, with their
 branch or commit and whether their folder is there. Git runs with `--no-optional-locks`, so it never
 makes an agent's own command fail, and is ended after 15 seconds. Two folders are compared without
-links (`worktrees::resolved`).
+links (`worktrees::resolved`), and `worktrees::innermost` says which worktree a folder is in.
+
+To look again and again there are `worktrees::look`, the same list, and `worktrees::changes`, how many
+files changed or are not tracked: at most four run at the same time, the others wait for their turn.
 
 ## Models
 

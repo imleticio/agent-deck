@@ -85,12 +85,15 @@ fn workspace_root(path: &str) -> AppResult<String> {
     })
 }
 
+/// What [`parse_status`] reads.
+pub(crate) const STATUS: [&str; 4] =
+    ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
+
 fn working_files(root: &str) -> AppResult<Vec<WorkingFile>> {
-    let output = git_raw(
-        root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )
-    .map_err(git_error)?;
+    parse_status(&git_raw(root, &STATUS).map_err(git_error)?)
+}
+
+pub(crate) fn parse_status(output: &str) -> AppResult<Vec<WorkingFile>> {
     let mut records = output.split('\0').filter(|record| !record.is_empty());
     let mut files = Vec::new();
     while let Some(record) = records.next() {

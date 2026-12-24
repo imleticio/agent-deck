@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
+
 use crate::errors::{AppError, AppResult};
+use crate::git::{STATUS, parse_status};
 use crate::search_path;
 
 /// How long git may take for one answer.
@@ -13,6 +16,11 @@ pub const LIMIT: Duration = Duration::from_secs(15);
 
 /// The error kind of a folder that is in no repository's checkout.
 pub const NOT_A_REPOSITORY: &str = "not_a_repository";
+
+/// How many repositories are looked at in the background at the same time ([`look`], [`changes`]).
+const TURNS: usize = 4;
+
+static LOOKS: Semaphore = Semaphore::const_new(TURNS);
 
 /// Characters of a commit that is shown.
 const SHORT: usize = 7;
@@ -63,6 +71,36 @@ pub async fn worktrees_within(folder: &Path, limit: Duration) -> AppResult<Vec<W
     tokio::task::spawn_blocking(move || arrange(&folder, &places, &list))
         .await
         .map_err(|error| git_error(error.to_string()))?
+}
+
+/// [`worktrees`] when it is not urgent: it waits for its turn, so that a few slow repositories do not
+/// fill the machine with git.
+pub async fn look(folder: &Path) -> AppResult<Vec<Worktree>> {
+    let _turn = LOOKS.acquire().await;
+    worktrees(folder).await
+}
+
+/// How many files of the worktree `folder` were changed or are not tracked. Waits for its turn, as
+/// [`look`].
+pub async fn changes(folder: &Path) -> AppResult<usize> {
+    let _turn = LOOKS.acquire().await;
+    Ok(parse_status(&git(folder, &STATUS, LIMIT).await?)?.len())
+}
+
+/// Lets `time` pass, for who looks again and again.
+pub async fn pause(time: Duration) {
+    tokio::time::sleep(time).await;
+}
+
+/// Which of `worktrees` the folder is in: the one with the longest path, as one may be inside another.
+/// The paths are compared as they are; [`resolved`] takes the links out.
+pub fn innermost<'a>(
+    folder: &Path,
+    worktrees: impl IntoIterator<Item = &'a Path>,
+) -> Option<usize> {
+    let worktrees = worktrees.into_iter().enumerate();
+    let around = worktrees.filter(|(_, path)| folder.starts_with(path));
+    around.max_by_key(|(_, path)| path.components().count()).map(|(index, _)| index)
 }
 
 fn arrange(folder: &Path, places: &str, list: &str) -> AppResult<Vec<Worktree>> {
@@ -174,6 +212,20 @@ fn git_error(message: impl Into<String>) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hu7_ca3_a_folder_is_in_the_innermost_worktree_around_it() {
+        let worktrees = ["/dev/api", "/dev/api/trees/login", "/dev/api-2"].map(Path::new);
+        let spot = |folder: &str| innermost(Path::new(folder), worktrees);
+        assert_eq!(spot("/dev/api"), Some(0));
+        assert_eq!(spot("/dev/api/src"), Some(0));
+        assert_eq!(spot("/dev/api/trees/login"), Some(1));
+        assert_eq!(spot("/dev/api/trees/login/src"), Some(1));
+        assert_eq!(spot("/dev/api/trees/login-2"), Some(0));
+        assert_eq!(spot("/dev/api-2/src"), Some(2));
+        assert_eq!(spot("/dev/web"), None);
+        assert_eq!(spot("/dev"), None);
+    }
 
     #[test]
     fn hu38_reads_what_git_lists() {

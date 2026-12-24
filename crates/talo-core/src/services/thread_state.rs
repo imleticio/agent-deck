@@ -27,8 +27,8 @@ pub struct Activity {
     pub settled: Option<SystemTime>,
 }
 
-/// The only state a thread shows, by priority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The only state a thread shows, the most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
     Approval,
     Question,
@@ -90,6 +90,11 @@ impl Activity {
         }
     }
 
+    /// Its place in `Active`.
+    fn urgency(&self) -> (u8, Reverse<SystemTime>) {
+        (self.state().group(), Reverse(self.last))
+    }
+
     /// It works or waits for me, so it can be neither settled nor deleted.
     pub fn is_pending(&self) -> bool {
         self.approval || self.question || self.running.is_some()
@@ -140,7 +145,7 @@ pub fn arrange<T>(threads: impl IntoIterator<Item = (T, Activity)>) -> Sections<
         (activity.state().group() > 0, Reverse(activity.pinned))
     });
     working.sort_by_key(|(_, activity)| activity.running);
-    active.sort_by_key(|(_, activity)| (activity.state().group(), Reverse(activity.last)));
+    active.sort_by_key(|(_, activity)| activity.urgency());
     settled.sort_by_key(|(_, activity)| Reverse(activity.settled));
     Sections {
         pinned,
@@ -148,6 +153,19 @@ pub fn arrange<T>(threads: impl IntoIterator<Item = (T, Activity)>) -> Sections<
         working,
         settled,
     }
+}
+
+/// The threads of one place (HU #7), where the ones that work have no section of their own: the pinned
+/// ones and then the rest, each in the order of its section. Apart, the settled ones.
+#[expect(clippy::type_complexity)]
+pub fn together<T>(
+    threads: impl IntoIterator<Item = (T, Activity)>,
+) -> (Vec<(T, Activity)>, Vec<(T, Activity)>) {
+    let Sections { mut pinned, mut active, mut working, settled } = arrange(threads);
+    active.append(&mut working);
+    active.sort_by_key(|(_, activity)| activity.urgency());
+    pinned.append(&mut active);
+    (pinned, settled)
 }
 
 /// How long ago `last` was: `now`, `2m`, `3h`, `5d`. What is later than `now` is `now`.
