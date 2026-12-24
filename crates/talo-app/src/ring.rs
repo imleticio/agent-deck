@@ -14,8 +14,10 @@ use talo_core::services::thread_state::State;
 /// Its outer side.
 pub const SIZE: f32 = 26.0;
 
-const TURN: Duration = Duration::from_millis(1600);
-const STEP_COUNT: usize = 45;
+/// Every frame draws the whole window, so there are only as many as a turn needs to look smooth: 12.5 a
+/// second.
+const FRAME: Duration = Duration::from_millis(80);
+const STEP_COUNT: usize = 24;
 
 /// What a project has around its circle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +76,13 @@ pub(crate) fn view<'a, Message: 'a>(ring: Ring, color: Color, moves: bool) -> El
     })
 }
 
-/// The step of a turn at `now`: the same in all of them, also the ones built again.
-fn step(now: Instant) -> usize {
+/// The step of a turn at `now` and when the next one is: the same in all of them, also the ones built
+/// again, so that many turn with the frames of one.
+fn step(now: Instant) -> (usize, Instant) {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-    let passed = now.saturating_duration_since(*START).as_millis() % TURN.as_millis();
-    passed as usize * STEP_COUNT / TURN.as_millis() as usize
+    let passed = now.saturating_duration_since(*START).as_millis();
+    let steps = (passed / FRAME.as_millis()) as u32;
+    (steps as usize % STEP_COUNT, *START + FRAME * (steps + 1))
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for View {
@@ -114,8 +118,9 @@ impl<Message> Widget<Message, Theme, Renderer> for View {
             && self.turns
             && layout.bounds().intersects(viewport)
         {
-            tree.state.downcast_mut::<Step>().0 = step(*now);
-            shell.request_redraw_at(*now + TURN / STEP_COUNT as u32);
+            let (step, next) = step(*now);
+            tree.state.downcast_mut::<Step>().0 = step;
+            shell.request_redraw_at(next);
         }
     }
 

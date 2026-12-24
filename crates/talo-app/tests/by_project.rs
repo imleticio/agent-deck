@@ -876,6 +876,30 @@ async fn the_heading_of_a_project_fits_in_the_narrowest_sidebar() {
     );
 }
 
+#[tokio::test]
+async fn the_ring_draws_no_more_than_15_frames_a_second() {
+    let (_place, mut app, ids) = example().await;
+    // Two at work, in steps of their own, would double them.
+    for project in [0, 1] {
+        let thread = &app.tree()[project].groups[0].threads[0];
+        let thread = thread.conversation.id.clone();
+        open(&mut app, &thread).await;
+        drop(start(&mut app, "go"));
+    }
+    fold_in(&mut app, &ids[0]).await;
+    let mut window = Window::open(app, SIZE).await;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(10);
+    let (mut now, mut frames) = (start, 0);
+    while now < end {
+        // As a window does: a bit later than asked.
+        let next = window.next_frame(now).unwrap() + Duration::from_millis(1);
+        assert!(next > now);
+        (now, frames) = (next, frames + 1);
+    }
+    assert!((110..=150).contains(&frames), "{frames} in 10 seconds");
+}
+
 async fn fold_in(app: &mut App, project: &str) {
     fold(app, Node::Project(project.to_owned())).await;
 }
