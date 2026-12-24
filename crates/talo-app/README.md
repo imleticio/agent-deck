@@ -183,11 +183,13 @@ and uses dark. The colors, the state colors
   text written. Esc stops the reply only when the field is empty (spaces do not count), so typing
   the next message cannot stop it by accident.
 - **Model and effort** ([#33](https://github.com/imleticio/agent-deck/issues/33)): under the message
-  field, `Claude default` opens a menu with a search and the models that your Claude Code gives, each with
-  Claude's logo. With a
-  model that has levels, `Default effort` is next to it. They are the thread's own, also after a restart,
-  and count from its next message; a new thread starts with the last ones chosen. With `Claude default`
-  no `--model` nor `--effort` is passed. If the models cannot be loaded, the menu says so, with `Retry`.
+  field, `Claude default` opens a panel. On its left are a search and the models that your Claude Code
+  gives, each with Claude's logo and its shortcut; the ones that it calls older are under `Show more`, and a
+  search finds them too. On its right, `Reasoning` is a bar that fills up from `Faster` to `Smarter`: click
+  or drag it, or press ← and →. It has the levels of the model in use; `Use default` leaves the level to
+  the model. They are the thread's own, also after a restart, and count from its next message; a new thread
+  starts with the last ones chosen. With `Claude default` no `--model` nor `--effort` is passed. If the
+  models cannot be loaded, the panel says so, with `Retry`.
 - **Permission level** ([#34](https://github.com/imleticio/agent-deck/issues/34)): next to them, how
   much the agent may do without asking:
 
@@ -337,6 +339,8 @@ and uses dark. The colors, the state colors
 | Cmd+Shift+P | an open thread (not a focused terminal) | pins it, or unpins it |
 | Cmd+Shift+M | anywhere (not a focused terminal) | opens or closes the models of the thread |
 | ↑, ↓, Enter, Esc | an open menu | moves, chooses, closes it; that Esc does not stop the reply |
+| Cmd+1 to Cmd+9 | the open models | chooses the model with that shortcut |
+| ←, → | the open models, with nothing searched | lowers or raises the effort |
 | Cmd+C | terminal | copies the selection (without one, nothing) |
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
@@ -353,7 +357,8 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 
 ## Known limits
 
-- The models are asked for once: if you update Claude Code, restart the app to see the new ones. A thread
+- The models are asked for once: if you update Claude Code, restart the app to see the new ones.
+  They are only the ones that it lists: Claude Code 2.1.352 does not list Opus 5.6 nor Sonnet 5.6, 2.1.357 does. A thread
   with a chosen model of a version that does not have it says so when you send.
 - Going back to `Claude default` in a thread that already answered goes on with the model it had: without
   `--model`, Claude Code 2.1.352 keeps the one of the session.

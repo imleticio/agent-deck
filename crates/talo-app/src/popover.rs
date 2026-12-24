@@ -15,7 +15,12 @@ const GAP: f32 = 6.0;
 pub enum Key {
     Up,
     Down,
+    /// Only if the menu wants them; otherwise they are its field's.
+    Left,
+    Right,
     Enter,
+    /// Cmd with a digit, from 1.
+    Digit(usize),
     /// Also a click out of the menu.
     Escape,
 }
@@ -23,19 +28,22 @@ pub enum Key {
 struct Popover<'a, Message> {
     control: Element<'a, Message>,
     menu: Option<Element<'a, Message>>,
+    sideways: bool,
     on_key: fn(Key) -> Message,
 }
 
 /// `control` with its `menu` over the window while there is one: above it, or below if there is more
-/// room. The menu takes the whole keyboard, but the Cmd shortcuts, and the clicks out of it.
+/// room. The menu takes the whole keyboard, but the Cmd shortcuts, and the clicks out of it. With `sideways`, ← and → are [`Key`]s too.
 pub(crate) fn popover<'a, Message: 'a>(
     control: impl Into<Element<'a, Message>>,
     menu: Option<Element<'a, Message>>,
+    sideways: bool,
     on_key: fn(Key) -> Message,
 ) -> Element<'a, Message> {
     Element::new(Popover {
         control: control.into(),
         menu,
+        sideways,
         on_key,
     })
 }
@@ -67,6 +75,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Popover<'_, Message> {
                 menu,
                 tree,
                 control: layout.bounds() + translation,
+                sideways: self.sideways,
                 on_key: self.on_key,
             })));
         }
@@ -158,6 +167,7 @@ struct Menu<'a, 'b, Message> {
     tree: &'b mut Tree,
     /// Where the control is on the window.
     control: Rectangle,
+    sideways: bool,
     on_key: fn(Key) -> Message,
 }
 
@@ -191,8 +201,22 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Menu<'_, '_, Messag
         shell: &mut Shell<'_, Message>,
     ) {
         match event {
-            Event::Keyboard(keyboard::Event::KeyPressed { key, repeat, .. }) => {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                physical_key,
+                modifiers,
+                repeat,
+                ..
+            }) => {
+                let digit = key.to_latin(*physical_key).and_then(|key| key.to_digit(10));
                 let pressed = match key {
+                    keyboard::Key::Character(_) if *modifiers == keyboard::Modifiers::COMMAND => {
+                        digit.filter(|digit| *digit > 0).map(|digit| Key::Digit(digit as usize))
+                    }
+                    keyboard::Key::Named(key::Named::ArrowLeft) if self.sideways => Some(Key::Left),
+                    keyboard::Key::Named(key::Named::ArrowRight) if self.sideways => {
+                        Some(Key::Right)
+                    }
                     keyboard::Key::Named(key::Named::ArrowUp) => Some(Key::Up),
                     keyboard::Key::Named(key::Named::ArrowDown) => Some(Key::Down),
                     keyboard::Key::Named(key::Named::Enter) => Some(Key::Enter),
@@ -200,7 +224,8 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Menu<'_, '_, Messag
                     _ => None,
                 };
                 if let Some(pressed) = pressed {
-                    if !repeat || matches!(pressed, Key::Up | Key::Down) {
+                    let once = matches!(pressed, Key::Enter | Key::Escape | Key::Digit(_));
+                    if !repeat || !once {
                         shell.publish((self.on_key)(pressed));
                     }
                     return shell.capture_event();

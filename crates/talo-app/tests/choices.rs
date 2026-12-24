@@ -7,8 +7,11 @@ use common::claude::{chats, fake, open, pull_until, send, start, type_text};
 use common::window::Window;
 use common::{boot, claude};
 use iced::keyboard::{self, Key, Location, Modifiers, key};
-use iced::{Point, Size};
-use talo_app::choices::{Control, DEFAULT_EFFORT, Event, NO_MODELS, Pick, SEARCH_MODELS};
+use iced::{Point, Size, mouse};
+use talo_app::choices::{
+    Control, DEFAULT_EFFORT, EFFORT_BAR, Event, NO_EFFORT, NO_MODEL, NO_MODELS, Pick, SEARCH_MODELS,
+    SHOW_MORE, USE_DEFAULT,
+};
 use talo_app::icons::Icon;
 use talo_app::{App, Message, background};
 use talo_core::Core;
@@ -190,7 +193,7 @@ async fn ca2_esc_with_a_reply_running_only_closes_the_menu_also_held() {
         send(&mut app, message).await;
     }
     let mut window = Window::open(app, SIZE).await;
-    for control in [Control::Model, Control::Model] {
+    for control in [Control::Model, Control::Permission] {
         window.send(Message::Choices(Event::Toggle(control))).await;
         window.key(press(key::Named::Escape)).await;
         assert_eq!(window.app.open_menu(), None);
@@ -240,14 +243,12 @@ async fn ca4_the_effort_is_there_only_for_a_model_that_has_it() {
 
     model(&mut app, "sonnet").await;
     assert_eq!(labels(&app), ("Sonnet".into(), Some("Default effort")));
-    send(&mut app, Message::Choices(Event::Toggle(Control::Effort))).await;
-    assert_eq!(app.menu_options(), ["Default effort", "Low", "Medium", "High"]);
+    assert_eq!(app.effort_levels(), ["low", "medium", "high"]);
     effort(&mut app, "low").await;
     // Opus has it too, but not `high`.
     model(&mut app, "opus").await;
     assert_eq!(labels(&app), ("Opus".into(), Some("Low")));
-    send(&mut app, Message::Choices(Event::Toggle(Control::Effort))).await;
-    assert_eq!(app.menu_options(), ["Default effort", "Low", "Extra high", "turbo"]);
+    assert_eq!(app.effort_levels(), ["low", "xhigh", "turbo"]);
     model(&mut app, "sonnet").await;
     effort(&mut app, "high").await;
     model(&mut app, "opus").await;
@@ -366,6 +367,190 @@ async fn ca8_a_model_that_is_gone_gives_the_message_back_and_another_can_be_chos
     send(&mut app, Message::Send).await;
     assert!(last_turn().ends_with("--model sonnet"), "{}", last_turn());
     assert_eq!(app.chat().unwrap().error, None);
+}
+
+/// The models file of the fake, gone at the end.
+struct Listed(std::path::PathBuf);
+
+impl Listed {
+    fn new(models: &[(&str, &str, bool)]) -> Self {
+        let levels = r#""supportedEffortLevels":["low","medium","high","xhigh","max"]"#;
+        let models = models.iter().map(|(id, name, older)| {
+            format!(r#"{{"value":"{id}","displayName":"{name}","overflow":{older},{levels}}}"#)
+        });
+        let path = fake().join("models");
+        std::fs::write(&path, models.collect::<Vec<_>>().join(",")).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The point comes from the cursor.
+const MOVED: mouse::Event = mouse::Event::CursorMoved {
+    position: Point::ORIGIN,
+};
+
+/// What Claude Code 2.1.357 gives, shortened.
+const REAL: [(&str, &str, bool); 9] = [
+    ("opus", "Opus 5.6", false),
+    ("claude-opus-5-5", "Opus 5.5", false),
+    ("fable", "Fable 5.2", false),
+    ("sonnet", "Sonnet 5.6", false),
+    ("claude-sonnet-5-5", "Sonnet 5.5", false),
+    ("haiku", "Haiku 5.5", false),
+    ("claude-opus-5", "Opus 5", true),
+    ("claude-sonnet-5", "Sonnet 5", true),
+    ("claude-opus-4-8", "Opus 4.8", true),
+];
+
+#[tokio::test]
+async fn the_older_models_are_folded_until_asked_for_searched_or_in_use() {
+    let _alone = alone().await;
+    let _listed = Listed::new(&REAL);
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    send(&mut app, Message::Choices(Event::Toggle(Control::Model))).await;
+    let mut window = Window::open(app, SIZE).await;
+    let options = window.app.menu_options();
+    assert_eq!(options.len(), 8);
+    assert_eq!(options[6..], ["Haiku 5.5", SHOW_MORE]);
+
+    window.send(Message::Choices(Event::Search("opus".into()))).await;
+    assert_eq!(window.app.menu_options(), ["Opus 5.6", "Opus 5.5", "Opus 5", "Opus 4.8"]);
+    window.send(Message::Choices(Event::Search(String::new()))).await;
+
+    // The shortcut of `Show more` does nothing: it has none.
+    window.key(command("8", Modifiers::COMMAND)).await;
+    assert_eq!(window.app.menu_options().len(), 8);
+    let panel = window.visible(iced::widget::Id::new("menu")).unwrap();
+    window.press(SHOW_MORE.to_owned()).await;
+    assert_eq!(window.visible(iced::widget::Id::new("menu")), Some(panel));
+    assert!(panel.height < 360.0, "{panel:?}");
+    assert_eq!(window.app.open_menu(), Some(Control::Model));
+    assert_eq!(window.app.menu_options().len(), 10);
+    assert_eq!(window.app.marked_option().as_deref(), Some("Opus 5"));
+    window.key(press(key::Named::Enter)).await;
+    assert_eq!(window.app.model().unwrap().model_id, "claude-opus-5");
+
+    window.send(Message::Choices(Event::Toggle(Control::Model))).await;
+    assert_eq!(window.app.menu_options().len(), 10);
+    assert_eq!(window.app.marked_option().as_deref(), Some("Opus 5"));
+}
+
+#[tokio::test]
+async fn command_and_a_digit_choose_the_model_with_that_shortcut() {
+    let _alone = alone().await;
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    load(&mut app).await;
+    let mut window = Window::open(app, SIZE).await;
+    // Only with the menu open.
+    window.key(command("3", Modifiers::COMMAND)).await;
+    assert_eq!(window.app.model(), None);
+    window.send(Message::Choices(Event::Toggle(Control::Model))).await;
+    assert!(window.visible("⌘4".to_owned()).is_some());
+    window.key(command("9", Modifiers::COMMAND)).await;
+    assert_eq!(window.app.open_menu(), Some(Control::Model));
+    window.key(command("3", Modifiers::COMMAND)).await;
+    assert_eq!(window.app.open_menu(), None);
+    assert_eq!(window.app.model().unwrap().model_id, "opus");
+    // Not a level of permission.
+    let level = window.app.permission();
+    window.send(Message::Choices(Event::Toggle(Control::Permission))).await;
+    window.key(command("1", Modifiers::COMMAND)).await;
+    assert_eq!(window.app.permission(), level);
+}
+
+#[tokio::test]
+async fn the_bar_and_its_keys_set_the_effort_with_the_menu_open() {
+    let _alone = alone().await;
+    let _listed = Listed::new(&REAL);
+    let (dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    load(&mut app).await;
+    let mut window = Window::open(app, SIZE).await;
+    let toggle = || Message::Choices(Event::Toggle(Control::Model));
+    window.send(toggle()).await;
+    assert_eq!(window.count(NO_MODEL), 1);
+    assert!(window.visible(iced::widget::Id::new(EFFORT_BAR)).is_none());
+    window.key(press(key::Named::ArrowRight)).await;
+    assert_eq!(window.app.model(), None);
+    window.key(command("2", Modifiers::COMMAND)).await;
+
+    window.send(toggle()).await;
+    let bar = window.visible(iced::widget::Id::new(EFFORT_BAR)).unwrap();
+    for (part, level) in [(0.02, "Low"), (0.98, "Max"), (0.5, "High"), (0.74, "Extra high")] {
+        window.click(Point::new(bar.x + bar.width * part, bar.center_y())).await;
+        assert_eq!(window.app.effort_label(), Some(level));
+        assert_eq!(window.app.open_menu(), Some(Control::Model));
+    }
+    window.press(USE_DEFAULT.to_owned()).await;
+    assert_eq!(window.app.effort_label(), Some(DEFAULT_EFFORT));
+    assert_eq!(window.count(USE_DEFAULT), 0);
+
+    use key::Named::{ArrowLeft, ArrowRight};
+    for (key, level) in [
+        (ArrowLeft, DEFAULT_EFFORT),
+        (ArrowRight, "Low"),
+        (ArrowRight, "Medium"),
+        (ArrowLeft, "Low"),
+        (ArrowLeft, DEFAULT_EFFORT),
+        (ArrowRight, "Low"),
+    ] {
+        window.key(press(key)).await;
+        assert_eq!(window.app.effort_label(), Some(level));
+    }
+    // In a search they move in its text.
+    window.write("o").await;
+    assert_eq!(window.app.menu_options()[0], "Opus 5.6");
+    window.key(press(ArrowRight)).await;
+    assert_eq!(window.app.effort_label(), Some("Low"));
+    window.key(press(key::Named::Escape)).await;
+    assert_eq!(background::load(dir.path()).last_models["claude"].variant.as_deref(), Some("low"));
+}
+
+#[tokio::test]
+async fn dragging_the_bar_sets_each_level_it_passes() {
+    let _alone = alone().await;
+    let _listed = Listed::new(&REAL);
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    load(&mut app).await;
+    model(&mut app, "opus").await;
+    let mut window = Window::open(app, SIZE).await;
+    window.send(Message::Choices(Event::Toggle(Control::Model))).await;
+    let bar = window.visible(iced::widget::Id::new(EFFORT_BAR)).unwrap();
+    let at = |part: f32| Point::new(bar.x + bar.width * part, bar.center_y());
+    window.mouse(at(0.02), mouse::Event::ButtonPressed(mouse::Button::Left)).await;
+    assert_eq!(window.app.effort_label(), Some("Low"));
+    window.mouse(at(0.5), MOVED).await;
+    assert_eq!(window.app.effort_label(), Some("High"));
+    // Out of the bar and past its end it goes on.
+    window.mouse(Point::new(bar.x + bar.width + 40.0, bar.y - 60.0), MOVED).await;
+    assert_eq!(window.app.effort_label(), Some("Max"));
+    window.mouse(at(0.5), mouse::Event::ButtonReleased(mouse::Button::Left)).await;
+    window.mouse(at(0.02), MOVED).await;
+    assert_eq!(window.app.effort_label(), Some("Max"));
+    assert_eq!(window.app.open_menu(), Some(Control::Model));
+}
+
+#[tokio::test]
+async fn a_model_without_levels_says_so_in_the_place_of_the_bar() {
+    let _alone = alone().await;
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    load(&mut app).await;
+    model(&mut app, "claude-haiku-4-5").await;
+    let mut window = Window::open(app, SIZE).await;
+    window.send(Message::Choices(Event::Toggle(Control::Model))).await;
+    assert_eq!(window.count(NO_EFFORT), 1);
+    window.key(press(key::Named::ArrowRight)).await;
+    assert_eq!(window.app.model().unwrap().variant, None);
 }
 
 #[tokio::test]

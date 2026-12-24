@@ -36,6 +36,7 @@ pub mod activity;
 pub mod background;
 pub mod failed_copy;
 pub mod choices;
+mod effort_bar;
 mod field_keys;
 pub mod close_dialog;
 pub mod delete_dialog;

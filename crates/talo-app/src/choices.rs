@@ -3,12 +3,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use iced::widget::{button, column, container, operation, row, scrollable, space, text, text_input};
+use iced::widget::{
+    button, column, container, operation, row, rule, scrollable, space, text, text_input,
+};
 use iced::{Center, Element, Fill, Task};
 use talo_core::Core;
 use talo_core::agents::claude;
 use talo_core::agents::{AgentModel, AgentModelChoice, PermissionLevel};
 
+use crate::effort_bar::effort_bar;
 use crate::icons::{Icon, icon};
 use crate::popover::{Key, popover};
 use crate::{App, Message, Screen, Sidebar, background, styles, theme};
@@ -18,25 +21,41 @@ pub const NO_MODELS: &str = "No models found";
 pub const LOADING_MODELS: &str = "Loading models…";
 pub const NOT_LOADED: &str = "Could not load models";
 pub const RETRY: &str = "Retry";
+/// The older models, folded until it is chosen.
+pub const SHOW_MORE: &str = "Show more";
+pub const EFFORT: &str = "Reasoning";
 pub const DEFAULT_EFFORT: &str = "Default effort";
+pub const USE_DEFAULT: &str = "Use default";
+/// The ends of the bar.
+pub const FASTER: &str = "Faster";
+pub const SMARTER: &str = "Smarter";
+/// In the place of the bar.
+pub const NO_MODEL: &str = "Choose a model to set how much it thinks.";
+pub const NO_EFFORT: &str = "This model has no levels.";
 /// Under the permission levels.
 pub const RULES: &str = "Rules in your Claude Code settings still apply.";
 
 /// The ids of the search field and of the options.
 pub const SEARCH: &str = "menu-search";
 const OPTIONS: &str = "menu-options";
+/// The id of the bar.
+pub const EFFORT_BAR: &str = "effort-bar";
 
-const ITEM: f32 = 28.0;
+const ITEM: f32 = 32.0;
 /// An option with its description.
 const DESCRIBED: f32 = 44.0;
 /// How much of a long list is seen.
-const SEEN: f32 = 10.0 * ITEM;
+const SEEN: f32 = 9.0 * ITEM;
+/// The models and their effort: the same whatever is found, so nothing moves while searching.
+const PANEL: f32 = SEEN + 44.0;
+/// The options with a shortcut: Cmd+1 to Cmd+9.
+const DIGITS: usize = 9;
 
 /// A control under the message field, with its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
+    /// With its effort.
     Model,
-    Effort,
     Permission,
 }
 
@@ -45,6 +64,9 @@ pub enum Control {
 pub enum Pick {
     /// `None`: the agent's own.
     Model(Option<String>),
+    /// Unfolds the older models.
+    More,
+    /// It leaves the menu open.
     Effort(Option<String>),
     Permission(PermissionLevel),
 }
@@ -71,6 +93,8 @@ pub enum Event {
 struct Menu {
     control: Control,
     query: String,
+    /// The older models are unfolded.
+    all: bool,
     /// The option that Enter chooses.
     marked: usize,
 }
@@ -179,6 +203,11 @@ impl App {
         self.choices.models.get(agent)
     }
 
+    /// The levels of effort of the model of what is open, in the agent's order.
+    pub fn effort_levels(&self) -> &[String] {
+        self.model().map_or(&[], |choice| self.levels(&choice.model_id))
+    }
+
     /// The levels of effort of the model `id`.
     fn levels(&self, id: &str) -> &[String] {
         let model = self.models().iter().find(|model| model.model_id == id);
@@ -272,26 +301,21 @@ impl App {
                 let default = format!("{} default", core.agents().name_of(self.agent_id()));
                 let query = menu.query.trim().to_lowercase();
                 let found = |text: &str| text.to_lowercase().contains(&query);
+                let folded = query.is_empty()
+                    && !menu.all
+                    && self.models().iter().any(|model| model.older);
                 let models = self
                     .models()
                     .iter()
+                    .filter(|model| !(folded && model.older))
                     .filter(|model| found(&model.name) || found(&model.model_id))
                     .map(|model| {
                         let pick = Pick::Model(Some(model.model_id.clone()));
                         (model.name.clone(), pick)
                     });
                 let default = found(&default).then_some((default, Pick::Model(None)));
-                default.into_iter().chain(models).collect()
-            }
-            Control::Effort => {
-                let levels = self.model().map_or(&[][..], |model| self.levels(&model.model_id));
-                let level = |level: &String| {
-                    let pick = Pick::Effort(Some(level.clone()));
-                    (effort_name(level).to_owned(), pick)
-                };
-                std::iter::once((DEFAULT_EFFORT.to_owned(), Pick::Effort(None)))
-                    .chain(levels.iter().map(level))
-                    .collect()
+                let more = folded.then(|| (SHOW_MORE.to_owned(), Pick::More));
+                default.into_iter().chain(models).chain(more).collect()
             }
             Control::Permission => {
                 let levels = self.permission_levels().iter();
@@ -304,20 +328,26 @@ impl App {
 
     /// The option in use.
     fn current(&self, control: Control) -> Pick {
-        let choice = self.model();
         match control {
-            Control::Model => Pick::Model(choice.map(|choice| choice.model_id.clone())),
-            Control::Effort => Pick::Effort(choice.and_then(|choice| choice.variant.clone())),
+            Control::Model => Pick::Model(self.model().map(|choice| choice.model_id.clone())),
             Control::Permission => Pick::Permission(self.permission().unwrap_or_default()),
         }
     }
 
-    /// Marks the option in use, or the first one.
+    /// Marks the option in use, unfolded if it is an older model, or the first one.
     fn mark_current(&mut self) {
         let Some(control) = self.open_menu() else {
             return;
         };
         let current = self.current(control);
+        let older = |model: &AgentModel| {
+            model.older && current == Pick::Model(Some(model.model_id.clone()))
+        };
+        if self.models().iter().any(older)
+            && let Some(menu) = &mut self.choices.menu
+        {
+            menu.all = true;
+        }
         let place = self.options().iter().position(|(_, pick)| *pick == current);
         if let Some(menu) = &mut self.choices.menu {
             menu.marked = place.unwrap_or(0);
@@ -332,7 +362,6 @@ impl App {
                 }
                 let shown = match control {
                     Control::Model => self.model_label().is_some(),
-                    Control::Effort => self.effort_label().is_some(),
                     Control::Permission => self.permission().is_some(),
                 };
                 if !shown || !self.can_choose() {
@@ -341,6 +370,7 @@ impl App {
                 self.choices.menu = Some(Menu {
                     control,
                     query: String::new(),
+                    all: false,
                     marked: 0,
                 });
                 self.mark_current();
@@ -359,6 +389,18 @@ impl App {
                 let marked = self.choices.menu.as_ref().map_or(0, |menu| menu.marked);
                 if let Some((_, pick)) = self.options().into_iter().nth(marked) {
                     return self.pick(pick);
+                }
+            }
+            Event::Key(Key::Digit(digit)) => {
+                let model = self.open_menu() == Some(Control::Model) && digit <= DIGITS;
+                let option = self.options().into_iter().nth(digit - 1);
+                if let Some((_, pick @ Pick::Model(_))) = option.filter(|_| model) {
+                    return self.pick(pick);
+                }
+            }
+            Event::Key(key @ (Key::Left | Key::Right)) => {
+                if let Some(level) = self.next_level(key == Key::Right) {
+                    return self.pick(Pick::Effort(level));
                 }
             }
             Event::Key(key) => {
@@ -399,6 +441,28 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// The level next to the one in use, up or down; under the first one is the model's own.
+    fn next_level(&self, up: bool) -> Option<Option<String>> {
+        let levels = self.effort_levels();
+        let place = self.effort_place();
+        let next = match (place, up) {
+            (None, true) => Some(0),
+            (None, false) => return None,
+            (Some(place), true) => Some(place + 1),
+            (Some(place), false) => place.checked_sub(1),
+        };
+        match next {
+            Some(next) => levels.get(next).cloned().map(Some),
+            None => Some(None),
+        }
+    }
+
+    /// Where the level in use is among those of its model.
+    fn effort_place(&self) -> Option<usize> {
+        let level = self.model()?.variant.as_ref()?;
+        self.effort_levels().iter().position(|each| each == level)
     }
 
     /// Whether the message field and its controls are in use.
@@ -450,8 +514,30 @@ impl App {
     }
 
     fn pick(&mut self, pick: Pick) -> Task<Message> {
+        if let Pick::Effort(level) = pick {
+            let Some(choice) = self.model().cloned() else {
+                return Task::none();
+            };
+            let chosen = self.choose_model(Some(AgentModelChoice {
+                variant: level,
+                ..choice
+            }));
+            // The click on the bar took the keyboard from the search.
+            let focus = self.choices.menu.as_ref().map(|_| operation::focus(SEARCH));
+            return Task::batch(focus.into_iter().chain([chosen]));
+        }
+        if pick == Pick::More {
+            let place = self.options().iter().position(|(_, pick)| *pick == Pick::More);
+            if let Some(menu) = &mut self.choices.menu {
+                menu.all = true;
+                // The first of the older ones is there now.
+                menu.marked = place.unwrap_or(menu.marked);
+            }
+            return Task::batch([operation::focus(SEARCH), self.show_marked()]);
+        }
         let close = self.close_menu();
         let model = match pick {
+            Pick::Effort(_) | Pick::More => return close,
             Pick::Permission(level) => {
                 return Task::batch([close, self.choose_permission(level)]);
             }
@@ -468,10 +554,6 @@ impl App {
                     variant: kept.filter(|level| model.variants.contains(level)),
                 })
             }
-            Pick::Effort(level) => self.model().map(|choice| AgentModelChoice {
-                variant: level,
-                ..choice.clone()
-            }),
         };
         Task::batch([close, self.choose_model(model)])
     }
@@ -548,9 +630,8 @@ impl App {
     /// The controls, at the bottom left of the message field.
     pub(crate) fn choices_view(&self) -> Element<'_, Message> {
         let model = self.model_label().map(|label| (Control::Model, label));
-        let effort = self.effort_label().map(|label| (Control::Effort, label.to_owned()));
         let level = self.permission().map(|level| (Control::Permission, level.to_string()));
-        let controls = model.into_iter().chain(effort).chain(level);
+        let controls = model.into_iter().chain(level);
         row(controls.map(|(control, label)| self.control_view(control, label)))
             .spacing(4)
             .into()
@@ -562,12 +643,19 @@ impl App {
         let warns = control == Control::Permission
             && self.permission() == Some(PermissionLevel::FullAccess);
         let mark = (control == Control::Model).then(|| self.mark_view()).flatten();
+        // Only a level that was chosen: the model's own needs no words.
+        let chosen = self.model().is_some_and(|choice| choice.variant.is_some());
+        let effort = (control == Control::Model && chosen)
+            .then(|| self.effort_label())
+            .flatten()
+            .map(|level| text(level).size(12).color(p.muted_foreground));
         let content = row![
             mark,
             text(label)
                 .size(12)
                 .wrapping(text::Wrapping::None)
                 .color_maybe(warns.then_some(p.approval)),
+            effort,
             icon(Icon::ChevronDown, 12.0, p.muted_foreground),
         ]
         .spacing(6)
@@ -579,9 +667,10 @@ impl App {
             .on_press_maybe(self.can_choose().then_some(press));
         let menu = self.choices.menu.as_ref();
         let menu = menu.filter(|menu| menu.control == control);
-        popover(button, menu.map(|menu| self.menu_view(menu)), |key| {
-            Message::Choices(Event::Key(key))
-        })
+        // With something searched, ← and → move in it.
+        let sideways = control == Control::Model && menu.is_some_and(|menu| menu.query.is_empty());
+        let view = menu.map(|menu| self.menu_view(menu));
+        popover(button, view, sideways, |key| Message::Choices(Event::Key(key)))
     }
 
     fn menu_view(&self, menu: &Menu) -> Element<'_, Message> {
@@ -594,18 +683,24 @@ impl App {
             _ => ITEM,
         };
         let options = options.into_iter().enumerate().map(|(index, (label, pick))| {
-            let check: Element<'_, Message> = if pick == current {
-                icon(Icon::Check, 14.0, p.foreground)
-            } else {
-                space().width(14).into()
+            let check = (pick == current).then(|| icon(Icon::Check, 14.0, p.foreground));
+            let name = text(label).size(13).wrapping(text::Wrapping::None);
+            let content = match &pick {
+                Pick::Permission(level) => {
+                    let description = text(level.description()).size(12).color(p.muted_foreground);
+                    let check = check.unwrap_or_else(|| space().width(14).into());
+                    row![check, column![name, description]]
+                }
+                Pick::Model(_) => {
+                    let keys = (index < DIGITS).then(|| {
+                        let keys = text(format!("⌘{}", index + 1)).size(11);
+                        container(keys).padding([2, 5]).style(styles::keys(p))
+                    });
+                    row![self.mark_view(), name, check, space::horizontal(), keys]
+                }
+                _ => row![name.color(p.muted_foreground)],
             };
-            let mut words = column![text(label).size(13).wrapping(text::Wrapping::None)];
-            if let Pick::Permission(level) = &pick {
-                let description = text(level.description()).size(12).color(p.muted_foreground);
-                words = words.push(description);
-            }
-            let mark = (menu.control == Control::Model).then(|| self.mark_view()).flatten();
-            button(row![check, mark, words].spacing(8).align_y(Center).height(Fill))
+            button(content.spacing(8).align_y(Center).height(Fill))
                 .width(Fill)
                 .height(height)
                 .padding([0, 8])
@@ -646,15 +741,56 @@ impl App {
         if menu.control == Control::Permission {
             content = content.push(note(RULES));
         }
-        let width = match menu.control {
-            Control::Permission => 330,
-            _ => 260,
+        let content = match menu.control {
+            Control::Permission => row![content.width(330)],
+            Control::Model => row![
+                content.width(300),
+                rule::vertical(1).style(styles::divider(styles::over(p.card, p.border))),
+                self.effort_view(),
+            ]
+            .spacing(4)
+            .height(PANEL),
         };
         container(content)
             .id("menu")
-            .width(width)
             .padding(4)
             .style(styles::menu(p))
+            .into()
+    }
+
+    /// The effort of the model in use, next to the models.
+    fn effort_view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let quiet = |words, size: u32| text(words).size(size).color(p.muted_foreground);
+        let levels = self.effort_levels();
+        let model = self.model().and_then(|_| self.model_label());
+        let header = row![
+            quiet(EFFORT, 12),
+            space::horizontal(),
+            model.map(|name| text(name).size(12).color(p.muted_foreground)),
+        ];
+        let mut content = column![header].spacing(12).width(230).padding([8, 10]);
+        if levels.is_empty() {
+            let why = if self.model().is_some() { NO_EFFORT } else { NO_MODEL };
+            return content.push(quiet(why, 12)).into();
+        }
+        let place = self.effort_place();
+        let default = place.map(|_| {
+            button(text(USE_DEFAULT).size(12))
+                .padding(0)
+                .style(styles::ghost(p))
+                .on_press(Message::Choices(Event::Pick(Pick::Effort(None))))
+        });
+        let level = self.effort_label().unwrap_or(DEFAULT_EFFORT);
+        content = content.push(
+            row![text(level).size(15), space::horizontal(), default].align_y(Center),
+        );
+        let bar = effort_bar(levels.len(), place, p, |stop| {
+            Message::Choices(Event::Pick(Pick::Effort(levels.get(stop).cloned())))
+        });
+        let ends = row![quiet(FASTER, 11), space::horizontal(), quiet(SMARTER, 11)];
+        content
+            .push(column![container(bar).id(EFFORT_BAR), ends].spacing(6))
             .into()
     }
 }
