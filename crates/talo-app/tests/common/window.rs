@@ -86,6 +86,12 @@ impl Window {
         self.send_all(messages).await;
     }
 
+    /// One event of the mouse at a point, such as the press that starts a drag.
+    pub async fn mouse(&mut self, at: Point, event: mouse::Event) {
+        let messages = self.frame(at, &[Event::Mouse(event)]);
+        self.send_all(messages).await;
+    }
+
     /// Writes `text` where the focus is.
     pub async fn write(&mut self, text: &str) {
         for letter in text.chars().map(|letter| letter.to_string()) {

@@ -367,6 +367,16 @@ pub fn menu_item(
     }
 }
 
+/// The keys that choose an option of a [`menu`].
+pub fn keys(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.muted_foreground),
+        background: Some(over(p.card, p.border).into()),
+        border: border::rounded(crate::theme::RADIUS_SM),
+        ..container::Style::default()
+    }
+}
+
 /// A text button on the chat (the draft's repository control): no background, `muted-foreground`,
 /// `foreground` on hover (Talo's `text-muted-foreground hover:text-foreground`).
 pub fn ghost(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {

@@ -206,6 +206,8 @@ pub struct AgentModel {
     pub name: String,
     /// The levels of effort it takes, in the agent's order; empty if it has none.
     pub variants: Vec<String>,
+    /// The agent itself leaves it out of its short list.
+    pub older: bool,
 }
 
 /// The kind of the error of an agent that did not give its models: whether one still exists is not

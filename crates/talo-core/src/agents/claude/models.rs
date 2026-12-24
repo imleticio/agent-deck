@@ -67,5 +67,6 @@ fn model(model: &Value) -> Option<AgentModel> {
             .flatten()
             .filter_map(|level| level.as_str().map(str::to_owned))
             .collect(),
+        older: model["overflow"] == true,
     })
 }

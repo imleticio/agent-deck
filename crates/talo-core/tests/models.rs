@@ -92,6 +92,17 @@ async fn ca1_the_models_are_claudes_in_its_order_without_its_default() {
 }
 
 #[tokio::test]
+async fn the_models_that_claude_leaves_out_of_its_short_list_are_older() {
+    let setup = setup();
+    let models = r#"{"value":"opus","displayName":"Opus 5.6"},
+        {"value":"claude-opus-5","displayName":"Opus 5","overflow":true}"#;
+    std::fs::write(setup.bin.path().join("models"), models.replace('\n', "")).unwrap();
+    let models = setup.service.models_of(Some("claude")).await.unwrap();
+    let read: Vec<_> = models.iter().map(|model| (model.name.as_str(), model.older)).collect();
+    assert_eq!(read, [("Opus 5.6", false), ("Opus 5", true)]);
+}
+
+#[tokio::test]
 async fn the_models_are_asked_for_once_without_a_turn_nor_the_users_hooks() {
     let setup = setup();
     let (first, second) = tokio::join!(setup.service.models(), setup.service.models());

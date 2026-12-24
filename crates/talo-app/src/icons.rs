@@ -4,7 +4,7 @@
 //!
 //! Lucide's come from `lucide-static` 1.48.0 (Talo's `lucide-react` version), ISC license in
 //! `assets/icons/LICENSE`. The branch is Talo's own `BranchIcon` and the OpenCode mark is
-//! Talo's `OpenCodeMark` (see `assets/icons/README.md`).
+//! Talo's `OpenCodeMark`; Claude's is from Simple Icons (see `assets/icons/README.md`).
 
 use std::sync::LazyLock;
 
@@ -64,11 +64,13 @@ pub enum Icon {
     Subagent,
     /// `ListChecks`: its tasks.
     Tasks,
+    /// Claude's mark, from Simple Icons: its models.
+    Claude,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 25] = [
+    pub const ALL: [Icon; 26] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -94,6 +96,7 @@ impl Icon {
         Icon::Tool,
         Icon::Subagent,
         Icon::Tasks,
+        Icon::Claude,
     ];
 }
 
@@ -141,6 +144,7 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Tool => (asset!("wrench.svg"), Look::AsIs),
         Icon::Subagent => (asset!("bot.svg"), Look::AsIs),
         Icon::Tasks => (asset!("list-checks.svg"), Look::AsIs),
+        Icon::Claude => (asset!("claude-mark.svg"), Look::AsIs),
     }
 }
 

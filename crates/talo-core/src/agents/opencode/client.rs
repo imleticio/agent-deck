@@ -135,6 +135,7 @@ impl OpenCodeClient {
                         model_id,
                         name: model.name,
                         variants,
+                        older: false,
                     }
                 })
             })
