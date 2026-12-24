@@ -38,6 +38,7 @@ pub mod failed_copy;
 pub mod choices;
 mod effort_bar;
 mod field_keys;
+pub mod fonts;
 pub mod close_dialog;
 pub mod delete_dialog;
 pub mod glass;
@@ -3546,10 +3547,35 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         settings: markdown::Settings,
         text: &markdown::Text,
     ) -> Element<'a, Message> {
-        rich_text(text.spans(settings.style))
+        rich_text(fonts::spans(text, settings.style))
             .size(settings.text_size)
             .line_height(BODY_LINE_HEIGHT)
             .on_link_click(Self::on_link_click)
+            .into()
+    }
+
+    /// As iced draws it.
+    fn heading(
+        &self,
+        settings: markdown::Settings,
+        level: &'a markdown::HeadingLevel,
+        text: &'a markdown::Text,
+        index: usize,
+    ) -> Element<'a, Message> {
+        let size = match level {
+            markdown::HeadingLevel::H1 => settings.h1_size,
+            markdown::HeadingLevel::H2 => settings.h2_size,
+            markdown::HeadingLevel::H3 => settings.h3_size,
+            markdown::HeadingLevel::H4 => settings.h4_size,
+            markdown::HeadingLevel::H5 => settings.h5_size,
+            markdown::HeadingLevel::H6 => settings.h6_size,
+        };
+        let above = if index > 0 { settings.text_size.0 / 2.0 } else { 0.0 };
+        let heading = rich_text(fonts::spans(text, settings.style))
+            .size(size)
+            .on_link_click(Self::on_link_click);
+        container(heading)
+            .padding(Padding::ZERO.top(above))
             .into()
     }
 

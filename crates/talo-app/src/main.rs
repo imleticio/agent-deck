@@ -1,5 +1,5 @@
 use talo_app::startup::{self, Folders, Start};
-use talo_app::{App, background, glass, instance, theme};
+use talo_app::{App, background, fonts, glass, instance, theme};
 use talo_core::search_path;
 
 fn main() -> iced::Result {
@@ -41,6 +41,7 @@ fn main() -> iced::Result {
         mode,
         glass::reduce_transparency(),
     );
+    fonts::install();
     let result = iced::application(
         move || {
             let (app, task) = App::from_startup(&startup, true);

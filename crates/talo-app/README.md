@@ -137,7 +137,8 @@ and uses dark. The colors, the state colors
   palette or on other systems, the option has no effect and the window is opaque.
 - **Messages** ([#27](https://github.com/imleticio/agent-deck/issues/27)): in order in a centered
   column of at most 736 px: mine as bubbles on the right, up to 80 % of it; the replies as markdown
-  over the whole column (inline code; code blocks with their language, or `Code`);
+  over the whole column (inline code; code blocks with their language, or `Code`; bold text and what
+  touches inline code keep the font of the rest: `src/fonts.rs`);
   `Interrupted` below an interrupted reply. The reply streams in while the agent writes it. Errors
   show as a red card above the message field.
 - **What the agent does** ([#30](https://github.com/imleticio/agent-deck/issues/30)): one row per
