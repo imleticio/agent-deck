@@ -119,6 +119,23 @@ message sent in it puts it back, with everything before as seen. None of this is
 session. It fails with `busy` while the agent works or waits for an answer. A message on its way
 either began before, and the thread stays, or fails without reaching the agent.
 
+## Projects
+
+A project is a folder of git: `Project::root_path`, the root of the repository's main checkout (schema
+version 12). `core.add_project(folder)` takes any folder of the repository, or of another of its
+worktrees, and names the project after that root; `core.choose_project_folder(id, folder)` gives one to
+a project from before, whose `root_path` is `None`, and keeps its name. Both say `Existing` if a
+project has the repository already, and fail with `not_a_repository` outside of one. In the same
+transaction, the threads without a project whose stored folder is the root of one of the repository's
+worktrees become its own: never by name, and never one that has a project. `core.project_of(folder)`
+finds the project of a folder. `core.delete_project(id)` leaves its threads without a project, and
+nothing on disk changes.
+
+`worktrees::worktrees(folder)` lists what `git worktree list` does, the main one first, with their
+branch or commit and whether their folder is there. Git runs with `--no-optional-locks`, so it never
+makes an agent's own command fail, and is ended after 15 seconds. Two folders are compared without
+links (`worktrees::resolved`).
+
 ## Models
 
 `core.agents().models_of(agent)` gives the models of an agent that `picks_models`, today Claude Code:

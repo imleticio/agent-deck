@@ -1,0 +1,209 @@
+//! Reading what git has in a folder without getting in the way of anyone (HU #38, HU #7): it takes no
+//! lock that an agent may want, ends after a time limit, and never blocks the caller.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use crate::errors::{AppError, AppResult};
+use crate::search_path;
+
+/// How long git may take for one answer.
+pub const LIMIT: Duration = Duration::from_secs(15);
+
+/// The error kind of a folder that is in no repository's checkout.
+pub const NOT_A_REPOSITORY: &str = "not_a_repository";
+
+/// Characters of a commit that is shown.
+const SHORT: usize = 7;
+
+/// A checkout of a repository: the main one or another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    /// Its root, without links.
+    pub path: PathBuf,
+    pub head: Head,
+    /// Its folder is there. Git lists those deleted by hand until it is told to forget them.
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    Branch(String),
+    /// On a commit, by its first characters.
+    Detached(String),
+}
+
+/// What `git worktree list --porcelain` says of each one, as it is.
+#[derive(Debug, PartialEq, Eq)]
+struct Listed {
+    path: PathBuf,
+    /// `None`: a repository without a checkout of its own.
+    head: Option<Head>,
+}
+
+/// The worktrees of the repository that `folder` is in, the main one first; never empty. Fails with
+/// [`NOT_A_REPOSITORY`] if it is in none.
+pub async fn worktrees(folder: &Path) -> AppResult<Vec<Worktree>> {
+    worktrees_within(folder, LIMIT).await
+}
+
+/// [`worktrees`] with another time limit for each question.
+pub async fn worktrees_within(folder: &Path, limit: Duration) -> AppResult<Vec<Worktree>> {
+    let places = [
+        "rev-parse",
+        "--show-toplevel",
+        "--absolute-git-dir",
+        "--git-common-dir",
+    ];
+    let places = git(folder, &places, limit).await?;
+    let list = git(folder, &["worktree", "list", "--porcelain"], limit).await?;
+    let folder = folder.to_owned();
+    // It looks at the disk, which may be slow too.
+    tokio::task::spawn_blocking(move || arrange(&folder, &places, &list))
+        .await
+        .map_err(|error| git_error(error.to_string()))?
+}
+
+fn arrange(folder: &Path, places: &str, list: &str) -> AppResult<Vec<Worktree>> {
+    let mut places = places.lines();
+    let (Some(root), Some(own), Some(shared)) = (places.next(), places.next(), places.next())
+    else {
+        return Err(git_error("Git returned an incomplete answer."));
+    };
+    let is_main = resolved(Path::new(own)) == resolved(&folder.join(shared));
+    let mut listed = parse(list);
+    if let Some(main) = listed.first_mut()
+        && main.head.is_some()
+        && !main.path.join(".git").exists()
+    {
+        // The data of a submodule is in another repository, and git takes that for its checkout.
+        if is_main {
+            main.path = root.into();
+        } else {
+            main.head = None;
+        }
+    }
+    let mut worktrees: Vec<Worktree> = listed
+        .into_iter()
+        .filter_map(|Listed { path, head }| {
+            Some(Worktree {
+                exists: path.is_dir(),
+                path: resolved(&path),
+                head: head?,
+            })
+        })
+        .collect();
+    // Without a main checkout, another one takes its place.
+    if let Some(first) = worktrees.iter().position(|worktree| worktree.exists) {
+        worktrees[..=first].rotate_right(1);
+        return Ok(worktrees);
+    }
+    Err(git_error("Git lists no folder of this repository."))
+}
+
+fn parse(list: &str) -> Vec<Listed> {
+    list.split("\n\n")
+        .filter_map(|entry| {
+            let value = |key: &str| {
+                entry
+                    .lines()
+                    .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+            };
+            let branch = value("branch").map(|name| {
+                Head::Branch(name.strip_prefix("refs/heads/").unwrap_or(name).to_owned())
+            });
+            let commit =
+                value("HEAD").map(|commit| Head::Detached(commit.chars().take(SHORT).collect()));
+            Some(Listed {
+                path: value("worktree")?.into(),
+                head: branch.or(commit),
+            })
+        })
+        .collect()
+}
+
+/// `path` without links, as two paths of the same folder are compared. Of what is not there, the part
+/// that is.
+pub fn resolved(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+/// What git answers in `folder`. What it starts is ended if the time passes, or if nobody waits.
+async fn git(folder: &Path, args: &[&str], limit: Duration) -> AppResult<String> {
+    // Waiting for the `PATH` is not git's time.
+    let mut command = search_path::command("git").await;
+    command
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Its errors are read below.
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(limit, command.output())
+        .await
+        .map_err(|_| git_error(format!("Git did not answer in {} s.", limit.as_secs())))?
+        .map_err(|error| git_error(format!("Could not run Git: {error}")))?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let outside = ["not a git repository", "must be run in a work tree"];
+        let kind = if outside.iter().any(|words| error.contains(words)) {
+            NOT_A_REPOSITORY
+        } else {
+            "git"
+        };
+        return Err(AppError::new(kind, error));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| git_error("Git returned a non-UTF-8 path or message."))
+}
+
+fn git_error(message: impl Into<String>) -> AppError {
+    AppError::new("git", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hu38_reads_what_git_lists() {
+        // From git 2.50, with a path with spaces, a locked one and one deleted by hand.
+        let list = "worktree /dev/my api\n\
+             HEAD 1f0c3a9d2b7e4c5a6b8d9e0f1a2b3c4d5e6f7a8b\n\
+             branch refs/heads/main\n\
+             \n\
+             worktree /dev/api fix\n\
+             HEAD abc1234d2b7e4c5a6b8d9e0f1a2b3c4d5e6f7a8b\n\
+             detached\n\
+             locked on another disk\n\
+             \n\
+             worktree /dev/gone\n\
+             HEAD 1f0c3a9d2b7e4c5a6b8d9e0f1a2b3c4d5e6f7a8b\n\
+             branch refs/heads/feat/one\n\
+             prunable gitdir file points to non-existent location\n\n";
+        let listed = |path: &str, head| Listed {
+            path: path.into(),
+            head: Some(head),
+        };
+        assert_eq!(
+            parse(list),
+            [
+                listed("/dev/my api", Head::Branch("main".into())),
+                listed("/dev/api fix", Head::Detached("abc1234".into())),
+                listed("/dev/gone", Head::Branch("feat/one".into())),
+            ]
+        );
+        let bare = parse("worktree /dev/api.git\nbare\n\n");
+        assert_eq!(bare[0].head, None);
+    }
+}

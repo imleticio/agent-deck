@@ -111,7 +111,7 @@ fn migrates_empty_database_and_reopens_without_resetting_records() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        11
+        12
     );
     assert_eq!(service::get_project(&db, project.id).unwrap().name, "Home");
     assert_eq!(service::list_conversations(&db, None).unwrap().len(), 1);
@@ -149,7 +149,7 @@ fn upgrades_v1_without_removing_existing_data() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        11
+        12
     );
     assert_eq!(
         connection

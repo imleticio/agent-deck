@@ -201,7 +201,7 @@ fn ca7_a_version_5_database_keeps_everything_and_its_threads_count_as_seen() {
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
     }
 
     // Only what comes next is new.
