@@ -110,6 +110,17 @@ and uses dark. The colors, the state colors
   - The threads of a project in none of its worktrees go after them: `Folder not found` (their worktree
     was removed; they can still be read), `Other folders` and `No repository`. The threads without a
     project are last, in `No project`.
+  - Each project has a circle: the icon of its repository or, without one, the first letter or digit of
+    its name on one of 8 colors, always the same for that project. The icon is a `favicon`, `icon`,
+    `logo`, `app-icon` or `apple-touch-icon` (`svg`, `png`, `webp`, or an `ico` with a PNG inside) in the
+    root, `public`, `static`, `app`, `src/app`, `assets`, `src-tauri/icons` or `.github`. It is read out
+    of the window's thread, once, and again if the folder comes back; never from outside the repository,
+    nor over 2 MB (256 KB an `svg`) or 2048 px. One that cannot be read, or longer than twice its
+    height, is as none. The lists of projects have the circle too.
+  - Around it, a ring has the project's most urgent state in its color, folded or not, and the state is
+    written on the right too. The blue one of a project at work turns, only while it can be seen, and is
+    still with "Reduce motion" on (read at launch and when the window gets the focus). Without anything
+    to say there is no ring, and a folder that is gone has a gray one, dashed.
   - A click on a heading folds it. Folded, it has how many threads there are and their most urgent
     state. Everything is unfolded when the app starts.
   - There is no `Working` here: a reply is in its place, with its state. The pinned threads go first in
@@ -464,7 +475,7 @@ cargo test -p talo-app
 
 They drive `App::update` without a window (`tests/layout.rs` also lays the view out headless, with
 `iced_test`, and `tests/reading.rs` keeps its scroll between messages, with `tests/common/window.rs`), on temporary data folders, with a fake OpenCode server
-(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/choices.rs`, `tests/rename.rs`, `tests/delete.rs`, `tests/projects.rs`, `tests/by_project.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
+(`tests/agent.rs`) or a fake `claude` (`tests/claude.rs`, `tests/live_threads.rs`, `tests/closing.rs`, `tests/sidebar_states.rs`, `tests/requests.rs`, `tests/organize.rs`, `tests/choices.rs`, `tests/rename.rs`, `tests/delete.rs`, `tests/projects.rs`, `tests/by_project.rs`, `tests/project_tile.rs`). They do not depend on which agents are installed (`tests/hermetic.rs`). The
 terminal tests run `/bin/sh` with `HOME=/var/empty`. `tests/bundle_script.rs` runs `scripts/bundle-macos.sh` with a `cargo` that does not build, and
 `tests/menu_bar.rs` presses the keys of the real menu bar, without a window. The native folder and image dialogs, the window and the
 drawing of the terminal are checked by hand.

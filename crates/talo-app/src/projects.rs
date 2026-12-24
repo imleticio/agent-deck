@@ -16,6 +16,7 @@ use crate::by_project::watch;
 use crate::delete_dialog::CANCEL;
 use crate::icons::{Icon, icon};
 use crate::popover::{Key, popover};
+use crate::project_tile::{self, Art, Tile};
 use crate::{
     App, DraftRepository, Message, ProjectEntry, Screen, Sidebar, load_sidebar, medium, off_thread,
     paste_dialog, project_click, repository_label, styles, truncate,
@@ -119,6 +120,8 @@ pub enum Event {
     },
     /// The projects whose folder is not there ([`missing_folders`]).
     Missing(Vec<String>),
+    /// The icon of the repository of a project, if it has one.
+    Icon { project: String, icon: Option<Art> },
 }
 
 /// An option of a menu: its label, a note, and what it does (`None`: nothing).
@@ -136,6 +139,8 @@ pub(crate) struct Projects {
     /// Only the threads of this project are listed.
     filter: Option<String>,
     missing: HashSet<String>,
+    /// The icon of each project whose folder was looked at, or is being looked at, with that folder.
+    icons: HashMap<String, (String, Option<Art>)>,
     /// The project whose removal is asked.
     removing: Option<String>,
     /// Folders being taken and projects being removed.
@@ -384,7 +389,17 @@ impl App {
                     self.selected_project = Some(project);
                 }
             }
-            Event::Missing(missing) => self.projects.missing = missing.into_iter().collect(),
+            Event::Missing(missing) => {
+                self.projects.missing = missing.into_iter().collect();
+                // Looked for again when their folder is back.
+                let missing = &self.projects.missing;
+                self.projects.icons.retain(|project, _| !missing.contains(project));
+            }
+            Event::Icon { project, icon } => {
+                if let Some((_, shown)) = self.projects.icons.get_mut(&project) {
+                    *shown = icon;
+                }
+            }
         }
         Task::none()
     }
@@ -565,6 +580,41 @@ impl App {
         .then(|message| message.map_or_else(Task::none, Task::done))
     }
 
+    /// Looks for the icons of the projects not looked at yet, once for each folder.
+    pub(crate) fn request_icons(&mut self) -> Vec<Task<Message>> {
+        let mut looks = Vec::new();
+        for (project, root) in self.project_folders() {
+            let icons = &mut self.projects.icons;
+            let known = icons.get(&project).is_some_and(|(looked, _)| *looked == root);
+            if known || self.projects.missing.contains(&project) {
+                continue;
+            }
+            icons.insert(project.clone(), (root.clone(), None));
+            let look = off_thread(move || project_tile::find(Path::new(&root)));
+            looks.push(Task::perform(look, move |icon| {
+                let icon = icon.flatten();
+                Message::Projects(Event::Icon { project, icon })
+            }));
+        }
+        looks
+    }
+
+    /// The icon of its repository.
+    pub fn project_icon(&self, project: &str) -> Option<&Art> {
+        self.projects.icons.get(project)?.1.as_ref()
+    }
+
+    /// Its icon, or its letter; gray if its folder is gone.
+    pub(crate) fn project_tile(&self, project: &Project) -> Element<'_, Message> {
+        let (id, name) = (project.id.as_str(), project.name.as_str());
+        let tile = match self.project_icon(id) {
+            _ if self.projects.missing.contains(id) => Tile::Gone { name },
+            Some(icon) => Tile::Icon(icon),
+            None => Tile::Letter { id, name },
+        };
+        project_tile::view(self.palette, self.mode, tile)
+    }
+
     fn choices_of_projects(&self) -> Vec<Choice> {
         let Some(control) = self.project_menu() else {
             return Vec::new();
@@ -641,6 +691,7 @@ impl App {
         self.projects.removed.insert(id.to_owned());
         self.projects.taken.remove(id);
         self.projects.missing.remove(id);
+        self.projects.icons.remove(id);
         self.projects.filter.take_if(|filter| filter == id);
         self.selected_project.take_if(|selected| selected == id);
         let projects = &mut self.sidebar.projects;
@@ -714,11 +765,6 @@ impl App {
             let project = &entry.project;
             let id = project.id.as_str();
             let selected = selected_project == Some(id);
-            let color = if selected {
-                p.sidebar_foreground
-            } else {
-                p.muted_foreground
-            };
             let problem = self.folder_problem(project);
             let chars = title_chars.saturating_sub(problem.map_or(0, |problem| problem.len() + 1));
             let name = text(truncate(&project.name, chars))
@@ -732,7 +778,7 @@ impl App {
             });
             let missing = problem == Some(NOT_FOUND);
             let content = row![
-                icon(Icon::Folder, 14.0, color),
+                self.project_tile(project),
                 container(name).width(Fill).clip(true),
                 note
             ];
@@ -822,7 +868,11 @@ impl App {
                 .color_maybe(quiet.then_some(p.muted_foreground));
             let note = note.map(|note| text(note).size(11).color(p.muted_foreground));
             let check = used.then(|| icon(Icon::Check, 14.0, p.foreground));
-            let content = row![name, space::horizontal(), note, check];
+            // After `All projects`, if it is there.
+            let place = index.checked_sub(usize::from(menu.control == Control::Filter));
+            let project = place.and_then(|place| self.sidebar.projects.get(place));
+            let tile = project.map(|entry| self.project_tile(&entry.project));
+            let content = row![tile, name, space::horizontal(), note, check];
             button(content.spacing(8).align_y(Center).height(Fill))
                 .width(Fill)
                 .height(ITEM)

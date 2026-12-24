@@ -1,5 +1,6 @@
 //! Whether any part of the window can be seen (HU #7): minimized, hidden or wholly covered, what the
-//! repositories have is not looked at. winit knows, but iced does not pass it on.
+//! repositories have is not looked at and nothing moves. winit knows, but iced does not pass it on.
+//! And whether what is seen may move.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -34,6 +35,17 @@ pub(crate) fn install(window: &dyn iced::window::Window) -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn install(_window: &dyn iced::window::Window) -> Result<(), String> {
     Ok(())
+}
+
+/// Whether the system asks for less motion. On the main thread.
+#[cfg(target_os = "macos")]
+pub(crate) fn less_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn less_motion() -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]

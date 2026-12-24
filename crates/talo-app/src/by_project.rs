@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{Column, button, column, container, row, text, tooltip};
+use iced::widget::{Column, button, column, container, row, stack, text, tooltip};
 use iced::{Center, Element, Fill, Padding, Task};
 use talo_core::models::{Conversation, Project};
 use talo_core::services::thread_state::{self, Activity, State};
@@ -15,9 +15,11 @@ use talo_core::worktrees::{self, Head, Worktree};
 
 use crate::icons::{Icon, icon};
 use crate::projects::NOT_FOUND;
-use crate::sidebar::{NO_REPOSITORY, NO_THREADS, ThreadRow, state_view};
+use crate::ring::{self, Ring};
+use crate::sidebar::{NO_REPOSITORY, NO_THREADS, ThreadRow, state_mark, state_view};
 use crate::{
-    App, DraftRepository, Message, medium, off_thread, repository_label, styles, truncate,
+    App, DraftRepository, Message, occlusion, off_thread, repository_label, semibold, styles,
+    truncate,
 };
 
 /// The control that changes between the threads by project and by section.
@@ -43,6 +45,12 @@ const LOOK: Duration = Duration::from_secs(2);
 /// How much each level is to the right of the one above, and the characters that takes.
 const INDENT: f32 = 10.0;
 const INDENT_CHARS: usize = 2;
+
+/// Over each project but the first.
+const BETWEEN: f32 = 10.0;
+
+/// What the circle, its ring and the larger name of a project take, in characters.
+const CIRCLE_CHARS: usize = 7;
 
 /// Something that folds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -83,6 +91,8 @@ pub enum Event {
     },
     /// Whether any part of the window can be seen.
     Visible(bool),
+    /// Whether the system asks for less motion.
+    LessMotion(bool),
 }
 
 #[derive(Debug, Default)]
@@ -100,6 +110,7 @@ pub(crate) struct ByProject {
     changes: HashMap<PathBuf, Option<usize>>,
     folders: Folders,
     out_of_sight: bool,
+    less_motion: bool,
 }
 
 impl ByProject {
@@ -194,7 +205,38 @@ pub fn head_label(head: &Head) -> String {
     }
 }
 
+/// Whether the system asks for less motion, now.
+pub(crate) fn ask_motion(window: iced::window::Id) -> Task<Message> {
+    let asked = iced::window::run(window, |_| occlusion::less_motion());
+    asked.map(|less| Message::ByProject(Event::LessMotion(less)))
+}
+
 impl App {
+    /// The ring of a project of the tree: that its folder is gone goes before what its threads do.
+    pub fn project_ring(&self, branch: &Branch<'_>) -> Ring {
+        let gone = branch
+            .project
+            .and_then(|project| self.folder_problem(project));
+        match branch.urgent() {
+            _ if gone == Some(NOT_FOUND) => Ring::Gone,
+            Some((state, _)) => Ring::State(state),
+            None => Ring::Empty,
+        }
+    }
+
+    /// Its circle in its ring.
+    fn ringed(&self, project: &Project, ring: Ring) -> Element<'_, Message> {
+        let p = self.palette;
+        let color = match ring {
+            Ring::State(state) => state_mark(p, state).map(|(_, color)| color),
+            _ => None,
+        };
+        let color = color.unwrap_or(self.sidebar_surface().text(p.muted_foreground, 0.75));
+        let moves = !self.tree.out_of_sight && !self.tree.less_motion;
+        let circle = container(self.project_tile(project)).center(ring::SIZE);
+        stack![circle, ring::view(ring, color, moves)].into()
+    }
+
     /// Whether the sidebar shows the threads by project, or by section.
     pub fn by_project(&self) -> bool {
         self.chat_background.by_project
@@ -392,6 +434,7 @@ impl App {
                 return self.new_thread_in(project, &worktree);
             }
             Event::Visible(visible) => self.tree.out_of_sight = !visible,
+            Event::LessMotion(less) => self.tree.less_motion = less,
         }
         Task::none()
     }
@@ -450,8 +493,10 @@ impl App {
             let none = text(NO_THREADS).size(12).color(p.muted_foreground);
             tree = tree.push(container(none).padding([6, 8]));
         }
-        for branch in branches {
-            tree = tree.push(self.branch_view(branch, title_chars));
+        for (index, branch) in branches.into_iter().enumerate() {
+            let apart = if index > 0 { BETWEEN } else { 0.0 };
+            let branch = self.branch_view(branch, title_chars);
+            tree = tree.push(container(branch).padding(Padding::ZERO.top(apart)));
         }
         tree.into()
     }
@@ -470,13 +515,17 @@ impl App {
                 path
             })
         });
+        let ring = self.project_ring(&branch);
         let heading = self.heading_view(Line {
             name: project.map_or(NO_PROJECT, |project| &project.name),
-            strong: true,
+            project: project.map(|project| (project, ring)),
             note: project.and_then(|project| self.folder_problem(project)),
             changes: None,
             count: Some(branch.count()),
-            urgent: branch.urgent().filter(|_| branch.folded),
+            // The ring says it with a color, and that is not enough.
+            urgent: branch
+                .urgent()
+                .filter(|_| branch.folded || project.is_some()),
             folded: branch.folded,
             hint,
             node: branch.node.clone(),
@@ -514,7 +563,7 @@ impl App {
             let hint = heading.hint();
             view = view.push(self.heading_view(Line {
                 name: &heading.name,
-                strong: false,
+                project: None,
                 note: None,
                 changes: heading.changes,
                 count: group.folded.then_some(group.count()),
@@ -550,7 +599,7 @@ impl App {
         if !group.settled.is_empty() {
             view = view.push(self.heading_view(Line {
                 name: &format!("Settled {}", group.settled.len()),
-                strong: false,
+                project: None,
                 note: None,
                 changes: None,
                 count: None,
@@ -591,16 +640,23 @@ impl App {
             .map(|it| it.chars().count() + 1)
             .sum::<usize>();
         let after = after + if line.urgent.is_some() { 2 } else { 0 };
+        let after = after
+            + if line.project.is_some() {
+                CIRCLE_CHARS
+            } else {
+                0
+            };
         let name = text(truncate(line.name, line.chars.saturating_sub(after).max(4)));
-        let name = name.size(12).wrapping(text::Wrapping::None);
+        let name = name.wrapping(text::Wrapping::None);
         let gone = line.note == Some(NOT_FOUND);
-        let color = (line.strong && !gone).then_some(p.sidebar_foreground);
-        let name = if line.strong {
-            name.font(medium())
-        } else {
-            name
+        let name = match line.project {
+            Some(_) if gone => name.size(13).font(semibold()),
+            Some(_) => {
+                let name = name.size(13).font(semibold());
+                name.color(p.sidebar_foreground)
+            }
+            None => name.size(12),
         };
-        let name = name.color_maybe(color);
         let arrow = if line.folded {
             Icon::ChevronRight
         } else {
@@ -608,6 +664,8 @@ impl App {
         };
         let content = row![
             icon(arrow, 12.0, p.muted_foreground),
+            line.project
+                .map(|(project, ring)| self.ringed(project, ring)),
             container(name).width(Fill).clip(true),
             line.note.map(|note| small(note.to_owned()).color(quiet)),
             changes.map(|changes| small(changes).color(p.approval)),
@@ -617,7 +675,7 @@ impl App {
         ];
         let heading = button(content.spacing(6).align_y(Center))
             .width(Fill)
-            .padding([5, 6])
+            .padding([if line.project.is_some() { 3 } else { 5 }, 6])
             .style(styles::list_item(p, surface, false))
             .on_press(Message::ByProject(Event::Fold(line.node)));
         let heading: Element<'_, Message> = match line.hint {
@@ -640,8 +698,8 @@ impl App {
 /// What [`App::heading_view`] draws.
 struct Line<'a> {
     name: &'a str,
-    /// It is a project's.
-    strong: bool,
+    /// The one it is the heading of, and its ring.
+    project: Option<(&'a Project, Ring)>,
     note: Option<&'static str>,
     changes: Option<usize>,
     count: Option<usize>,

@@ -52,9 +52,11 @@ mod occlusion;
 pub mod organize;
 pub mod popover;
 pub mod paste_dialog;
+pub mod project_tile;
 pub mod projects;
 pub mod reading;
 pub mod rename;
+pub mod ring;
 pub mod requests;
 pub mod startup;
 mod quit;
@@ -825,11 +827,12 @@ impl App {
             task = Task::batch([task, self.restore_reading()]);
         }
         quit::set_busy(self.is_busy());
-        let haze = self.request_haze();
-        if haze.is_empty() {
+        let mut more = self.request_haze();
+        more.extend(self.request_icons());
+        if more.is_empty() {
             task
         } else {
-            Task::batch(std::iter::once(task).chain(haze))
+            Task::batch(std::iter::once(task).chain(more))
         }
     }
 
@@ -1196,6 +1199,7 @@ impl App {
                 });
                 let scale = Task::batch([
                     iced::window::scale_factor(id).map(Message::ScaleFactor),
+                    by_project::ask_motion(id),
                     quit.discard(),
                 ]);
                 if self.backdrop == glass::Backdrop::Glass {
@@ -1322,7 +1326,13 @@ impl App {
                 );
             }
             Message::Tick(now) => self.now = now,
-            Message::WindowFocused(focused) => self.attention.focus(focused),
+            Message::WindowFocused(focused) => {
+                self.attention.focus(focused);
+                // It may have changed in System Settings.
+                if let Some(id) = self.window_id.filter(|_| focused) {
+                    return by_project::ask_motion(id);
+                }
+            }
             Message::ToggleWorking => self.attention.toggle_working(),
             Message::Organize(event) => return self.organize(event),
             Message::Rename(event) => return self.rename(event),
@@ -3487,6 +3497,13 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
 /// when it was already selected (there is no header for the ones without a project).
 pub fn project_click(project_id: &str, selected_project: Option<&str>) -> Message {
     Message::SelectProject((selected_project != Some(project_id)).then(|| project_id.to_owned()))
+}
+
+fn semibold() -> font::Font {
+    font::Font {
+        weight: font::Weight::Semibold,
+        ..font::Font::DEFAULT
+    }
 }
 
 fn medium() -> font::Font {

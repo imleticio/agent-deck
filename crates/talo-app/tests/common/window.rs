@@ -12,7 +12,7 @@ use iced::keyboard;
 use iced::mouse::{self, ScrollDelta};
 use iced::{Event, Point, Rectangle, Size, Task, Vector};
 use iced_runtime::futures::BoxStream;
-use iced_runtime::user_interface::{Cache, UserInterface};
+use iced_runtime::user_interface::{Cache, State, UserInterface};
 use iced_runtime::{Action, clipboard};
 use iced_test::Selector;
 use iced_test::selector::Bounded;
@@ -235,6 +235,31 @@ impl Window {
         while let Some(message) = self.next(&mut run).await {
             self.send(message).await;
         }
+    }
+
+    /// Whether something moves: a widget asks for another frame at once. A text cursor blinks slower.
+    pub fn moves(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let cache = self.cache.take().expect("one frame at a time");
+        let mut screen =
+            UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+        let (state, _) = screen.update(
+            &[Event::Window(iced::window::Event::RedrawRequested(now))],
+            mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        self.cache = Some(screen.into_cache());
+        let next = match state {
+            State::Updated { redraw_request, .. } => match redraw_request {
+                iced::window::RedrawRequest::NextFrame => Some(Duration::ZERO),
+                iced::window::RedrawRequest::At(at) => Some(at.saturating_duration_since(now)),
+                iced::window::RedrawRequest::Wait => None,
+            },
+            State::Outdated => None,
+        };
+        next.is_some_and(|next| next < Duration::from_millis(100))
     }
 
     /// Presses a key: the widgets get it first, then the app's subscriptions.

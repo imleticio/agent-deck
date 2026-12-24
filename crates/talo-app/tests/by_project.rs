@@ -16,10 +16,12 @@ use iced::futures::{Stream, StreamExt};
 use iced_test::Simulator;
 use talo_app::by_project::{Event, Group, Node, changed, folders, listed};
 use talo_app::projects::{self, missing_folders};
+use talo_app::ring::Ring;
 use talo_app::{App, Message, Screen};
 use talo_core::Core;
 use talo_core::agents::AgentEvent;
 use talo_core::services::agent::AgentNotification;
+use talo_core::services::thread_state::State;
 use tempfile::{TempDir, tempdir};
 
 const SIZE: Size = Size::new(1100.0, 900.0);
@@ -433,6 +435,130 @@ async fn ca3_what_is_folded_says_how_many_and_the_most_urgent() {
     let mut window = Window::open(app, SIZE).await;
     window.press("web").await;
     assert!(window.visible("Pricing").is_some());
+}
+
+/// The rings of the projects, and of the threads without one.
+fn rings(app: &App) -> Vec<Ring> {
+    app.tree()
+        .iter()
+        .map(|branch| app.project_ring(branch))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_ring_of_a_project_has_its_most_urgent_state_folded_or_not() {
+    let (_place, mut app, ids) = example().await;
+    // Nothing to say, and a folder that is gone.
+    assert_eq!(
+        rings(&app),
+        [Ring::Empty, Ring::Empty, Ring::Gone, Ring::Empty]
+    );
+    let id = |app: &App, branch: usize, group: usize| {
+        app.tree()[branch].groups[group].threads[0]
+            .conversation
+            .id
+            .clone()
+    };
+    let (auth, web) = (id(&app, 0, 1), id(&app, 1, 0));
+    open(&mut app, &web).await;
+    drop(start(&mut app, "go"));
+    send(&mut app, Message::NewConversation).await;
+    assert_eq!(rings(&app)[1], Ring::State(State::Working));
+    let ended = Message::Finished {
+        conversation_id: web,
+        error: Some("no".into()),
+    };
+    send(&mut app, ended).await;
+    open(&mut app, &auth).await;
+    drop(start(&mut app, "go"));
+    let states = [Ring::State(State::Working), Ring::State(State::Failed)];
+    assert_eq!(rings(&app)[..2], states);
+
+    // Its color is never alone: the state is written in the heading too, also unfolded.
+    let failed = |window: &mut Window| window.count("Failed");
+    let mut window = Window::open(app, SIZE).await;
+    assert_eq!(failed(&mut window), 2, "the project and its thread");
+    window
+        .send(Message::ByProject(Event::Fold(Node::Project(
+            ids[1].clone(),
+        ))))
+        .await;
+    assert_eq!(failed(&mut window), 1);
+    assert_eq!(rings(&window.app)[..2], states);
+
+    // Who waits for me goes before who works.
+    let approval = AgentEvent::Approval {
+        id: "a".into(),
+        title: "Run this command?".into(),
+        detail: "ls".into(),
+        subagent: None,
+    };
+    for (number, event) in [(1, AgentEvent::Started), (2, approval)] {
+        let notification = AgentNotification {
+            conversation_id: auth.clone(),
+            message_id: "r".into(),
+            part_id: None,
+            number,
+            event,
+        };
+        window.send(Message::Agent(notification)).await;
+    }
+    assert_eq!(rings(&window.app)[0], Ring::State(State::Approval));
+}
+
+#[tokio::test]
+async fn the_ring_turns_only_while_a_project_at_work_can_be_seen() {
+    let (_place, app, ids) = example().await;
+    let mut window = Window::open(app, SIZE).await;
+    assert!(!window.moves(), "nothing works");
+    let thread = window.app.tree()[0].groups[0].threads[0]
+        .conversation
+        .id
+        .clone();
+    open(&mut window.app, &thread).await;
+    drop(start(&mut window.app, "go"));
+    assert!(window.moves());
+    window
+        .send(Message::ByProject(Event::Fold(Node::Project(
+            ids[0].clone(),
+        ))))
+        .await;
+    assert!(window.moves(), "folded, it is seen too");
+
+    for (stops, goes_on) in [
+        (Event::Visible(false), Event::Visible(true)),
+        (Event::LessMotion(true), Event::LessMotion(false)),
+        (Event::ToggleView, Event::ToggleView),
+    ] {
+        let told = format!("{stops:?}");
+        window.send(Message::ByProject(stops)).await;
+        assert!(!window.moves(), "{told}");
+        window.send(Message::ByProject(goes_on)).await;
+        assert!(window.moves(), "{told}");
+    }
+
+    // Scrolled out of sight.
+    window
+        .send(Message::ByProject(Event::Fold(Node::Project(
+            ids[0].clone(),
+        ))))
+        .await;
+    window.resize(Size::new(1100.0, 300.0)).await;
+    assert!(window.moves());
+    window
+        .wheel_at(iced::Point::new(100.0, 180.0), -2000.0)
+        .await;
+    assert!(!window.moves());
+
+    let ended = Message::Finished {
+        conversation_id: thread,
+        error: None,
+    };
+    window.send(ended).await;
+    window
+        .wheel_at(iced::Point::new(100.0, 180.0), 2000.0)
+        .await;
+    assert!(!window.moves(), "it ended");
 }
 
 #[tokio::test]
