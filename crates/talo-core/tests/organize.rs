@@ -11,7 +11,7 @@ use talo_core::services::thread_state::timestamp;
 use tempfile::tempdir;
 
 /// The schema version of this application.
-const SCHEMA: u32 = 10;
+const SCHEMA: u32 = 11;
 
 const VERSION_6: [&str; 6] = [
     include_str!("../src/database/migrations/001_core.sql"),

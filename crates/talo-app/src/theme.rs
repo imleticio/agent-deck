@@ -36,8 +36,6 @@ pub struct Palette {
     pub working: Color,
     pub done: Color,
     pub failed: Color,
-    /// How much of its state color fills a tag ([`crate::styles::tag`]).
-    pub tag_fill: f32,
 }
 
 /// The accent, in both palettes: 5.7:1 against white.
@@ -69,7 +67,6 @@ pub const LIGHT: Palette = Palette {
     working: Color::from_rgb8(0x14, 0x47, 0xe6),
     done: Color::from_rgb8(0x00, 0x7a, 0x55),
     failed: Color::from_rgb8(0xc1, 0x00, 0x07),
-    tag_fill: 0.08,
 };
 
 pub const DARK: Palette = Palette {
@@ -95,7 +92,6 @@ pub const DARK: Palette = Palette {
     working: Color::from_rgb8(0x51, 0xa2, 0xff),
     done: Color::from_rgb8(0x00, 0xd4, 0x92),
     failed: Color::from_rgb8(0xff, 0x64, 0x67),
-    tag_fill: 0.16,
 };
 
 /// Buttons, rows and fields.

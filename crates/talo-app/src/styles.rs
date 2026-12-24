@@ -127,20 +127,6 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A state tag on `surface` (`Approval`): `color`'s text on a faint fill of the same color.
-pub fn tag(
-    p: &'static Palette,
-    surface: Surface,
-    color: Color,
-) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        text_color: Some(color),
-        background: Some(surface.mix(color, p.tag_fill).into()),
-        border: border::rounded(RADIUS_SM),
-        ..container::Style::default()
-    }
-}
-
 /// The card of a request over the message field: a border of its state's `color` on a faint fill of
 /// it.
 pub fn request(p: &'static Palette, color: Color) -> impl Fn(&Theme) -> container::Style {
@@ -524,20 +510,13 @@ pub fn composer_card(
     }
 }
 
-/// My message: `secondary` at 78 %, a `foreground` 9 % border, radius `2xl`.
+/// My message: `secondary` at 78 %, radius `2xl`.
 pub fn bubble(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
         background: Some(mix(p.background, p.secondary, 0.78).into()),
-        border: border::rounded(RADIUS_2XL)
-            .width(1)
-            .color(mix(p.background, p.foreground, 0.09)),
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.16),
-            offset: iced::Vector::new(0.0, 2.0),
-            blur_radius: 8.0,
-        },
-        snap: true,
+        border: border::rounded(RADIUS_2XL),
+        ..container::Style::default()
     }
 }
 

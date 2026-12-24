@@ -34,6 +34,7 @@ fn as_talo(talo: &Path) {
              ALTER TABLE conversations DROP COLUMN chosen_model_id;
              ALTER TABLE conversations DROP COLUMN chosen_effort;
              ALTER TABLE conversations DROP COLUMN permission_level;
+             ALTER TABLE messages DROP COLUMN model_id;
              DROP TABLE turn_requests;
              DROP TABLE turn_items;
              DROP TABLE turns;

@@ -34,6 +34,7 @@ fn message(sequence: i64, role: MessageRole, content: &str, status: MessageStatu
         role,
         content: content.into(),
         status,
+        model_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     }

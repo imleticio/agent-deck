@@ -579,7 +579,7 @@ async fn saves_actual_default_and_changed_response_model_without_guessing_missin
     let db = Database::initialize(dir.path()).unwrap();
     let conversation = persistence::create_conversation(&db, None, "Models".into()).unwrap();
     let other = persistence::create_conversation(&db, None, "Other".into()).unwrap();
-    db.set_conversation_model(&other.id, Some(&("existing".into(), "existing".into())))
+    db.set_answering_model(&other.id, "", Some(&("existing".into(), "existing".into())))
         .unwrap();
     let connection = rusqlite::Connection::open(dir.path().join("talo.db")).unwrap();
     connection

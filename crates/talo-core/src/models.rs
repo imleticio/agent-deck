@@ -118,6 +118,8 @@ pub struct Message {
     pub role: MessageRole,
     pub content: String,
     pub status: MessageStatus,
+    /// The model that wrote it, as its agent names it; `None`: not a reply, or not known.
+    pub model_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

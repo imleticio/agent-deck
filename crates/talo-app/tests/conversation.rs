@@ -136,6 +136,7 @@ fn message(sequence: i64, role: MessageRole, content: &str) -> ChatMessage {
         role,
         content: content.into(),
         status: MessageStatus::Completed,
+        model_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     }

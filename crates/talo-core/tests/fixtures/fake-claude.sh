@@ -65,7 +65,7 @@ esac
 say "$prompt" >>"$here/prompts"
 case "$prompt" in *muere*) echo "se rompió algo" >&2; exit 3 ;; esac
 touch "$here/session-$session"
-say '{"type":"system","subtype":"init","model":"claude-opus-5-5"}'
+say '{"type":"system","subtype":"init","model":"'$(cat "$here/model" 2>/dev/null || echo claude-opus-5-5)'"}'
 
 # A command that does not listen to a polite stop, and keeps the output open.
 case "$prompt" in *terco*)

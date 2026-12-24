@@ -13,6 +13,7 @@ use iced::futures::StreamExt;
 use iced::futures::stream::BoxStream;
 use iced::{Size, Task};
 use iced_test::Simulator;
+use talo_app::icons::Icon;
 use talo_app::sidebar::{NO_THREADS, ThreadRow};
 use talo_app::{App, Message, load_sidebar};
 use talo_core::Core;
@@ -208,6 +209,27 @@ async fn ca1_to_ca6_the_issues_example_and_its_flow() {
     send(&mut app, Message::Tick(SystemTime::now())).await;
     open(&mut app, &ids[3]).await;
     assert_eq!(label(&app, "Rewrite the install guide"), "now");
+}
+
+#[tokio::test]
+async fn a_row_has_the_state_next_to_the_title_and_the_agents_logo_under_it() {
+    let (_dir, app, ids) = example().await;
+    let mut window = Window::open(app, Size::new(1100.0, 700.0)).await;
+    let mut api = Run::start(&mut window.app, &ids[0]).await;
+    api.asks(&mut window.app, "ls").await;
+    // Its title is only in the sidebar.
+    open(&mut window.app, &ids[1]).await;
+    let title = window.app.threads().active[0].conversation.title.clone();
+    let title = window.visible(title.as_str()).expect("the title");
+    let state = window.visible("Approval").expect("the state");
+    let place = window.visible("api · fix-auth").expect("the place");
+    assert!((title.center_y() - state.center_y()).abs() < 1.0, "{title:?} {state:?}");
+    assert!(title.x + title.width <= state.x, "{title:?} {state:?}");
+    assert_eq!(place.x, title.x);
+    assert!(place.y >= title.y + title.height, "{place:?} {title:?}");
+    assert_eq!(window.app.agent_mark(Some("claude")), Some(Icon::Claude));
+    assert_eq!(window.app.agent_mark(Some("opencode")), Some(Icon::OpenCode));
+    assert_eq!(window.app.agent_mark(None), Some(Icon::Claude));
 }
 
 #[tokio::test]

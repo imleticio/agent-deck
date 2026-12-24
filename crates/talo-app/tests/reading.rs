@@ -74,6 +74,7 @@ async fn thread_with(
             role,
             content,
             status,
+            model_id: None,
             created_at: String::new(),
             updated_at: String::new(),
         })

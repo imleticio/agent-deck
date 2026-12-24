@@ -8,7 +8,8 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Task};
 use talo_core::Core;
-use talo_core::agents::claude;
+use talo_core::agents::{claude, opencode};
+use talo_core::models::Message as ChatMessage;
 use talo_core::agents::{AgentModel, AgentModelChoice, PermissionLevel};
 
 use crate::effort_bar::effort_bar;
@@ -168,6 +169,31 @@ pub fn effort_name(level: &str) -> &str {
     }
 }
 
+/// The name of a model of Claude from its id, as in its list: `claude-opus-5-5` is `Opus 5.5`. Any
+/// other id, as it is.
+pub fn model_name(id: &str) -> String {
+    let known = || {
+        let parts = id.strip_prefix("claude-")?.split('[').next()?.split('-');
+        let (mut family, mut version) = (None, Vec::new());
+        for part in parts {
+            if part.is_empty() || !part.chars().all(|char| char.is_ascii_alphanumeric()) {
+                return None;
+            }
+            match part.parse::<u32>() {
+                // The day it came out.
+                Ok(_) if part.len() == 8 => {}
+                Ok(_) => version.push(part),
+                Err(_) if family.is_none() => family = Some(part),
+                Err(_) => return None,
+            }
+        }
+        let family = family.filter(|_| !version.is_empty())?;
+        let (first, rest) = family.split_at(1);
+        Some(format!("{}{rest} {}", first.to_uppercase(), version.join(".")))
+    };
+    known().unwrap_or_else(|| id.to_owned())
+}
+
 impl App {
     /// The agent of what is open, as talo-core takes it.
     fn agent_id(&self) -> Option<&str> {
@@ -230,17 +256,50 @@ impl App {
         })
     }
 
-    /// The mark of the agent whose models these are, next to each; `None` if it has none.
+    /// Who wrote a reply of what is open: its model, or its agent if that is not known.
+    pub fn writer(&self, message: &ChatMessage) -> String {
+        let agent = || self.core.as_ref().map(|core| core.agents().name_of(self.agent_id()));
+        match &message.model_id {
+            Some(id) => model_name(id),
+            None => agent().unwrap_or_default().to_owned(),
+        }
+    }
+
+    /// Over a reply: the mark of its agent and [`App::writer`].
+    pub(crate) fn writer_view(&self, message: &ChatMessage) -> Element<'_, Message> {
+        let name = text(self.writer(message)).size(12).color(self.palette.muted_foreground);
+        container(row![self.mark_view(), name].spacing(6).align_y(Center))
+            .id("writer")
+            .into()
+    }
+
+    /// The mark of the agent of what is open, next to its models and its replies; `None` if it has
+    /// none.
     pub fn model_mark(&self) -> Option<Icon> {
-        let agents = self.core.as_ref()?.agents();
-        match agents.id_of(self.agent_id()) {
+        self.agent_mark(self.agent_id())
+    }
+
+    /// The mark of an agent; a thread without one starts with the agent of new threads.
+    pub fn agent_mark(&self, agent: Option<&str>) -> Option<Icon> {
+        match self.core.as_ref()?.agents().id_of(agent) {
             claude::PROVIDER => Some(Icon::Claude),
+            opencode::PROVIDER => Some(Icon::OpenCode),
             _ => None,
         }
     }
 
     fn mark_view(&self) -> Option<Element<'_, Message>> {
-        self.model_mark().map(|mark| icon(mark, 14.0, theme::CLAUDE))
+        self.agent_mark_view(self.agent_id())
+    }
+
+    pub(crate) fn agent_mark_view<'a>(&self, agent: Option<&str>) -> Option<Element<'a, Message>> {
+        self.agent_mark(agent).map(|mark| {
+            let color = match mark {
+                Icon::Claude => theme::CLAUDE,
+                _ => self.palette.muted_foreground,
+            };
+            icon(mark, 14.0, color)
+        })
     }
 
     /// `Default effort`, or the chosen level; `None` if the model has none.
@@ -627,14 +686,16 @@ impl App {
         }))
     }
 
-    /// The controls, at the bottom left of the message field.
-    pub(crate) fn choices_view(&self) -> Element<'_, Message> {
-        let model = self.model_label().map(|label| (Control::Model, label));
-        let level = self.permission().map(|level| (Control::Permission, level.to_string()));
-        let controls = model.into_iter().chain(level);
-        row(controls.map(|(control, label)| self.control_view(control, label)))
-            .spacing(4)
-            .into()
+    /// The control of the model and its effort, next to the button that sends.
+    pub(crate) fn model_view(&self) -> Option<Element<'_, Message>> {
+        let label = self.model_label()?;
+        Some(self.control_view(Control::Model, label))
+    }
+
+    /// The control of the permission level, at the bottom left of the message field.
+    pub(crate) fn level_view(&self) -> Option<Element<'_, Message>> {
+        let level = self.permission()?;
+        Some(self.control_view(Control::Permission, level.to_string()))
     }
 
     fn control_view(&self, control: Control, label: String) -> Element<'_, Message> {
@@ -642,6 +703,10 @@ impl App {
         // It can do harm without a word, so it is always in sight.
         let warns = control == Control::Permission
             && self.permission() == Some(PermissionLevel::FullAccess);
+        let color = match control {
+            Control::Model => Some(p.foreground),
+            Control::Permission => warns.then_some(p.approval),
+        };
         let mark = (control == Control::Model).then(|| self.mark_view()).flatten();
         // Only a level that was chosen: the model's own needs no words.
         let chosen = self.model().is_some_and(|choice| choice.variant.is_some());
@@ -654,7 +719,7 @@ impl App {
             text(label)
                 .size(12)
                 .wrapping(text::Wrapping::None)
-                .color_maybe(warns.then_some(p.approval)),
+                .color_maybe(color),
             effort,
             icon(Icon::ChevronDown, 12.0, p.muted_foreground),
         ]
