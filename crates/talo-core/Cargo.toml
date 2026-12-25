@@ -21,6 +21,8 @@ serde_json = "1"
 futures-util = "0.3"
 async-trait = "0.1"
 percent-encoding = "2"
+# The images of a message, as Claude Code takes them (HU #48).
+base64 = "0.22"
 async-stream = "0.3"
 dirs = "6"
 # Starts the shell asked for its PATH, and ends it with all it started (HU #37).
@@ -31,3 +33,4 @@ tempfile = "3"
 # "test-util": the time of a test stands still.
 tokio = { version = "1", features = ["test-util"] }
 axum = "0.8"
+base64 = "0.22"

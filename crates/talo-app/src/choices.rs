@@ -201,7 +201,7 @@ pub fn model_name(id: &str) -> String {
 
 impl App {
     /// The agent of what is open, as talo-core takes it.
-    fn agent_id(&self) -> Option<&str> {
+    pub(crate) fn agent_id(&self) -> Option<&str> {
         self.chat.as_ref()?.conversation.agent_id.as_deref()
     }
 

@@ -756,6 +756,31 @@ pub fn preview(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// The place of a thumbnail: `foreground` at 5 %, radius 8.
+pub fn picture(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(mix(p.background, p.foreground, 0.05).into()),
+        border: border::rounded(RADIUS),
+        ..container::Style::default()
+    }
+}
+
+/// The `×` over a thumbnail: dark in both themes, to be seen on any image.
+pub fn remove_image() -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: Some(Background::Color(match status {
+            button::Status::Hovered | button::Status::Pressed => Color::BLACK,
+            button::Status::Active | button::Status::Disabled => {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.65)
+            }
+        })),
+        text_color: Color::WHITE,
+        border: border::rounded(9),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 /// A line of the diff that was added or removed: a wash of its `color`.
 pub fn line_wash(p: &Palette, color: Color) -> Color {
     mix(p.background, color, 0.13)

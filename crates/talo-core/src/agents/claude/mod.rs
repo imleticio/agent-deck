@@ -30,6 +30,7 @@ use crate::agents::{
     AgentUpdate, Answer, EventStream, PermissionLevel, PromptAttachments,
 };
 use crate::errors::{AppError, AppResult};
+use crate::services::images::Image;
 use crate::search_path;
 use processes::Tree;
 use protocol::{Output, Translator};
@@ -134,6 +135,7 @@ struct Turn {
     /// Every update of a turn belongs to one reply.
     reply: String,
     content: String,
+    images: Vec<Image>,
     model: Option<AgentModelChoice>,
     permission: PermissionLevel,
     side: bool,
@@ -220,6 +222,10 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn picks_models(&self) -> bool {
+        true
+    }
+
+    fn takes_images(&self) -> bool {
         true
     }
 
@@ -338,6 +344,7 @@ impl AgentAdapter for ClaudeAdapter {
             session: session.to_owned(),
             reply: uuid::Uuid::new_v4().to_string(),
             content: content.to_owned(),
+            images: attachments.images.clone(),
             model: model.cloned(),
             permission: attachments.permission,
             side: attachments.side,
@@ -554,7 +561,7 @@ impl Turn {
         if self.permission == PermissionLevel::FullAccess {
             write(&mut stdin, &protocol::settings()).await;
         }
-        write(&mut stdin, &protocol::user(&self.content)).await;
+        write(&mut stdin, &protocol::user(&self.content, &self.images)).await;
         while ending.is_none() {
             let line = tokio::select! {
                 line = lines.next_line() => match line {

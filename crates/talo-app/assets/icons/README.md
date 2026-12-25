@@ -19,6 +19,7 @@ latest`, the threads' states, the agent's work and Claude's mark.
 | `bot.svg`, `list-checks.svg` | Lucide | a subagent, the agent's tasks |
 | `pin.svg` | Lucide | a pinned thread, by project |
 | `plus.svg` | Lucide | a new thread in a project |
+| `image.svg` | Lucide | attach images |
 | `square-menu.svg` | Lucide | the card with the details of a thread |
 | `panel-bottom.svg` | Lucide | the terminal under the chat |
 | `panel-right.svg` | Lucide | the side panel |

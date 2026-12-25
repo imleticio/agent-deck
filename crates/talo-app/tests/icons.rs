@@ -35,6 +35,7 @@ fn every_variant() -> Vec<Icon> {
         Icon::GitHub,
         Icon::Pin,
         Icon::Plus,
+        Icon::Image,
         Icon::Details,
         Icon::PanelBottom,
         Icon::PanelRight,
@@ -95,6 +96,7 @@ fn every_variant() -> Vec<Icon> {
             | Icon::GitHub
             | Icon::Pin
             | Icon::Plus
+            | Icon::Image
             | Icon::Details
             | Icon::PanelBottom
             | Icon::PanelRight

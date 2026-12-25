@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::errors::{AppError, AppResult};
+use crate::services::images::valid_image;
 
 const MAX_IMAGE_SIZE: u64 = 25 * 1024 * 1024;
 
@@ -52,16 +53,6 @@ pub fn save(data_dir: &Path, source: &Path) -> AppResult<String> {
         return Err(storage_error(error));
     }
     Ok(destination.to_string_lossy().into_owned())
-}
-
-fn valid_image(extension: &str, bytes: &[u8]) -> bool {
-    match extension {
-        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-        _ => false,
-    }
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AppError {

@@ -2,6 +2,7 @@ use std::path::{Component, Path};
 
 use crate::agents::{AgentSkill, PermissionLevel, PromptAttachments, PromptContext};
 use crate::errors::{AppError, AppResult};
+use crate::services::images::{MAX_IMAGES, too_many};
 
 pub fn workspace_directory(directory: &str) -> AppResult<String> {
     let path = Path::new(directory);
@@ -62,7 +63,11 @@ pub fn prepare(context: PromptContext, skills: Vec<AgentSkill>) -> AppResult<Pro
             "Too many references in one message.",
         ));
     }
+    if context.images.len() > MAX_IMAGES {
+        return Err(AppError::new("validation", too_many()));
+    }
     let mut attachments = PromptAttachments {
+        images: context.images,
         directory: context.directory.clone(),
         permission: context.permission.unwrap_or(PermissionLevel::AskFirst),
         ..PromptAttachments::default()
@@ -127,6 +132,7 @@ mod tests {
             directory: Some(root),
             files: vec!["chat view.ts".into(), "chat view.ts".into()],
             skills: vec!["review".into(), "review".into()],
+            images: Vec::new(),
             permission: None,
         };
         let attachments = prepare(
@@ -156,6 +162,7 @@ mod tests {
             prepare(
                 PromptContext {
                     skills: vec!["missing".into()],
+                    images: Vec::new(),
                     ..Default::default()
                 },
                 vec![]

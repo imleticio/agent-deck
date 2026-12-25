@@ -16,6 +16,7 @@ use crate::agents::{
 use crate::database::{Database, ExternalSession};
 use crate::errors::{AppError, AppResult};
 use crate::models::{Message, MessageRole, MessageStatus};
+use crate::services::images::{self, Image};
 use crate::services::persistence;
 use crate::services::prompt_context;
 use crate::services::saved_turns::{self, Record};
@@ -254,9 +255,13 @@ impl AgentService {
             .iter()
             .map(|turn| turn.message_id.clone())
             .collect();
-        let stored = self
-            .storage(move |db| db.turns(&conversation_id, &known))
+        let (stored, images) = self
+            .storage(move |db| {
+                let images = images::of(db.directory(), &conversation_id);
+                Ok((db.turns(&conversation_id, &known)?, images))
+            })
             .await?;
+        thread.images = images;
         let mut turns = Vec::new();
         for turn in stored {
             // One without its message started after they were read.
@@ -295,6 +300,11 @@ impl AgentService {
     /// As [`AgentService::name_of`], whether its threads can choose their model.
     pub fn picks_models(&self, agent_id: Option<&str>) -> bool {
         self.agent_of(agent_id).picks_models()
+    }
+
+    /// As [`AgentService::name_of`], whether its models see images.
+    pub fn takes_images(&self, agent_id: Option<&str>) -> bool {
+        self.agent_of(agent_id).takes_images()
     }
 
     /// As [`AgentService::name_of`], the permission levels it can enforce.
@@ -354,8 +364,12 @@ impl AgentService {
         if runs.contains_key(&conversation_id) {
             return Err(AppError::new("busy", "Thread already has an active run"));
         }
-        self.storage(move |db| persistence::delete_conversation(&db, conversation_id))
-            .await
+        self.storage(move |db| {
+            persistence::delete_conversation(&db, conversation_id.clone())?;
+            images::delete(db.directory(), &conversation_id);
+            Ok(())
+        })
+        .await
     }
 
     /// The conversation's session and its agent.
@@ -490,6 +504,8 @@ impl AgentService {
         if content.trim().is_empty() || content.contains('\0') {
             return Err(AppError::new("validation", "Invalid message content"));
         }
+        let images = context.as_ref().map(|context| context.images.clone());
+        let images = images.unwrap_or_default();
         let started = SystemTime::now();
         let _sending = self.sending.read().await;
         let checked = tokio::select! {
@@ -505,10 +521,17 @@ impl AgentService {
         } = match checked {
             Some(Err(error)) if !self.is_closing() => return Err(error),
             Some(Ok(checked)) => checked,
-            _ => return Err(self.keep(&conversation_id, content).await),
+            _ => return Err(self.keep(&conversation_id, content, &images).await),
         };
         let run = self
-            .begin(&conversation_id, &content, agent, session, started, &emit)
+            .begin(
+                &conversation_id,
+                (&content, &images),
+                agent,
+                session,
+                started,
+                &emit,
+            )
             .await?;
         // The stream is subscribed before prompting so even very fast responses are observed.
         let sent = tokio::select! {
@@ -590,6 +613,9 @@ impl AgentService {
             result => result?,
         };
         let mut context = context.unwrap_or_default();
+        if !context.images.is_empty() && !adapter.takes_images() {
+            return Err(AppError::new("validation", images::UNSUPPORTED));
+        }
         let id = conversation_id.to_owned();
         let side = self.storage(move |db| db.side_of(&id)).await?.is_some();
         if side {
@@ -648,17 +674,28 @@ impl AgentService {
         })
     }
 
-    /// Saves a message with its empty reply.
-    async fn create_turn(&self, conversation_id: &str, content: &str) -> AppResult<Message> {
+    /// Saves a message and its images with its empty reply.
+    async fn create_turn(
+        &self,
+        conversation_id: &str,
+        content: &str,
+        images: &[Image],
+    ) -> AppResult<Message> {
         let (id, content) = (conversation_id.to_owned(), content.to_owned());
+        let images = images.to_vec();
         self.storage(move |db| {
-            persistence::create_message(
+            // First: a message is not saved without its images.
+            let staged = images::stage(db.directory(), &id, &images)?;
+            let message = persistence::create_message(
                 &db,
                 id.clone(),
                 MessageRole::User,
                 content,
                 MessageStatus::Completed,
             )?;
+            if let Some(staged) = staged {
+                staged.give(&message.id)?;
+            }
             persistence::create_message(
                 &db,
                 id,
@@ -672,10 +709,10 @@ impl AgentService {
 
     /// Keeps a message that the agent will not have because the app closes, with its reply as
     /// interrupted. Gives the error of its run.
-    async fn keep(&self, conversation_id: &str, content: String) -> AppError {
+    async fn keep(&self, conversation_id: &str, content: String, images: &[Image]) -> AppError {
         let _starting = self.starting.lock().await;
         let kept = async {
-            let reply = self.create_turn(conversation_id, &content).await?;
+            let reply = self.create_turn(conversation_id, &content, images).await?;
             self.storage(move |db| {
                 persistence::update_message(
                     &db,
@@ -696,7 +733,7 @@ impl AgentService {
     async fn begin(
         &self,
         conversation_id: &str,
-        content: &str,
+        (content, images): (&str, &[Image]),
         agent: Arc<dyn AgentAdapter>,
         session: String,
         started: SystemTime,
@@ -708,10 +745,10 @@ impl AgentService {
         }
         // Checked with the lock: the closing stops the runs that are there when it takes it.
         if self.is_closing() {
-            return Err(self.keep(conversation_id, content.to_owned()).await);
+            return Err(self.keep(conversation_id, content.to_owned(), images).await);
         }
         let _starting = self.starting.lock().await;
-        let draft = self.create_turn(conversation_id, content).await?;
+        let draft = self.create_turn(conversation_id, content, images).await?;
         let record = Record::new(conversation_id.to_owned(), draft.id.clone(), started);
         let run = Arc::new(ActiveRun {
             message_id: draft.id,
