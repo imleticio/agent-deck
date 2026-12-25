@@ -17,6 +17,7 @@ Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`; whole suite `
 - **S10 Side chat.** A second chat beside the thread, that knows what was said in it and changes nothing in it.
 - **S11 Details card.** Over the chat, as in the first image: the computer's name; `Current checkout` with its menu; `Open in VS Code` with the other editors found; `Add project script` and the scripts; a line; the branch with its menu; `Changes vs. origin/main` with `+2072 −132`, which opens the diff.
 - **S12 Motion.** Everything opens, closes and changes with motion, stops with Reduce Motion or when the window cannot be seen, and nothing jumps.
+- **S13 Subagents.** As in the user's third image: a tab of the panel for a subagent or a workflow of the thread, with its state, how long it has worked and a stop button; for a workflow, its phases and its agents, each with its state and time; and inside one of them, what it says and does, live. Opened from its row in the thread.
 
 Assumptions (not said by the user): the keys above are the image's; the chevron of Browser lists local servers; the side chat forks the agent's session; a new worktree from the card is issue #8, and several terminals at the bottom issue #46.
 
@@ -29,6 +30,7 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - T5 (S8, S9) pull request and linked items. Delegated, idem.
 - T6 (S10) side chat. Delegated, idem.
 - T7 (S11) details card. Delegated, idem.
+- T9 (S13) subagents. After T6 is merged: both change the Claude adapter. Its issue on GitHub waits for the user's OK.
 - T8 (all) integration, whole suite, review, README.
 
 ## Log
@@ -37,3 +39,4 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - **L2**: the working tree of `main` had the motion work, installed and not committed, waiting for the user's OK. It is copied here as the first commit, local only; `main` was not touched.
 - L3 (2026-12-25) T1 done. Migration 013 (scripts, links, `side_of`) goes with it, so that the parallel units share it: an app from before does not open the database after it. Checks: `cargo test --workspace`, all pass; clippy only says that the stubs of T2 to T7 are not used yet.
 - L4 (2026-12-25) T2 to T7 started: a writer each, in worktrees `talo-sp-{diff,files,browser,github,side-chat,details}` with branches `feat/side-panel-*` from fbed41a, merged here at the end.
+- **L5** (2026-12-25, the user, verbatim, with an image of T3 Code's panel showing a workflow and its six agents): "tengo una duda en que hu tnemos esto de la derecha de los sub agentes ? por que me gustaria implemetnarlo". No issue has it: #30 CA8 (closed) is only a row per subagent with its state. Claude Code 2.1.358 offers `--forward-subagent-text` and sends `parent_tool_use_id`; to prove with recorded traffic: what it tells of a workflow's agents, and whether work in the background goes on after the turn's result in `--print`.
