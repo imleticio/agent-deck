@@ -19,7 +19,7 @@ pub async fn name() -> String {
 }
 
 async fn given() -> Option<String> {
-    let mut command = search_path::command("scutil").await;
+    let mut command = search_path::system_command("scutil").await;
     command.args(["--get", "ComputerName"]).stdin(Stdio::null()).kill_on_drop(true);
     let output = tokio::time::timeout(LIMIT, command.output()).await.ok()?.ok()?;
     let name = String::from_utf8(output.stdout).ok()?.trim().to_owned();

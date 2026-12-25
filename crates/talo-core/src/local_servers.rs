@@ -47,7 +47,7 @@ pub async fn local_servers() -> AppResult<Vec<LocalServer>> {
     let failed = |reason: String| AppError::new("local_servers", reason);
     // SAFETY: a plain call that always works.
     let user = unsafe { libc::getuid() }.to_string();
-    let mut command = search_path::command("lsof").await;
+    let mut command = search_path::system_command("lsof").await;
     command
         // -a: of this user and also listening. +c0: the whole name of the program.
         .args(["-nPw", "+c0", "-a", "-u", &user, "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
