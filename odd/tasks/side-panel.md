@@ -25,10 +25,10 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 ## Tasks
 
 - T1 (S1, S2, S3, S6, S12) shell of the panel, launcher, terminal tabs, motion, preferences. Inline. Done: see the commit of the panel's shell.
-- T2 (S4) diff. Delegated: parallel units with their own files.
+- T2 (S4) diff. Delegated: parallel units with their own files. Done, merged in d5e225b.
 - T3 (S5) files. Delegated, idem.
 - T4 (S7) browser. Delegated, idem.
-- T5 (S8, S9) pull request and linked items. Delegated, idem.
+- T5 (S8, S9) pull request and linked items. Delegated, idem. Done, merged in 9d7a8ca.
 - T6 (S10) side chat. Delegated, idem.
 - T7 (S11) details card. Delegated, idem.
 - T9 (S13) subagents. After T6 is merged: both change the Claude adapter.
@@ -44,3 +44,4 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - **L5** (2026-12-25, the user, verbatim, with an image of T3 Code's panel showing a workflow and its six agents): "tengo una duda en que hu tnemos esto de la derecha de los sub agentes ? por que me gustaria implemetnarlo". No issue has it: #30 CA8 (closed) is only a row per subagent with its state. Claude Code 2.1.358 offers `--forward-subagent-text` and sends `parent_tool_use_id`; to prove with recorded traffic: what it tells of a workflow's agents, and whether work in the background goes on after the turn's result in `--print`.
 - **L6** (2026-12-25, the user, verbatim): "crea la hu". Issue #76 created; its three open questions are answered with recorded traffic before T9 starts.
 - **L7** (2026-12-25, the user, verbatim, with an image of that row: `feat/github` with a chevron at the left, GitHub's mark and `Talo` at the right): "por que en estos cambios quiero que vayan tambien esto [image] que la rama este del leado izquierdo y no en el medio y en lado derecho este el logo de github con el nombre del repo". Assumptions: the name is that of the `origin` remote on GitHub, and that of the folder, with its icon, when there is none; in the new thread the repository can still be chosen and removed; the folder's path is seen by resting the pointer on the name.
+- L8 (2026-12-25) T2 and T5 merged: their tests pass together (talo-core 49, talo-app 60). The whole suite and the review wait for the rest.
