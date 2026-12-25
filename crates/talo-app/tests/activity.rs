@@ -488,6 +488,45 @@ async fn ca4_the_time_advances_with_each_second_and_only_while_it_runs() {
 }
 
 #[tokio::test]
+async fn a_reply_that_says_nothing_yet_has_dots_until_it_does() {
+    let mut run = run("corre").await;
+    assert!(run.window.visible(id("silent")).is_some());
+    assert!(run.window.moves());
+    run.until("Tool").await;
+    assert!(run.window.visible(id("silent")).is_none());
+    assert!(run.window.moves(), "it still works");
+
+    run.window.send(Message::Stop).await;
+    run.end().await;
+    assert!(run.window.visible(id("silent")).is_none());
+}
+
+#[tokio::test]
+async fn a_message_comes_in_with_more_frames_and_then_they_stop() {
+    // As if no time had passed since it was sent.
+    let sent = std::time::Instant::now();
+    let mut run = run("corre").await;
+    let next = run.window.next_frame(sent).unwrap();
+    assert_eq!(next - sent, Duration::from_millis(16));
+
+    // With less motion it is in its place at once.
+    let less = |less| Message::ByProject(talo_app::by_project::Event::LessMotion(less));
+    run.window.send(less(true)).await;
+    let next = run.window.next_frame(sent);
+    assert!(next.is_none_or(|next| next - sent > Duration::from_millis(100)), "{next:?}");
+    run.window.send(less(false)).await;
+
+    // Then only the frames of what goes on: one each 80 ms.
+    let later = std::time::Instant::now() + Duration::from_secs(1);
+    let next = run.window.next_frame(later).unwrap();
+    let after = run.window.next_frame(next).unwrap();
+    assert_eq!(after - next, Duration::from_millis(80));
+    run.until("Tool").await;
+    run.window.send(Message::Stop).await;
+    run.end().await;
+}
+
+#[tokio::test]
 async fn ca5_what_it_did_folds_and_a_click_opens_it() {
     let mut run = run("trabaja").await;
     run.end().await;

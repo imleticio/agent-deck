@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use iced::futures::Stream;
 use iced::futures::channel::mpsc;
 
-use crate::{Message, TITLE, projects};
+use crate::{Message, TITLE, projects, side_panel};
 
 /// The version `About Talo` shows.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,6 +27,7 @@ pub enum Item {
     CloseWindow,
     ToggleSidebar,
     ToggleTerminal,
+    ToggleSidePanel,
     Minimize,
     Zoom,
 }
@@ -59,7 +60,11 @@ pub const MENUS: [Menu; 4] = [
     ),
     (
         "View",
-        &[Some(Item::ToggleSidebar), Some(Item::ToggleTerminal)],
+        &[
+            Some(Item::ToggleSidebar),
+            Some(Item::ToggleTerminal),
+            Some(Item::ToggleSidePanel),
+        ],
     ),
     ("Window", &[Some(Item::Minimize), Some(Item::Zoom)]),
 ];
@@ -85,6 +90,7 @@ impl Item {
             Self::CloseWindow => "Close Window",
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::ToggleTerminal => "Toggle Terminal",
+            Self::ToggleSidePanel => "Toggle Side Panel",
             Self::Minimize => "Minimize",
             Self::Zoom => "Zoom",
         }
@@ -98,14 +104,14 @@ impl Item {
             Self::Quit => "q",
             Self::NewThread => "n",
             Self::AddProject => "o",
-            Self::ToggleSidebar => "b",
+            Self::ToggleSidebar | Self::ToggleSidePanel => "b",
             Self::ToggleTerminal => "j",
             Self::Minimize => "m",
             Self::About | Self::ShowAll | Self::CloseWindow | Self::Zoom => return None,
         };
         Some(Key {
             letter,
-            option: self == Self::HideOthers,
+            option: matches!(self, Self::HideOthers | Self::ToggleSidePanel),
         })
     }
 
@@ -119,6 +125,7 @@ impl Item {
             Self::AddProject => Some(Message::Projects(projects::Event::Add)),
             Self::ToggleSidebar => Some(Message::ToggleSidebar),
             Self::ToggleTerminal => Some(Message::ToggleTerminal),
+            Self::ToggleSidePanel => Some(Message::SidePanel(side_panel::Event::Toggle)),
             _ => None,
         }
     }

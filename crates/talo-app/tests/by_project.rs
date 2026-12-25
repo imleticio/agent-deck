@@ -14,7 +14,9 @@ use common::window::Window;
 use iced::futures::{Stream, StreamExt};
 use iced::{Size, widget::Id};
 use iced_test::Simulator;
-use talo_app::by_project::{Event, Group, Node, changed, folders, listed, new_thread_in, plus_id};
+use talo_app::by_project::{
+    Event, Group, Node, changed, folders, here_id, listed, more_worktrees, new_thread_in, plus_id,
+};
 use talo_app::projects::{self, missing_folders};
 use talo_app::ring::Ring;
 use talo_app::{App, Message, Screen};
@@ -199,6 +201,11 @@ fn tree(app: &App) -> Vec<String> {
             }
             lines.push(format!("  {}{changes}: {}", heading.name, titles(group)));
         }
+        if !branch.vacant.is_empty() {
+            let names = branch.vacant.iter().filter_map(|it| it.heading.as_ref());
+            let names: Vec<_> = names.map(|it| it.name.as_str()).collect();
+            lines.push(format!("  {}: {}", more_worktrees(names.len()), names.join(", ")));
+        }
     }
     lines
 }
@@ -310,9 +317,10 @@ async fn ca2_ca3_each_thread_is_in_the_innermost_worktree_of_its_folder() {
         hint,
         Some(talo_app::repository_label(&place.folder(LOGIN), None))
     );
-    for text in ["fix-login", "docs-v2", "No threads", "● 3", "No project"] {
+    for text in ["fix-login", "docs-v2", "● 3", "No project"] {
         assert!(shows(&app, text), "{text}");
     }
+    assert!(!shows(&app, "No threads"));
     // The row is that of the other view, and a click opens it.
     let row = app.tree()[0].groups[1].threads[0].clone();
     let same = app.threads().active.into_iter();
@@ -356,11 +364,92 @@ async fn ca2_ca3_each_thread_is_in_the_innermost_worktree_of_its_folder() {
             "api".to_owned(),
             "  main ● 2: Update docs".into(),
             "  fix-login ● 3: Deep, Refactor auth, Fix login".into(),
-            format!("  HEAD detached @ {}: ", &commit[..7]),
+            format!("  {} detached: ", &commit[..7]),
             "  Other folders: Elsewhere".into(),
             "  No repository: Nowhere".into(),
         ]
     );
+}
+
+#[tokio::test]
+async fn the_worktrees_without_threads_are_one_line_until_it_is_opened() {
+    let (place, mut app, ids) = example().await;
+    assert!(app.tree()[0].vacant.is_empty(), "one alone has its own line");
+    place.worktree("dev/more", "more");
+    place.change("dev/more", 1);
+    look(&mut app).await;
+    let line = more_worktrees(2);
+    assert_eq!(line, "2 more worktrees");
+    let names = |groups: &[Group<'_>]| -> Vec<String> {
+        let names = groups.iter().filter_map(|it| it.heading.as_ref());
+        names.map(|it| it.name.clone()).collect()
+    };
+    assert_eq!(names(&app.tree()[0].groups), ["main", "fix-login"]);
+    assert_eq!(names(&app.tree()[0].vacant), ["docs-v2", "more"]);
+    assert!(shows(&app, &line) && !shows(&app, "docs-v2"));
+    let more = place.root.join("dev/more");
+    assert!(!app.counted_worktrees().contains(&more), "it is not seen");
+
+    fold(&mut app, Node::Vacant(ids[0].clone())).await;
+    look(&mut app).await;
+    assert!(shows(&app, "docs-v2") && shows(&app, "more") && shows(&app, "● 1"));
+    assert!(app.counted_worktrees().contains(&more));
+
+    // The one at work goes first, and then back.
+    let thread = app.tree()[0].groups[1].threads[0].conversation.id.clone();
+    open(&mut app, &thread).await;
+    drop(start(&mut app, "go"));
+    assert_eq!(names(&app.tree()[0].groups), ["fix-login", "main"]);
+    let ended = Message::Finished {
+        conversation_id: thread,
+        error: None,
+    };
+    send(&mut app, ended).await;
+    assert_eq!(names(&app.tree()[0].groups), ["main", "fix-login"]);
+}
+
+#[tokio::test]
+async fn the_lines_of_the_worktrees_change_while_the_window_is_open() {
+    let (place, app, ids) = example().await;
+    let mut window = Window::open(app, SIZE).await;
+    for name in ["one", "two", "three"] {
+        place.worktree(&format!("dev/{name}"), name);
+        look(&mut window.app).await;
+        window.next_frame(Instant::now());
+    }
+    window.send(Message::ByProject(Event::Fold(Node::Vacant(ids[0].clone())))).await;
+    window.next_frame(Instant::now() + Duration::from_secs(1));
+    assert!(window.visible("three").is_some());
+    let api = place.root.join("dev/api");
+    for name in ["docs", "one", "two"] {
+        let folder = place.folder(&format!("dev/{name}"));
+        git(&api, &["worktree", "remove", "--force", &folder]);
+        look(&mut window.app).await;
+        window.next_frame(Instant::now());
+    }
+    let thread = window.app.tree()[0].groups[1].threads[0].conversation.id.clone();
+    open(&mut window.app, &thread).await;
+    drop(start(&mut window.app, "go"));
+    window.next_frame(Instant::now());
+    assert!(window.visible("three").is_some());
+}
+
+#[tokio::test]
+async fn what_unfolds_does_it_little_by_little_and_at_once_with_less_motion() {
+    let (_place, app, ids) = example().await;
+    let mut window = Window::open(app, SIZE).await;
+    let fold = || Message::ByProject(Event::Fold(Node::Project(ids[0].clone())));
+    assert!(!window.moves());
+    let task = window.app.update(fold());
+    drop(task);
+    assert!(window.moves());
+    let later = Instant::now() + Duration::from_secs(1);
+    window.next_frame(later);
+    let after = window.next_frame(later).is_none_or(|next| next - later > Duration::from_millis(100));
+    assert!(after, "it ended");
+    window.send(Message::ByProject(Event::LessMotion(true))).await;
+    window.send(fold()).await;
+    assert!(!window.moves());
 }
 
 #[tokio::test]
@@ -426,7 +515,7 @@ async fn ca3_what_is_folded_says_how_many_and_the_most_urgent() {
         };
         send(&mut app, Message::Agent(notification)).await;
     }
-    assert_eq!(tree(&app)[2], "  fix-login ● 3 2 Approval");
+    assert_eq!(tree(&app)[1], "  fix-login ● 3 2 Approval");
     fold(&mut app, Node::Project(ids[0].clone())).await;
     assert_eq!(tree(&app)[0], "api 3 Approval");
     assert!(shows(&app, "Approval"));
@@ -506,6 +595,13 @@ async fn the_ring_of_a_project_has_its_most_urgent_state_folded_or_not() {
     assert_eq!(rings(&window.app)[0], Ring::State(State::Approval));
 }
 
+/// What unfolds or changes its place gets there.
+fn rest(window: &mut Window) {
+    let now = Instant::now();
+    window.next_frame(now);
+    window.next_frame(now + Duration::from_secs(1));
+}
+
 #[tokio::test]
 async fn the_ring_turns_only_while_a_project_at_work_can_be_seen() {
     let (_place, app, ids) = example().await;
@@ -517,6 +613,8 @@ async fn the_ring_turns_only_while_a_project_at_work_can_be_seen() {
         .clone();
     open(&mut window.app, &thread).await;
     drop(start(&mut window.app, "go"));
+    // What moves in its chat is not on screen.
+    window.send(Message::NewConversation).await;
     assert!(window.moves());
     window
         .send(Message::ByProject(Event::Fold(Node::Project(
@@ -528,7 +626,6 @@ async fn the_ring_turns_only_while_a_project_at_work_can_be_seen() {
     for (stops, goes_on) in [
         (Event::Visible(false), Event::Visible(true)),
         (Event::LessMotion(true), Event::LessMotion(false)),
-        (Event::ToggleView, Event::ToggleView),
     ] {
         let told = format!("{stops:?}");
         window.send(Message::ByProject(stops)).await;
@@ -544,6 +641,7 @@ async fn the_ring_turns_only_while_a_project_at_work_can_be_seen() {
         ))))
         .await;
     window.resize(Size::new(1100.0, 300.0)).await;
+    rest(&mut window);
     assert!(window.moves());
     window
         .wheel_at(iced::Point::new(100.0, 180.0), -2000.0)
@@ -558,6 +656,7 @@ async fn the_ring_turns_only_while_a_project_at_work_can_be_seen() {
     window
         .wheel_at(iced::Point::new(100.0, 180.0), 2000.0)
         .await;
+    rest(&mut window);
     assert!(!window.moves(), "it ended");
 }
 
@@ -606,7 +705,7 @@ async fn ca5_what_changes_from_a_terminal_is_told_in_less_than_5_seconds() {
         start.elapsed()
     );
     send(&mut app, told).await;
-    assert_eq!(tree(&app)[4], "  brand-new: ");
+    assert_eq!(tree(&app)[3], "  2 more worktrees: docs-v2, brand-new");
 
     let start = Instant::now();
     git(&api, &["switch", "-q", "-c", "other"]);
@@ -638,15 +737,14 @@ async fn ca5_what_changes_from_a_terminal_is_told_in_less_than_5_seconds() {
     );
     let lines = tree(&app);
     assert_eq!(
-        lines[1..5],
+        lines[1..4],
         [
             "  other ● 2: Update docs",
-            "  docs-v2: ",
-            "  brand-new: ",
             "  Folder not found: Refactor auth, Fix login",
+            "  2 more worktrees: docs-v2, brand-new",
         ]
     );
-    let id = app.tree()[0].groups[3].threads[0].conversation.id.clone();
+    let id = app.tree()[0].groups[1].threads[0].conversation.id.clone();
     open(&mut app, &id).await;
     assert_eq!(app.selected(), Some(id.as_str()));
     // Deleted by hand, git goes on listing it.
@@ -765,7 +863,14 @@ async fn ca7_a_new_thread_starts_in_the_folder_of_a_worktree() {
         project: ids[0].clone(),
         worktree: place.root.join(DOCS),
     };
-    assert!(shows(&app, "New thread here"));
+    for folder in [LOGIN, DOCS] {
+        let id = Id::from(here_id(&place.root.join(folder)));
+        let mut screen = Simulator::with_size(iced::Settings::default(), SIZE, app.view());
+        screen.click(iced_test::selector::id(id)).unwrap();
+        let told: Vec<_> = screen.into_messages().map(|it| format!("{it:?}")).collect();
+        assert_eq!(told.len(), 1, "it does not fold it too: {told:?}");
+        assert!(told[0].contains(&place.folder(folder)), "{told:?}");
+    }
     tell(&mut app, here).await;
     assert_eq!(app.screen(), Screen::Chat);
     assert_eq!(app.selected(), None);
@@ -776,7 +881,7 @@ async fn ca7_a_new_thread_starts_in_the_folder_of_a_worktree() {
     );
     let label = talo_app::repository_label(&place.folder(DOCS), Some("docs-v2"));
     assert_eq!(app.repository_label(), Some(label));
-    assert!(shows(&app, "Current checkout"));
+    assert!(shows(&app, "docs-v2"));
 
     let mut run = start(&mut app, "hello");
     while app.chat().is_none() {
@@ -951,7 +1056,7 @@ async fn the_name_of_a_project_is_cut_only_when_it_does_not_fit() {
 #[tokio::test]
 async fn the_ring_draws_no_more_than_15_frames_a_second() {
     let (_place, mut app, ids) = example().await;
-    // Two at work, in steps of their own, would double them.
+    // Several at work, in steps of their own, would double them.
     for project in [0, 1] {
         let thread = &app.tree()[project].groups[0].threads[0];
         let thread = thread.conversation.id.clone();
@@ -960,7 +1065,8 @@ async fn the_ring_draws_no_more_than_15_frames_a_second() {
     }
     fold_in(&mut app, &ids[0]).await;
     let mut window = Window::open(app, SIZE).await;
-    let start = Instant::now();
+    // The message sent came in already.
+    let start = Instant::now() + Duration::from_secs(1);
     let end = start + Duration::from_secs(10);
     let (mut now, mut frames) = (start, 0);
     while now < end {
@@ -1048,6 +1154,8 @@ async fn ca8_without_projects_or_without_the_folder_of_one() {
 #[tokio::test]
 async fn until_git_answers_the_threads_are_under_their_project() {
     let (place, _, ids) = example().await;
+    // The new thread is in the folder of the last one, whose repository is read for the message field.
+    place.thread(Some(&ids[1]), "Prices", Some("dev/web")).await;
     let mut app = boot(place.data()).await;
     assert_eq!(
         tree(&app)[..2],

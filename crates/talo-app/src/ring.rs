@@ -1,9 +1,9 @@
 //! The ring around the circle of a project (HU #7): its most urgent state, in its color. The one of a
 //! project at work turns, and asks for its own next frame as a text cursor does: the app is not built
-//! again, and with nothing at work on screen there are no frames.
+//! again, and with nothing at work on screen there are no frames. The icon of a thread at work turns
+//! with it.
 
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 
 use iced::advanced::svg::{Handle, Renderer as _, Svg};
 use iced::advanced::widget::{Tree, tree};
@@ -11,12 +11,13 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer};
 use iced::{Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, window};
 use talo_core::services::thread_state::State;
 
+use crate::icons::{Icon, svg_source};
+use crate::motion;
+
 /// Its outer side.
 pub const SIZE: f32 = 26.0;
 
-/// Every frame draws the whole window, so there are only as many as a turn needs to look smooth: 12.5 a
-/// second.
-const FRAME: Duration = Duration::from_millis(80);
+/// The frames of a turn.
 const STEP_COUNT: usize = 24;
 
 /// What a project has around its circle.
@@ -41,6 +42,18 @@ static STEPS: LazyLock<Vec<Handle>> = LazyLock::new(|| {
     (0..STEP_COUNT).map(step).collect()
 });
 
+/// The same for the icon of a thread at work.
+static ICON_STEPS: LazyLock<Vec<Handle>> = LazyLock::new(|| {
+    let source = svg_source(Icon::Working);
+    let source = String::from_utf8_lossy(&source);
+    let step = |step| {
+        let degrees = step * 360 / STEP_COUNT;
+        let turned = format!(r#"<path transform="rotate({degrees} 12 12)""#);
+        Handle::from_memory(source.replace("<path", &turned).into_bytes())
+    };
+    (0..STEP_COUNT).map(step).collect()
+});
+
 /// The ring with the width and dashes of `stroke`, turned some `degrees`.
 fn drawing(stroke: &str, degrees: usize) -> Handle {
     let svg = format!(
@@ -50,8 +63,9 @@ fn drawing(stroke: &str, degrees: usize) -> Handle {
 }
 
 struct View {
-    /// `None`: a step of [`STEPS`].
-    drawing: Option<&'static Handle>,
+    /// The steps of a turn, or the only one.
+    steps: &'static [Handle],
+    size: f32,
     color: Color,
     turns: bool,
 }
@@ -62,27 +76,29 @@ struct Step(usize);
 
 /// `ring` in `color`; the one of a project at work is still unless `moves`.
 pub(crate) fn view<'a, Message: 'a>(ring: Ring, color: Color, moves: bool) -> Element<'a, Message> {
-    let drawing = match ring {
+    let steps = match ring {
         Ring::Empty | Ring::State(State::Idle) => return iced::widget::space().into(),
-        Ring::State(State::Working) => None,
-        Ring::State(_) => Some(&*WHOLE),
-        Ring::Gone => Some(&*DASHED),
+        Ring::State(State::Working) => STEPS.as_slice(),
+        Ring::State(_) => std::slice::from_ref(&*WHOLE),
+        Ring::Gone => std::slice::from_ref(&*DASHED),
     };
     let turns = moves && ring == Ring::State(State::Working);
     Element::new(View {
-        drawing,
+        steps,
+        size: SIZE,
         color,
         turns,
     })
 }
 
-/// The step of a turn at `now` and when the next one is: the same in all of them, also the ones built
-/// again, so that many turn with the frames of one.
-fn step(now: Instant) -> (usize, Instant) {
-    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-    let passed = now.saturating_duration_since(*START).as_millis();
-    let steps = (passed / FRAME.as_millis()) as u32;
-    (steps as usize % STEP_COUNT, *START + FRAME * (steps + 1))
+/// The icon of a thread at work, `size` points square; still unless `moves`.
+pub(crate) fn spinner<'a, Message: 'a>(size: f32, color: Color, moves: bool) -> Element<'a, Message> {
+    Element::new(View {
+        steps: &ICON_STEPS,
+        size,
+        color,
+        turns: moves,
+    })
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for View {
@@ -95,11 +111,11 @@ impl<Message> Widget<Message, Theme, Renderer> for View {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(SIZE), Length::Fixed(SIZE))
+        Size::new(Length::Fixed(self.size), Length::Fixed(self.size))
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
-        layout::atomic(limits, SIZE, SIZE)
+        layout::atomic(limits, self.size, self.size)
     }
 
     fn update(
@@ -118,8 +134,8 @@ impl<Message> Widget<Message, Theme, Renderer> for View {
             && self.turns
             && layout.bounds().intersects(viewport)
         {
-            let (step, next) = step(*now);
-            tree.state.downcast_mut::<Step>().0 = step;
+            let (frame, next) = motion::frame(*now);
+            tree.state.downcast_mut::<Step>().0 = frame;
             shell.request_redraw_at(next);
         }
     }
@@ -135,8 +151,8 @@ impl<Message> Widget<Message, Theme, Renderer> for View {
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let step = || &STEPS[tree.state.downcast_ref::<Step>().0];
-        let drawing = self.drawing.unwrap_or_else(step).clone();
+        let step = tree.state.downcast_ref::<Step>().0;
+        let drawing = self.steps[step % self.steps.len()].clone();
         renderer.draw_svg(Svg::new(drawing).color(self.color), bounds, *viewport);
     }
 }

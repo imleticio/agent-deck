@@ -155,6 +155,11 @@ pub fn insert_conversation(
     db.insert_conversation(new, branch)
 }
 
+pub fn create_side_conversation(db: &Database, thread_id: String) -> AppResult<Conversation> {
+    id(&thread_id)?;
+    db.insert_side_conversation(&thread_id)
+}
+
 // No filter means all conversations, including those not assigned to a project.
 pub fn list_conversations(
     db: &Database,

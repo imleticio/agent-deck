@@ -31,16 +31,24 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = { version = "0.45", default-features = false }
 # `<data_dir>/preferences.json` (HU #20 CA4).
 serde_json = "1"
+# Measures the texts of GitHub before iced, which reads them with this same one, draws them (S8).
+pulldown-cmark = { version = "0.12.2", default-features = false }
+# What the caret goes over at once in a file (S18): already in Cargo.lock, iced measures texts with it.
+unicode-segmentation = "1"
 # Tells web links from the rest (HU #35).
 url = "2"
 # Native folder picker of the draft's repository control (async, in a Task).
 rfd = "0.18.0"
 
-# The macOS glass (HU #15 CA6), the menu bar (HU #37), whether the window can be seen (HU #7) and bringing the window to the front (HU #29): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
+# The macOS glass (HU #15 CA6), the menu bar (HU #37), whether the window can be seen (HU #7), the browser's pages (S7), the icons of the editors (S11) and bringing the window to the front (HU #29): the same objc2 crates already in Cargo.lock (winit, wgpu, rfd).
 [target.'cfg(target_os = "macos")'.dependencies]
+# The answers that WebKit waits for are blocks; already in Cargo.lock for the ones below.
+block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSSavePanel", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSNotification", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSAccessibility", "NSAlert", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSSavePanel", "NSTextField", "NSUserInterfaceItemIdentification", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSGeometry", "NSKeyValueObserving", "NSNotification", "NSString", "NSURL", "NSURLError", "NSURLRequest", "NSURLResponse"] }
+# The pages of the side panel's browser.
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKError", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWindowFeatures"] }
 
 [dev-dependencies]
 # Leaves a database as Talo writes it; the same rusqlite as talo-core.

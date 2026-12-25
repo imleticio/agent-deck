@@ -112,7 +112,7 @@ async fn hu27_ca1_my_messages_are_bubbles_on_the_right_up_to_80_percent_of_a_736
     assert_eq!((text.x - bubble.x, text.y - bubble.y), (12.0, 12.0));
     assert!(near(bubble.height, LINE + 24.0), "{bubble:?}");
     assert!(near(bubble.x + bubble.width, column.x + column.width));
-    let style = styles::bubble(&theme::DARK)(&iced::Theme::Dark);
+    let style = styles::bubble(&theme::DARK);
     assert_eq!(style.border.radius, 16.into());
 }
 

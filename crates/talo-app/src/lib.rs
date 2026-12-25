@@ -39,17 +39,21 @@ pub mod background;
 pub mod by_project;
 pub mod failed_copy;
 pub mod choices;
+pub mod code_view;
 mod effort_bar;
+pub mod file_icons;
 mod field_keys;
 pub mod fonts;
 pub mod close_dialog;
 pub mod delete_dialog;
+pub mod details;
 pub mod glass;
 pub mod haze;
 pub mod icons;
 pub mod instance;
 mod live;
 pub mod menu;
+mod motion;
 mod occlusion;
 pub mod organize;
 pub mod popover;
@@ -63,10 +67,13 @@ pub mod ring;
 pub mod requests;
 pub mod startup;
 mod quit;
+pub mod side_panel;
 pub mod sidebar;
+mod split;
 pub mod styles;
 mod tail;
 pub mod title_bar;
+pub mod web_view;
 
 use icons::{Icon, icon};
 use reading::{CopyKey, block_code, copy_button};
@@ -187,6 +194,28 @@ impl Chat {
     /// How many bytes of message `index` its drawn markdown covers (`None`: not parsed).
     pub fn markdown_len(&self, index: usize) -> Option<usize> {
         self.markdown.get(index).map(|parsed| parsed.source_len)
+    }
+
+    /// Adds my message and the empty reply, at once; storage replaces them when the run ends.
+    fn post(&mut self, content: &str) {
+        let next = self.messages.last().map_or(1, |message| message.sequence + 1);
+        let mine = (0, MessageRole::User, content, MessageStatus::Completed);
+        let reply = (1, MessageRole::Assistant, "", MessageStatus::Streaming);
+        for (offset, role, content, status) in [mine, reply] {
+            self.messages.push(ChatMessage {
+                id: String::new(),
+                conversation_id: self.conversation.id.clone(),
+                sequence: next + offset,
+                role,
+                content: content.to_owned(),
+                status,
+                model_id: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            });
+        }
+        self.parse_markdown();
+        self.sent();
     }
 
     /// What is drawn for message `index`.
@@ -445,6 +474,10 @@ pub enum Message {
     CancelClose,
     /// `Stop and Close` in it.
     StopAndClose,
+    /// `Save and Close` in the one about the files with changes.
+    SaveAndClose,
+    /// `Close Without Saving` in it.
+    CloseUnsaved,
     /// A second passed while agents run ([`App::ticks`]).
     Tick(SystemTime),
     /// The window got the focus, or lost it.
@@ -463,6 +496,18 @@ pub enum Message {
     Projects(projects::Event),
     /// The threads by project and worktree (HU #7).
     ByProject(by_project::Event),
+    /// The tabs, the launcher and the width of the side panel.
+    SidePanel(side_panel::Event),
+    /// Another shell in the place of one that ended there.
+    RestartTerminal(side_panel::TabId),
+    Browser(side_panel::browser::Event),
+    Diff(side_panel::diff::Event),
+    Files(side_panel::files::Event),
+    Links(side_panel::links::Event),
+    PullRequest(side_panel::pull_request::Event),
+    SideChat(side_panel::side_chat::Event),
+    /// The card with the details of the thread.
+    Details(details::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -500,6 +545,24 @@ pub const CHOOSE_REPOSITORY: &str = "Choose repository";
 
 /// What an empty thread asks; with a repo, `… in <its folder>?`.
 const QUESTION: &str = "What do you want to work on";
+
+/// A message field with its round button, of the open thread or of the conversation beside it.
+struct Field<'a> {
+    content: &'a text_editor::Content,
+    /// Those of the field, its card, its place in it, and the button.
+    ids: [&'static str; 4],
+    placeholder: &'static str,
+    lines: f32,
+    haze: bool,
+    enabled: bool,
+    action: ComposerAction,
+    /// Its first message waits for its conversation.
+    creating: bool,
+    /// When the last message was sent.
+    sent: Option<Instant>,
+    /// What goes before the button, at the start and at the end of its line.
+    controls: [Option<Element<'a, Message>>; 2],
+}
 
 /// The id of the message field.
 const FIELD: &str = "message-field";
@@ -549,6 +612,8 @@ pub struct App {
     creating: Option<String>,
     /// The message field of what is open: a conversation or the draft.
     composer: text_editor::Content,
+    /// Where the message field of a new thread is.
+    field_place: motion::Place,
     /// The unsent text of what is not open, by conversation id (`None`: the draft). No entry:
     /// nothing typed. Kept while the app runs.
     unsent: HashMap<Option<String>, text_editor::Content>,
@@ -630,6 +695,8 @@ pub struct App {
     unsaved: bool,
     /// The question before closing with agents running, or their end.
     close: Option<close_dialog::Step>,
+    /// It closes without the changes of the files that are not saved.
+    leaves_unsaved: bool,
     /// Since that question opened, a message was given back to its field: the app stays open.
     given_back: bool,
     /// The window asked to close: exit once the pending write ends.
@@ -639,7 +706,7 @@ pub struct App {
     haze_source: Option<(String, Arc<image::RgbImage>)>,
     haze_decoding: Option<String>,
     haze_failed: Option<String>,
-    /// Rendered hazes, newest first, at most [`HAZE_CACHE`].
+    /// Rendered hazes, newest first, at most [`HAZE_CACHE`] of each target.
     haze_cache: Vec<(haze::Key, iced::widget::image::Handle)>,
     /// Hazes waiting for their debounce or being rendered.
     haze_pending: HashSet<haze::Key>,
@@ -659,14 +726,21 @@ pub struct App {
     /// The folders of the projects, and the menus to choose one (HU #38).
     projects: projects::Projects,
     tree: by_project::ByProject,
+    side: side_panel::SidePanel,
+    details: details::Details,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
 /// answered one, so a double click would answer it unread.
 pub const ANSWER_PAUSE: Duration = Duration::from_millis(400);
 
-/// How many rendered hazes are kept (the card's empty and session variants, the preview's).
-pub const HAZE_CACHE: usize = 4;
+/// The name of who replies, and the dots until it does, come this long after my message.
+const WRITER_AFTER: Duration = Duration::from_millis(220);
+const DOTS_AFTER: Duration = Duration::from_millis(300);
+
+/// How many rendered hazes are kept of each target (the card's empty and session variants, and the
+/// one behind the Settings).
+pub const HAZE_CACHE: usize = 3;
 
 /// A haze is rendered only once its inputs stayed the same this long (resizes, slider drags).
 pub const HAZE_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -709,6 +783,7 @@ impl App {
             background: HashMap::new(),
             draft: None,
             creating: None,
+            field_place: motion::Place::default(),
             composer: text_editor::Content::new(),
             unsent: HashMap::new(),
             loading: HashMap::new(),
@@ -751,6 +826,7 @@ impl App {
             sidebar_size: None,
             unsaved: false,
             close: None,
+            leaves_unsaved: false,
             given_back: false,
             closing: false,
             exiting: false,
@@ -769,6 +845,8 @@ impl App {
             choices: choices::Choices::default(),
             projects: projects::Projects::default(),
             tree: by_project::ByProject::default(),
+            side: side_panel::SidePanel::default(),
+            details: details::Details::default(),
         }
     }
 
@@ -816,8 +894,24 @@ impl App {
             self.now = SystemTime::now();
         }
         let place = self.thread_place();
+        let side_place = self.side_chat_place();
         let shown = self.selected().map(str::to_owned);
         let screen = self.screen;
+        let folder = self.shown_folder().map(str::to_owned);
+        let project = self.details_project().map(str::to_owned);
+        // The agent may have changed the folder, or another program while the window was behind.
+        let changed = match &message {
+            Message::WindowFocused(focused) => *focused,
+            // Also one beside a thread.
+            Message::Finished { conversation_id, .. } => {
+                let mut chats = self.chats().map(|chat| &chat.conversation);
+                shown.as_ref() == Some(conversation_id)
+                    || folder.is_some()
+                        && chats.any(|it| it.id == *conversation_id && it.repository_path == folder)
+            }
+            _ => false,
+        };
+        self.follow_use(&message);
         let put_back = self.put_back_if_asked(&message);
         let mut task = self.handle(message);
         if let Some(put_back) = put_back {
@@ -830,12 +924,37 @@ impl App {
         if let Some(chat) = &mut self.chat {
             chat.work.hold(self.reading.following());
         }
+        self.hold_side_chats();
         self.leave_menu(shown.as_deref());
         if self.has_dialog() || self.screen != screen || self.selected() != shown.as_deref() {
             self.projects.close();
         }
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
+        }
+        if self.side_chat_place().is_some_and(|now| Some(now) != side_place) {
+            task = Task::batch([task, self.restore_side_chat()]);
+        }
+        if let Some(ended) = self.end_side_chats() {
+            task = Task::batch([task, ended]);
+        }
+        let another = self.selected() != shown.as_deref();
+        if another {
+            self.side.hold();
+            self.details.hold();
+        }
+        let moved = changed || another || self.shown_folder() != folder.as_deref();
+        if moved && !self.details_visible() && let Some(place) = self.place_shown() {
+            task = Task::batch([task, place]);
+        }
+        if moved && self.side_tab().is_some() {
+            task = Task::batch([task, self.show_tab()]);
+        }
+        if (moved || self.details_project() != project.as_deref()) && self.details_visible() {
+            task = Task::batch([task, self.details_shown()]);
+        }
+        if let Some(pages) = self.follow_pages() {
+            task = Task::batch([task, pages]);
         }
         quit::set_busy(self.is_busy());
         let mut more = self.request_haze();
@@ -855,6 +974,7 @@ impl App {
             | Message::ToggleTerminal
             | Message::ToggleSidebar
             | Message::ToggleSettings
+            | Message::SidePanel(side_panel::Event::Toggle | side_panel::Event::ToggleDiff)
                 if self.has_dialog() => {}
             // That screen has no Settings, and they would be open after it.
             Message::ToggleSettings if self.failed_copy.is_some() => {}
@@ -918,18 +1038,26 @@ impl App {
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
             Message::Escape if self.choices.is_open() => return self.close_menu(),
             Message::Escape if self.projects.is_open() => self.projects.close(),
+            Message::Escape if self.asks_to_publish() => self.cancel_publishing(),
             Message::Escape if self.projects.has_dialog() => {
                 return self.organize_projects(projects::Event::CancelRemove);
             }
             Message::Escape if self.deletion.has_dialog() => {
                 return self.delete(delete_dialog::Event::Cancel);
             }
+            Message::Escape if self.details.has_dialog() => {
+                return self.details_event(details::Event::Script(details::Script::Cancel));
+            }
             Message::Escape => {
-                if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
+                let cancel = self.shown_terminals().find_map(paste_dialog::cancel);
+                if let Some(cancel) = cancel {
                     return self.handle(cancel);
                 }
                 if self.title_field().is_some() && !self.terminal_focused() {
                     return self.rename(rename::Event::Cancel);
+                }
+                if !self.terminal_focused() && let Some(escape) = self.side_escape() {
+                    return escape;
                 }
                 // Esc in a focused terminal belongs to its shell (vim, less, …), and with text in
                 // the field it must not stop a long reply by accident.
@@ -939,33 +1067,21 @@ impl App {
                 return self.handle(Message::Stop);
             }
             Message::Stop => {
-                let (Some(core), Some(id)) = (&self.core, self.selected()) else {
-                    return Task::none();
-                };
-                if !self.running.contains_key(id) {
-                    return Task::none();
+                if let Some(id) = self.selected() {
+                    return self.stop(id);
                 }
-                let (core, id) = (core.clone(), id.to_owned());
-                return Task::perform(
-                    async move {
-                        let result = core.agents().cancel(id.clone(), |_| {}).await;
-                        (id, result.err().map(|error| error.to_string()))
-                    },
-                    |(conversation_id, error)| Message::Cancelled {
-                        conversation_id,
-                        error,
-                    },
-                );
             }
             Message::Agent(notification) => {
-                self.attention.follow(&notification);
                 let id = notification.conversation_id.clone();
+                if !self.is_side(&id) {
+                    self.attention.follow(&notification);
+                }
                 if notification.event == AgentEvent::Started
                     && let Some(run) = self.running.get_mut(&id)
                 {
                     run.reply = Some(notification.message_id.clone());
                 }
-                let open = self.selected() == Some(id.as_str());
+                let open = self.selected() == Some(id.as_str()) || self.shows_side(&id);
                 let Some(chat) = self.chat_mut(&id) else {
                     return Task::none();
                 };
@@ -984,7 +1100,9 @@ impl App {
                 let took = self.elapsed(&conversation_id);
                 let sent = self.running.remove(&conversation_id);
                 let failed = error.is_some();
-                self.attention.ended(&conversation_id, error.as_deref());
+                if !self.is_side(&conversation_id) {
+                    self.attention.ended(&conversation_id, error.as_deref());
+                }
                 // Before closing, if it was the last one: it waits until this is stored.
                 let seen = self.see().unwrap_or_else(Task::none);
                 let close = self.agent_ended(failed);
@@ -996,7 +1114,8 @@ impl App {
                     chat.ended(failed, took);
                     chat.set_error(error);
                 }
-                if self.selected() == Some(conversation_id.as_str()) {
+                let open = self.selected() == Some(conversation_id.as_str());
+                if open || self.side.side_chat.tab_of(&conversation_id).is_some() {
                     // Show what was saved, not what was streamed.
                     return Task::batch([self.load_messages(conversation_id), seen, close]);
                 }
@@ -1009,7 +1128,9 @@ impl App {
                 conversation_id,
                 error: Some(error),
             } => {
-                self.attention.not_stopped(&conversation_id, &error);
+                if !self.is_side(&conversation_id) {
+                    self.attention.not_stopped(&conversation_id, &error);
+                }
                 if let Some(chat) = self.chat_mut(&conversation_id) {
                     // It may have failed meanwhile: that error says more.
                     chat.add_error(format!("Could not stop: {error}"));
@@ -1027,6 +1148,15 @@ impl App {
             Message::Choices(event) => return self.choose(event),
             Message::Projects(event) => return self.organize_projects(event),
             Message::ByProject(event) => return self.tree_event(event),
+            Message::SidePanel(event) => return self.side_event(event),
+            Message::RestartTerminal(tab) => return self.restart_terminal(tab),
+            Message::Browser(event) => return self.browser_event(event),
+            Message::Diff(event) => return self.diff_event(event),
+            Message::Files(event) => return self.files_event(event),
+            Message::Links(event) => return self.links_event(event),
+            Message::PullRequest(event) => return self.pull_request_event(event),
+            Message::SideChat(event) => return self.side_chat_event(event),
+            Message::Details(event) => return self.details_event(event),
             Message::Responded {
                 conversation_id,
                 request_id,
@@ -1123,8 +1253,12 @@ impl App {
                 }
                 self.draft = Some(Draft::default());
                 self.notice = None;
+                self.side.adopt(&conversation.id);
                 let terminal = self.show_conversation(conversation);
                 let run = self.run_in_chat(content);
+                if let Some(chat) = &mut self.chat {
+                    chat.begin();
+                }
                 return Task::batch([
                     Task::perform(load_sidebar(core), Message::SidebarLoaded),
                     terminal,
@@ -1144,13 +1278,15 @@ impl App {
                 }
                 self.terminal_visible = !self.terminal_visible;
                 if self.terminal_visible {
+                    self.uncover_chat();
                     return self.show_terminal(true);
                 }
-                for session in self.terminals.values_mut() {
+                for session in self.sessions_mut() {
                     session.set_focused(false);
                 }
             }
             Message::ToggleSidebar => {
+                self.follow_width();
                 self.sidebar_drag = None;
                 return self.change_background(|preference| {
                     preference.sidebar_visible = !preference.sidebar_visible;
@@ -1160,6 +1296,7 @@ impl App {
             Message::SidebarDragged(x) => {
                 if let Some(drag) = &mut self.sidebar_drag {
                     *drag = Some(x);
+                    self.follow_width();
                 }
             }
             Message::SidebarReleased => {
@@ -1176,6 +1313,7 @@ impl App {
             }
             Message::WindowResized(id, size) => {
                 self.window_size = size;
+                self.follow_width();
                 // AppKit puts its buttons back when the window changes size.
                 return iced::window::run(id, title_bar::center_buttons).discard();
             }
@@ -1224,6 +1362,9 @@ impl App {
             }
             Message::FlushMarkdown => {
                 if let Some(chat) = self.chat.as_mut().filter(|chat| chat.pending() > 0) {
+                    chat.parse_last();
+                }
+                if let Some(chat) = self.shown_side_mut().filter(|chat| chat.pending() > 0) {
                     chat.parse_last();
                 }
             }
@@ -1314,12 +1455,32 @@ impl App {
             Message::TogglePreview => self.preview_conversation = !self.preview_conversation,
             Message::CardResized(size) => self.card_size = Some(size),
             Message::PreviewResized(size) => self.preview_size = Some(size),
-            Message::ScaleFactor(scale) => self.scale_factor = Some(scale),
+            Message::ScaleFactor(scale) => {
+                self.scale_factor = Some(scale);
+                return self.center_buttons();
+            }
             Message::SidebarResized(size) => self.sidebar_size = Some(size),
             Message::CloseRequested(_) | Message::QuitRequested => return self.request_close(),
             Message::CancelClose => {
-                if self.close == Some(close_dialog::Step::Asking) {
+                if matches!(
+                    self.close,
+                    Some(close_dialog::Step::Asking | close_dialog::Step::Unsaved)
+                ) {
                     self.close = None;
+                    self.leaves_unsaved = false;
+                }
+            }
+            Message::SaveAndClose => {
+                if self.close == Some(close_dialog::Step::Unsaved) {
+                    self.close = Some(close_dialog::Step::Saving);
+                    return self.files_save_all();
+                }
+            }
+            Message::CloseUnsaved => {
+                if self.close == Some(close_dialog::Step::Unsaved) {
+                    self.close = None;
+                    self.leaves_unsaved = true;
+                    return self.request_close();
                 }
             }
             Message::StopAndClose => {
@@ -1340,10 +1501,12 @@ impl App {
             Message::Tick(now) => self.now = now,
             Message::WindowFocused(focused) => {
                 self.attention.focus(focused);
+                let center = self.center_buttons();
                 // It may have changed in System Settings.
                 if let Some(id) = self.window_id.filter(|_| focused) {
-                    return by_project::ask_motion(id);
+                    return Task::batch([center, by_project::ask_motion(id)]);
                 }
+                return center;
             }
             Message::ToggleWorking => self.attention.toggle_working(),
             Message::Organize(event) => return self.organize(event),
@@ -1388,7 +1551,8 @@ impl App {
                 }
             }
             Message::HazeDue(key) => {
-                let wanted = self.wanted_hazes().contains(&Some(key.clone()));
+                let wanted = self.wanted_hazes().contains(&Some(key.clone()))
+                    || self.next_haze_key().as_ref() == Some(&key);
                 let source = self
                     .haze_source
                     .as_ref()
@@ -1427,12 +1591,18 @@ impl App {
                 self.haze_renders += 1;
                 self.haze_cache.retain(|(cached, _)| *cached != key);
                 self.haze_cache.insert(0, (key, handle));
-                self.haze_cache.truncate(HAZE_CACHE);
+                // Each target has its own room: one that is resized does not take that of the rest.
+                let mut kept = HashMap::new();
+                self.haze_cache.retain(|(cached, _)| {
+                    let count = kept.entry(cached.target).or_insert(0);
+                    *count += 1;
+                    *count <= HAZE_CACHE
+                });
             }
             Message::Terminal(event) => {
+                self.follow_typing(&event);
                 if let Some(session) = self
-                    .terminals
-                    .values_mut()
+                    .sessions_mut()
                     .find(|session| session.id() == event.id)
                 {
                     return session.update(event).map(Message::Terminal);
@@ -1480,11 +1650,29 @@ impl App {
             || self.unsaved
             || self.saving
             || self.is_storing()
+            || !self.side.files.unsaved().is_empty()
+    }
+
+    /// A file was saved, or `failed`: once they all are, the closing that waited for them goes on.
+    pub(crate) fn files_closing(&mut self, failed: Option<String>) -> Task<Message> {
+        if self.close != Some(close_dialog::Step::Saving) {
+            return Task::none();
+        }
+        if let Some(path) = failed {
+            self.close = None;
+            self.notice = Some(format!("Could not save {path}: open it to see why"));
+            return Task::none();
+        }
+        if !self.side.files.unsaved().is_empty() {
+            return Task::none();
+        }
+        self.close = None;
+        self.request_close()
     }
 
     /// The agents at work, with the one whose thread is being created.
     fn working(&self) -> usize {
-        self.running.len() + usize::from(self.creating.is_some())
+        self.running.len() + usize::from(self.creating.is_some()) + self.side.side_chat.creating()
     }
 
     /// Goes on with the closing, if there is one, when an agent ended or could not begin.
@@ -1519,6 +1707,13 @@ impl App {
                 Task::none()
             };
         }
+        if self.close == Some(close_dialog::Step::Saving) {
+            return Task::none();
+        }
+        if !self.leaves_unsaved && !self.side.files.unsaved().is_empty() {
+            self.closing = false;
+            return self.ask_to_close(close_dialog::Step::Unsaved);
+        }
         if self.working() == 0 {
             self.close = None;
             return self.leave();
@@ -1528,7 +1723,11 @@ impl App {
         if self.close.is_none() {
             self.given_back = false;
         }
-        self.close = Some(close_dialog::Step::Asking);
+        self.ask_to_close(close_dialog::Step::Asking)
+    }
+
+    fn ask_to_close(&mut self, step: close_dialog::Step) -> Task<Message> {
+        self.close = Some(step);
         let unfocus = self.release_keyboard();
         let show = self
             .window_id
@@ -1538,12 +1737,22 @@ impl App {
 
     /// Whether a question about closing or deleting covers the window.
     fn has_dialog(&self) -> bool {
-        self.close.is_some() || self.deletion.has_dialog() || self.projects.has_dialog()
+        self.close.is_some()
+            || self.deletion.has_dialog()
+            || self.projects.has_dialog()
+            || self.details.has_dialog()
+    }
+
+    /// AppKit may put them back without another size: after a panel of its own, or in another screen.
+    fn center_buttons(&self) -> Task<Message> {
+        self.window_id.map_or_else(Task::none, |id| {
+            iced::window::run(id, title_bar::center_buttons).discard()
+        })
     }
 
     /// Esc and the rest of the keys are for the question that opens.
     fn release_keyboard(&mut self) -> Task<Message> {
-        for session in self.terminals.values_mut() {
+        for session in self.sessions_mut() {
             session.set_focused(false);
         }
         iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
@@ -1569,6 +1778,7 @@ impl App {
             || self.deletion.is_deleting()
             || self.choices.is_storing()
             || self.projects.is_storing()
+            || self.details.is_storing()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -1610,16 +1820,27 @@ impl App {
             )];
         }
         let mut tasks = Vec::new();
-        for key in self.wanted_hazes().into_iter().flatten() {
+        // The one of the card goes first, and then the one it turns into.
+        let next = self.next_haze_key().filter(|_| self.haze_image().is_some());
+        for key in self.wanted_hazes().into_iter().chain([next]).flatten() {
             // While its target renders, the wanted key waits: `HazeRendered` asks again.
             if self.cached(&key).is_none()
                 && !self.haze_rendering.contains(&key.target)
                 && self.haze_pending.insert(key.clone())
             {
-                tasks.push(Task::perform(
-                    off_thread(|| std::thread::sleep(HAZE_DEBOUNCE)),
-                    move |_| Message::HazeDue(key),
-                ));
+                // A size or an opacity may be on its way to another; not a card that only turns.
+                let turns = key.target == haze::Target::Card
+                    && self.haze_cache.iter().any(|(it, _)| {
+                        (it.target, it.width, it.height) == (key.target, key.width, key.height)
+                            && it.layer.session != key.layer.session
+                    });
+                tasks.push(if turns {
+                    Task::done(Message::HazeDue(key))
+                } else {
+                    Task::perform(off_thread(|| std::thread::sleep(HAZE_DEBOUNCE)), move |_| {
+                        Message::HazeDue(key)
+                    })
+                });
             }
         }
         tasks
@@ -1692,6 +1913,12 @@ impl App {
     fn give_back(&mut self, conversation_id: Option<&str>, sent: &str) {
         let field = if self.selected() == conversation_id {
             &mut self.composer
+        } else if let Some(id) = conversation_id.filter(|id| self.is_side(id)) {
+            match self.side.side_chat.composer_of(id) {
+                Some(field) => field,
+                // It was closed.
+                None => return,
+            }
         } else {
             self.unsent
                 .entry(conversation_id.map(str::to_owned))
@@ -1796,8 +2023,11 @@ impl App {
             self.terminals.insert(id.clone(), session);
             started = output.map(Message::Terminal);
         }
-        for (conversation_id, session) in &mut self.terminals {
-            session.set_focused(focus && *conversation_id == id);
+        for session in self.sessions_mut() {
+            session.set_focused(false);
+        }
+        if let Some(session) = self.terminals.get_mut(&id) {
+            session.set_focused(focus);
         }
         if focus {
             let unfocus = iced::advanced::widget::operate(
@@ -1808,24 +2038,58 @@ impl App {
         started
     }
 
-    /// The panel is shown and the open conversation's terminal has the keyboard.
+    /// A terminal that is shown has the keyboard.
     fn terminal_focused(&self) -> bool {
-        self.shown_terminal()
-            .is_some_and(TerminalSession::is_focused)
+        self.shown_terminals().any(TerminalSession::is_focused)
     }
 
-    /// The open conversation's terminal, if the panel is shown.
-    fn shown_terminal(&self) -> Option<&TerminalSession> {
-        let id = self.selected().filter(|_| self.terminal_visible)?;
-        self.terminals.get(id)
+    /// The open conversation's terminal and the one of the side panel, those that are shown.
+    fn shown_terminals(&self) -> impl Iterator<Item = &TerminalSession> {
+        let under = self
+            .selected()
+            .filter(|_| self.terminal_visible)
+            .and_then(|id| self.terminals.get(id));
+        let side = self.side_tab().and_then(|(tab, _)| self.side_terminal(tab));
+        under.into_iter().chain(side)
     }
 
-    /// The chat of `conversation_id`, open or kept; results for any other are dropped.
+    /// Every terminal, shown or not.
+    fn sessions_mut(&mut self) -> impl Iterator<Item = &mut TerminalSession> {
+        self.terminals.values_mut().chain(self.side.terminals.values_mut())
+    }
+
+    /// The chats there are: the open one, those kept, and those beside a thread.
+    fn chats(&self) -> impl Iterator<Item = &Chat> {
+        self.chat.iter().chain(self.background.values()).chain(self.side.side_chat.chats())
+    }
+
+    /// The chat of `conversation_id`, open, kept or beside a thread; results for any other are dropped.
     fn chat_mut(&mut self, conversation_id: &str) -> Option<&mut Chat> {
         match &mut self.chat {
             Some(chat) if chat.conversation.id == conversation_id => Some(chat),
-            _ => self.background.get_mut(conversation_id),
+            _ => match self.background.get_mut(conversation_id) {
+                Some(chat) => Some(chat),
+                None => self.side.side_chat.chat_mut(conversation_id),
+            },
         }
+    }
+
+    /// Stops the reply of `id`, if it runs.
+    fn stop(&self, id: &str) -> Task<Message> {
+        let Some(core) = self.core.clone().filter(|_| self.running.contains_key(id)) else {
+            return Task::none();
+        };
+        let id = id.to_owned();
+        Task::perform(
+            async move {
+                let result = core.agents().cancel(id.clone(), |_| {}).await;
+                (id, result.err().map(|error| error.to_string()))
+            },
+            |(conversation_id, error)| Message::Cancelled {
+                conversation_id,
+                error,
+            },
+        )
     }
 
     fn load_messages(&mut self, id: String) -> Task<Message> {
@@ -1875,49 +2139,30 @@ impl App {
         self.run_in_chat(content)
     }
 
-    /// Sends `content` in the open conversation: my message and the empty reply show at once.
+    /// Sends `content` in the open conversation.
     fn run_in_chat(&mut self, content: String) -> Task<Message> {
-        let (Some(core), Some(chat)) = (self.core.clone(), self.chat.as_mut()) else {
+        match self.selected().map(str::to_owned) {
+            Some(id) => self.run_in(&id, content),
+            None => Task::none(),
+        }
+    }
+
+    /// Sends `content` in `id`, the open conversation or one beside a thread: my message and the empty
+    /// reply show at once.
+    fn run_in(&mut self, id: &str, content: String) -> Task<Message> {
+        let core = self.core.clone();
+        let (Some(core), Some(chat)) = (core, self.chat_mut(id)) else {
             return Task::none();
         };
         let id = chat.conversation.id.clone();
         let directory = chat.conversation.repository_path.clone();
         let model = chat.conversation.model.clone();
         let permission = chat.conversation.permission;
-        // My message and the empty reply show at once; storage replaces them when the run ends.
-        let next = chat
-            .messages
-            .last()
-            .map_or(1, |message| message.sequence + 1);
-        for (offset, role, value, status) in [
-            (
-                0,
-                MessageRole::User,
-                content.clone(),
-                MessageStatus::Completed,
-            ),
-            (
-                1,
-                MessageRole::Assistant,
-                String::new(),
-                MessageStatus::Streaming,
-            ),
-        ] {
-            chat.messages.push(ChatMessage {
-                id: String::new(),
-                conversation_id: id.clone(),
-                sequence: next + offset,
-                role,
-                content: value,
-                status,
-                model_id: None,
-                created_at: String::new(),
-                updated_at: String::new(),
-            });
-        }
-        chat.parse_markdown();
-        chat.sent();
-        let end = self.reading.go_to_end();
+        chat.post(&content);
+        let end = match self.side.side_chat.reading_mut(&id) {
+            Some(reading) => reading.go_to_end(),
+            None => self.reading.go_to_end(),
+        };
         self.now = SystemTime::now();
         let run = Run {
             sent: content.clone(),
@@ -1925,7 +2170,9 @@ impl App {
             reply: None,
         };
         self.running.insert(id.clone(), run);
-        self.attention.started(&id);
+        if !self.is_side(&id) {
+            self.attention.started(&id);
+        }
         let put_back = self.put_back(&id);
         let run = Task::stream(run_agent(core, id, content, model, permission, directory));
         Task::batch([end, run].into_iter().chain(put_back))
@@ -1985,15 +2232,26 @@ impl App {
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
         }
+        if self.side.is_dragged() {
+            subscriptions.push(iced::event::listen_with(side_panel::drag_event));
+        }
+        if self.launcher_has_keys() {
+            subscriptions.push(iced::event::listen_with(side_panel::launcher_key));
+        }
+        subscriptions.extend(self.checks_watch());
+        subscriptions.push(Subscription::run(web_view::told));
+        if self.shown_browser().is_some() {
+            subscriptions.push(iced::event::listen_with(side_panel::browser::browser_key));
+        }
         if self.title_field().is_some() {
             subscriptions.push(iced::event::listen_with(rename::title_key));
         }
         Subscription::batch(subscriptions)
     }
 
-    /// The open conversation's streaming reply has text not parsed as markdown yet.
+    /// The streaming reply of a conversation on screen has text not parsed as markdown yet.
     pub fn markdown_pending(&self) -> bool {
-        self.chat.as_ref().is_some_and(|chat| chat.pending() > 0)
+        self.chat.iter().chain(self.side_chat()).any(|chat| chat.pending() > 0)
     }
 
     /// The app with the `mode` palette instead of the default (dark).
@@ -2059,12 +2317,13 @@ impl App {
                 .into();
         }
         let surface = self.sidebar_surface();
-        let haze = haze_layer(
-            self.shown_haze(self.haze_key()),
-            0.0,
-            Message::CardResized,
-        );
-        let main = container(iced::widget::stack![haze, self.panel_view(), self.undo_view()])
+        let key = self.haze_key();
+        let awaited = key.is_some() && self.haze_failed.is_none();
+        let haze = motion::backdrop(self.shown_haze(key).cloned(), awaited, self.moves());
+        let haze = iced::widget::sensor(haze).on_resize(Message::CardResized);
+        let chat = iced::widget::stack![self.panel_view(), self.details_view(), self.undo_view()];
+        let sides = split::split(chat, self.side_view(), self.side_widths(), self.side_moves());
+        let main = container(iced::widget::stack![haze, sides])
             .id("main")
             .style(styles::pane(p))
             .width(Fill)
@@ -2094,9 +2353,17 @@ impl App {
             .height(Fill);
         let dialog = self
             .close
-            .map(|step| close_dialog::view(p, step, self.working()))
+            .map(|step| match step {
+                close_dialog::Step::Unsaved | close_dialog::Step::Saving => {
+                    let files = self.side.files.unsaved();
+                    let files: Vec<_> = files.into_iter().map(|(_, path)| path).collect();
+                    close_dialog::unsaved_view(p, step, &files)
+                }
+                _ => close_dialog::view(p, step, self.working()),
+            })
             .or_else(|| self.delete_view())
-            .or_else(|| self.removal_view());
+            .or_else(|| self.removal_view())
+            .or_else(|| self.script_dialog_view());
         paste_dialog::over(content.into(), dialog)
     }
 
@@ -2269,21 +2536,18 @@ impl App {
             container(center)
                 .padding(Padding {
                     top: 0.0,
-                    right: 24.0,
+                    right: CHAT_SIDE,
                     bottom: 16.0,
-                    left: 24.0,
+                    left: CHAT_SIDE,
                 })
                 .height(Fill)
         ];
-        let mut dialog = None;
-        if let Some(session) = self
-            .selected()
-            .filter(|_| {
-                self.terminal_visible && self.error.is_none() && self.screen == Screen::Chat
-            })
-            .and_then(|id| self.terminals.get(id))
-        {
-            dialog = paste_dialog::view(p, session);
+        // The terminal under it: always there, so that it can also fold.
+        let chat = self.error.is_none() && self.screen == Screen::Chat;
+        let shown = chat && self.terminal_visible;
+        let session = self.selected().and_then(|id| self.terminals.get(id));
+        let dialog = session.filter(|_| shown).and_then(|session| paste_dialog::view(p, session));
+        let terminal = session.map_or_else(|| column![], |session| {
             let mut terminal = column![].spacing(6);
             if session.is_closed() {
                 terminal = terminal.push(text(TERMINAL_CLOSED).size(12).color(p.muted_foreground));
@@ -2293,21 +2557,22 @@ impl App {
                     .height(280)
                     .width(Fill),
             );
-            panel = panel
-                .push(
-                    rule::horizontal(1)
-                        .style(styles::divider(styles::over(p.background, p.border))),
-                )
-                .push(container(terminal).padding([12, 18]));
-        }
+            column![
+                rule::horizontal(1).style(styles::divider(styles::over(p.background, p.border))),
+                container(terminal).padding([12, 18]),
+            ]
+        });
+        panel = panel.push(motion::unfold(
+            terminal,
+            shown && session.is_some(),
+            chat && self.moves(),
+        ));
         paste_dialog::over(panel.into(), dialog)
     }
 
-    /// The top bar over the chat: its title, then its repo and branch, and at the end what can be
-    /// done with the thread; `Settings` over Settings.
+    /// The top bar over the chat: its title, and at the end what can be done with the thread; `Settings` over Settings.
     /// With the sidebar hidden, the button that shows it goes first.
     fn panel_bar(&self) -> Element<'_, Message> {
-        let p = self.palette;
         let hidden = self.sidebar_width().is_none();
         let mut bar = row![].spacing(12).align_y(Center);
         if hidden {
@@ -2325,26 +2590,23 @@ impl App {
             bar = bar.push(field);
         } else if let Some(chat) = &self.chat {
             bar = bar.push(container(title(&chat.conversation.title)).clip(true));
-            if let Some(location) = location(&chat.conversation) {
-                bar = bar.push(
-                    container(
-                        row![
-                            icon(Icon::Branch, 12.0, p.muted_foreground),
-                            text(location).size(12).wrapping(text::Wrapping::None)
-                        ]
-                        .spacing(6)
-                        .align_y(Center),
-                    )
-                    .clip(true)
-                    .style(styles::tinted(p.muted_foreground)),
-                );
-            }
         }
         let mut bar = row![container(bar).width(Fill).clip(true)]
             .spacing(12)
             .align_y(Center);
-        if self.screen == Screen::Chat && self.chat.is_some() {
-            bar = bar.push(self.thread_actions());
+        if self.screen == Screen::Chat && self.core.is_some() {
+            if self.chat.is_some() {
+                bar = bar.push(self.thread_actions());
+            }
+            let details = self.bar_button(
+                "details-toggle",
+                Icon::Details,
+                "Details",
+                self.details_shown_now(),
+                Some(Message::Details(details::Event::Toggle)),
+            );
+            let buttons = (!self.side_panel_open()).then(|| self.panel_buttons());
+            bar = bar.push(row![details, buttons].spacing(4));
         }
         container(self.top_bar(hidden, bar)).id("top-bar").into()
     }
@@ -2368,27 +2630,31 @@ impl App {
         }
         bottom = bottom.extend(self.working_view(&chat.conversation.id));
         bottom = bottom.extend(self.request_view(chat));
-        bottom = bottom.push(self.composer_view());
+        let born = chat.born().filter(|_| self.moves());
+        bottom = bottom.push(self.field_without_place(born));
         column![
-            self.scroll_view(centered(container(messages).id("messages").padding(
-                Padding {
+            self.scroll_view(&self.reading, motion::glide(
+                self.beside_card(centered(container(messages).id("messages").padding(Padding {
                     top: 12.0,
                     right: 0.0,
                     bottom: 24.0,
                     left: 0.0,
-                }
-            ))),
-            centered(bottom),
+                }))),
+                motion::Way::Scroll(chat.sent_at().filter(|_| self.moves())),
+            )),
+            motion::glide(
+                self.beside_card(centered(bottom)),
+                motion::Way::To(self.field_place.clone(), born),
+            ),
         ]
         .spacing(12)
         .into()
     }
 
     /// The empty thread, centered: the question, whose name opens the projects (without any, the folder
-    /// picker), the repo's path and branch (or `Choose project` and `Choose repository`), the banners and the message field.
+    /// picker), the banners, and the message field with the branch and the repository over it.
     fn draft_view<'a>(&'a self, banners: Vec<&'a str>) -> Element<'a, Message> {
         let p = self.palette;
-        let repository = self.draft().and_then(|draft| draft.repository.as_ref());
         // Without projects there is nothing to choose from but the folders.
         let choose = if self.sidebar.projects.is_empty() {
             Message::PickRepository
@@ -2399,7 +2665,7 @@ impl App {
         let question: Vec<text::Span<'a, Message>> = match place {
             Some(place) => vec![
                 text::Span::new(format!("{QUESTION} in ")),
-                text::Span::new(place).color(p.primary).link(choose.clone()),
+                text::Span::new(place).underline(true).link(choose.clone()),
                 text::Span::new("?"),
             ],
             None => vec![text::Span::new(format!("{QUESTION}?"))],
@@ -2410,62 +2676,6 @@ impl App {
             .font(medium())
             .wrapping(text::Wrapping::WordOrGlyph)
             .align_x(Center);
-        let label = self.repository_label().unwrap_or_default();
-        let repository: Element<'a, Message> = match repository {
-            // The `×` lies over a place the path never takes: in a row, a long path would squeeze it.
-            Some(_) => iced::widget::stack![
-                container(
-                    row![
-                        icon(Icon::Branch, 16.0, p.muted_foreground),
-                        column![
-                            text(label)
-                                .size(14)
-                                .color(p.muted_foreground)
-                                .wrapping(text::Wrapping::WordOrGlyph),
-                            text(by_project::CURRENT_CHECKOUT)
-                                .size(12)
-                                .color(styles::mix(p.background, p.muted_foreground, 0.75))
-                        ]
-                        .spacing(2)
-                    ]
-                    .spacing(8)
-                    .align_y(Center)
-                )
-                .padding(Padding {
-                    top: 6.0,
-                    right: 40.0,
-                    bottom: 6.0,
-                    left: 0.0,
-                }),
-                container(
-                    container(
-                        button(container(text("×").size(16)).center(Fill))
-                            .width(32)
-                            .height(32)
-                            .padding(0)
-                            .style(styles::ghost(p))
-                            .on_press(Message::ClearRepository)
-                    )
-                    .id("remove-repository")
-                )
-                .align_right(Fill)
-                .center_y(Fill),
-            ]
-            .into(),
-            None => {
-                let choice = |label, message| {
-                    button(text(label).size(14))
-                        .padding([6, 12])
-                        .style(styles::outline(p))
-                        .on_press(message)
-                };
-                let project = (place.is_none() && !self.sidebar.projects.is_empty()).then(|| {
-                    let project = choice(projects::CHOOSE_PROJECT.to_owned(), choose);
-                    self.with_project_menu(projects::Control::Draft, project)
-                });
-                row![project, choice(label, Message::PickRepository)].spacing(8).into()
-            }
-        };
         let question: Element<'a, Message> = container(question).id("question").into();
         let question = match place {
             Some(_) => self.with_project_menu(projects::Control::Draft, question),
@@ -2473,7 +2683,6 @@ impl App {
         };
         let mut content = column![
             question,
-            repository,
             space().height(8),
         ]
         .align_x(Center)
@@ -2481,8 +2690,11 @@ impl App {
         for banner in banners {
             content = content.push(banner_view(p, banner));
         }
-        content = content.push(self.composer_view());
-        centered(content).center_y(Fill).into()
+        content = content.push(motion::glide(
+            self.field_with_place(),
+            motion::Way::From(self.field_place.clone()),
+        ));
+        self.beside_card(centered(content).center_y(Fill))
     }
 
     /// Talo's `settings-page.tsx`: `Appearance` and its `Haze background` section
@@ -2687,6 +2899,7 @@ impl App {
     /// A text of a reply as markdown; `item` is its place in its turn.
     fn prose_view<'a>(
         &'a self,
+        chat: &Chat,
         message: usize,
         item: usize,
         items: &'a [markdown::Item],
@@ -2695,7 +2908,7 @@ impl App {
             palette: self.palette,
             message,
             item,
-            copied: self.reading.copied(),
+            copied: self.reading_of(chat).copied(),
             blocks: Cell::new(0),
         };
         container(markdown::view_with(items, markdown_settings(self.palette), &prose))
@@ -2713,6 +2926,14 @@ impl App {
         message: &'a ChatMessage,
     ) -> Element<'a, Message> {
         let p = self.palette;
+        // A reply follows the message it answers.
+        let sent = index.checked_sub(1).and_then(|sent| chat.entrance(sent));
+        let sent = sent.filter(|_| self.moves());
+        // While it waits for me, it does not work.
+        let works = message.status == MessageStatus::Streaming
+            && self.running.contains_key(&chat.conversation.id)
+            && chat.waiting().next().is_none();
+        let arrives = |after| sent.map(|sent| sent + after);
         let turn = chat.work.rows_of(&message.id);
         let work = turn.map(|turn| self.work_view(chat, index, turn));
         let body = work.unwrap_or_else(|| match chat.body(index) {
@@ -2720,17 +2941,25 @@ impl App {
                 // The bubble takes 4 of 5 parts of the column at most, whatever its width.
                 space().width(Length::FillPortion(1)),
                 container(
-                    container(text(content).size(14).line_height(BODY_LINE_HEIGHT))
-                        .id("bubble")
-                        .padding(12)
-                        .style(styles::bubble(p))
+                    container(motion::entrance(
+                        container(text(content).size(14).line_height(BODY_LINE_HEIGHT)).padding(12),
+                        styles::bubble(p),
+                        chat.entrance(index).filter(|_| self.moves()),
+                    ))
+                    .id("bubble")
                 )
                 .align_right(Length::FillPortion(4)),
             ]
             .into(),
-            Body::Markdown(items) => self.prose_view(index, 0, items),
+            Body::Markdown(items) => self.prose_view(chat, index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         });
+        let body = if self.is_silent(chat, message) {
+            let dots = motion::dots(p.muted_foreground, 14.0 * BODY_LINE, self.moves());
+            container(motion::pop(dots, arrives(DOTS_AFTER))).id("silent").into()
+        } else {
+            body
+        };
         let body = match chat.work.not_saved(&message.id) {
             Some(reason) => column![body, self.not_saved_view(reason)]
                 .spacing(10)
@@ -2738,7 +2967,7 @@ impl App {
             None => body,
         };
         let body = if matches!(message.role, MessageRole::Assistant) {
-            column![self.writer_view(message), body].spacing(8).into()
+            column![motion::pop(self.writer_view(message, works), arrives(WRITER_AFTER)), body].spacing(8).into()
         } else {
             body
         };
@@ -2751,12 +2980,15 @@ impl App {
             return body;
         }
         // The button has its place under the message, and is seen with the pointer on it.
-        let footer = container(label).height(FOOTER).align_y(Center);
+        let give = (copies && matches!(message.role, MessageRole::Assistant))
+            .then(|| self.give_button(&chat.conversation.id, &message.content))
+            .flatten();
+        let footer = container(row![label, give].spacing(8).align_y(Center)).height(FOOTER).align_y(Center);
         let whole = column![body, footer].spacing(4);
         if !copies {
             return whole.into();
         }
-        let copy = copy_button(p, CopyKey::Message(index), self.reading.copied(), || {
+        let copy = copy_button(p, CopyKey::Message(index), self.reading_of(chat).copied(), || {
             message.content.clone()
         });
         iced::widget::hover(whole, container(copy).align_right(Fill).align_bottom(Fill))
@@ -2765,30 +2997,47 @@ impl App {
     /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below, the permission
     /// level on the left and on the right the model and the round send button, which is a red stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
+        self.field_view(Field {
+            content: &self.composer,
+            ids: [FIELD, "composer", "composer-field", "composer-action"],
+            placeholder: PLACEHOLDER,
+            lines: 2.0,
+            haze: self.has_haze(),
+            enabled: self.composer_enabled(),
+            action: self.composer_action(),
+            creating: self.creating.is_some() && self.chat.is_none(),
+            sent: self.chat.as_ref().and_then(Chat::sent_at),
+            controls: [self.level_view(), self.model_view()],
+        })
+    }
+
+    fn field_view<'a>(&self, view: Field<'a>) -> Element<'a, Message> {
         let p = self.palette;
         // `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
         // (light) over the haze; in dark, as an opacity for iced's linear blending.
-        let haze = self.has_haze();
+        let haze = view.haze;
+        let [field_id, card_id, place_id, action_id] = view.ids;
+        let [start, end] = view.controls;
         let composer_haze_fill = if self.mode == theme::Mode::Dark {
             haze::linear_alpha(0.18)
         } else {
             0.72
         };
-        let mut field = iced::widget::text_editor(&self.composer)
-            .id(FIELD)
-            .placeholder(PLACEHOLDER)
+        let mut field = iced::widget::text_editor(view.content)
+            .id(field_id)
+            .placeholder(view.placeholder)
             .size(14)
             .line_height(BODY_LINE_HEIGHT)
             .padding(0)
-            .min_height(2.0 * 14.0 * BODY_LINE)
+            .min_height(view.lines * 14.0 * BODY_LINE)
             .max_height(208)
             .style(styles::composer(p, haze))
             .key_binding(composer_binding);
-        if self.composer_enabled() {
+        if view.enabled {
             field = field.on_action(Message::Edit);
         }
         // The stop glyph fills 20 of its icon's 24 units: a square of 8 px.
-        let (glyph, size, color, on_press) = match self.composer_action() {
+        let (glyph, size, color, on_press) = match view.action {
             ComposerAction::Stop => (Icon::Stop, 9.6, iced::Color::WHITE, Some(Message::Stop)),
             ComposerAction::Send { enabled } => (
                 Icon::ArrowUp,
@@ -2797,16 +3046,24 @@ impl App {
                 enabled.then_some(Message::Send),
             ),
         };
-        let circle = container(icon(glyph, size, color)).center(32);
-        let action = if self.composer_action() == ComposerAction::Stop {
+        // The first message waits for its conversation.
+        let glyph = if view.creating {
+            ring::spinner(size, color, self.moves())
+        } else {
+            // `Stop` takes the place of the arrow.
+            let sent = view.sent.filter(|_| self.moves() && glyph == Icon::Stop);
+            motion::pop(icon(glyph, size, color), sent)
+        };
+        let circle = container(glyph).center(32);
+        let action = if view.action == ComposerAction::Stop {
             button(circle).style(styles::stop(p))
         } else {
             button(circle).style(styles::send(p))
         };
-        let action = container(action.padding(0).on_press_maybe(on_press)).id("composer-action");
-        let field = container(field_keys::message_field(field)).id("composer-field");
-        container(column![field, row![self.level_view(), space::horizontal(), self.model_view(), action].spacing(8).align_y(Center)].spacing(8))
-            .id("composer")
+        let action = container(action.padding(0).on_press_maybe(on_press)).id(action_id);
+        let field = container(field_keys::message_field(field)).id(place_id);
+        container(column![field, row![start, space::horizontal(), end, action].spacing(8).align_y(Center)].spacing(8))
+            .id(card_id)
             .padding(12)
             .width(Fill)
             .style(styles::composer_card(p, haze.then_some(composer_haze_fill)))
@@ -2938,6 +3195,7 @@ impl App {
         self.core.is_some()
             && self.close.is_none()
             && self.agent_error.is_none()
+            && !self.is_switching()
             && match (&self.chat, &self.draft) {
                 (Some(chat), _) => {
                     !self.is_running() && !self.loading.contains_key(&chat.conversation.id)
@@ -3074,8 +3332,20 @@ impl App {
     /// or with scope `empty` in a chat with messages. In a chat with messages it is the session
     /// variant, with the transcript gradient while the chat page is shown.
     pub fn haze_key(&self) -> Option<haze::Key> {
+        self.card_haze_key(self.session_empty())
+    }
+
+    /// The one that the first message sent, or a new draft, turns it into: rendered before, so that
+    /// the card changes at once.
+    fn next_haze_key(&self) -> Option<haze::Key> {
+        if self.screen != Screen::Chat {
+            return None;
+        }
+        self.card_haze_key(!self.session_empty())
+    }
+
+    fn card_haze_key(&self, session_empty: bool) -> Option<haze::Key> {
         let image = self.haze_path()?;
-        let session_empty = self.session_empty();
         let transcript = self.screen == Screen::Chat && !session_empty;
         let layer = haze::layer(&self.chat_background, true, session_empty, transcript)?;
         haze::Key::new(
@@ -3198,7 +3468,7 @@ pub fn drag_event(
 }
 
 /// Window shortcuts, for the keys that the [`menu`] did not take: Cmd+N opens a new draft, Cmd+J
-/// shows or hides the terminal, Cmd+O adds a project, Cmd+B hides the sidebar, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
+/// shows or hides the terminal, Cmd+O adds a project, Cmd+B hides the sidebar, Cmd+Option+B the side panel, Cmd+D shows the diff, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -3218,7 +3488,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     (escape && !repeat).then_some(Message::Escape)
 }
 
-/// Cmd+N, Cmd+J, Cmd+O, Cmd+B and Cmd+, and with Shift Cmd+S, Cmd+P and Cmd+M (no Alt or Ctrl), by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J, Cmd+O, Cmd+B, Cmd+D and Cmd+, with Option Cmd+B, and with Shift Cmd+S, Cmd+P and Cmd+M, by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
@@ -3235,8 +3505,11 @@ fn command_shortcut(
             'o' => Some(Message::Projects(projects::Event::Add)),
             'b' => Some(Message::ToggleSidebar),
             ',' => Some(Message::ToggleSettings),
+            'd' => Some(Message::SidePanel(side_panel::Event::ToggleDiff)),
             _ => None,
         }
+    } else if modifiers == Modifiers::COMMAND | Modifiers::ALT {
+        (key == 'b').then_some(Message::SidePanel(side_panel::Event::Toggle))
     } else if modifiers == Modifiers::COMMAND | Modifiers::SHIFT {
         match key {
             's' => Some(Message::Organize(organize::Event::SettleOpen)),
@@ -3575,6 +3848,8 @@ fn nav_button<'a>(
 
 /// Max width of the message column and of the message field.
 pub const CHAT_WIDTH: f32 = 736.0;
+/// At its sides, at least.
+const CHAT_SIDE: f32 = 24.0;
 
 /// What goes under a message: its status and its `Copy`.
 const FOOTER: f32 = 20.0;
@@ -3632,7 +3907,7 @@ pub fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
             inline_code_color: p.foreground,
             inline_code_font: font::Font::MONOSPACE,
             code_block_font: font::Font::MONOSPACE,
-            link_color: p.primary,
+            link_color: p.link,
         },
     );
     settings.code_size = Pixels(13.0);

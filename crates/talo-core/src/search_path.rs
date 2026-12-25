@@ -327,11 +327,31 @@ fn runs(file: &Path) -> bool {
 /// [`blocking_command`] without blocking: it waits until the `PATH` is known. A time limit of the
 /// command starts after this.
 pub(crate) async fn command(program: impl AsRef<OsStr>) -> tokio::process::Command {
+    known().await;
+    blocking_command(program).into()
+}
+
+/// [`command`] for a program of macOS, which is also looked for last where macOS has those of an
+/// administrator: not every `PATH` has that folder.
+pub(crate) async fn system_command(program: &str) -> tokio::process::Command {
+    known().await;
+    let path = wait().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    blocking_command(find_in_system(OsStr::new(program), &path)).into()
+}
+
+fn find_in_system(program: &OsStr, path: &OsStr) -> PathBuf {
+    let folders = std::env::split_paths(path).chain([PathBuf::from("/usr/sbin")]);
+    // It cannot fail: they come from a `PATH`.
+    let folders = std::env::join_paths(folders).unwrap_or_else(|_| path.to_owned());
+    find(program, &folders)
+}
+
+/// Waits until the `PATH` is known, without blocking.
+async fn known() {
     let looking = matches!(*lock(&STATE), State::Looking);
     if looking {
         let _ = tokio::task::spawn_blocking(wait).await;
     }
-    blocking_command(program).into()
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -383,5 +403,17 @@ mod tests {
         let error = |name: &str| Command::new(find(name)).status().unwrap_err().kind();
         assert_eq!(error("other"), std::io::ErrorKind::PermissionDenied);
         assert_eq!(error("no-such-tool"), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn s7_a_program_of_macos_is_found_without_its_folder_in_the_path() {
+        let root = tempdir().unwrap();
+        let lsof = root.path().join("lsof");
+        let find = |path: &OsStr| find_in_system(OsStr::new("lsof"), path);
+        assert_eq!(find(OsStr::new("")), Path::new("/usr/sbin/lsof"));
+        assert_eq!(find(root.path().as_os_str()), Path::new("/usr/sbin/lsof"));
+        // The one of the `PATH` goes first.
+        program(&lsof, 0o755);
+        assert_eq!(find(root.path().as_os_str()), lsof);
     }
 }

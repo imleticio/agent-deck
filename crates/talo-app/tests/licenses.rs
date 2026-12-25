@@ -31,4 +31,10 @@ fn ca8_third_party_notices_has_t3_code_lucide_and_the_disclaimer() {
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/LICENSE"))
             .unwrap();
     assert!(notices.contains(lucide.trim()));
+    // Those of the icons of the files.
+    for theme in ["pierre", "material"] {
+        let path = format!("assets/file-icons/LICENSE-{theme}");
+        let license = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+        assert!(notices.contains(license.trim()), "{theme}");
+    }
 }

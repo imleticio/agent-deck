@@ -13,6 +13,7 @@ use talo_core::models::Message as ChatMessage;
 use talo_core::agents::{AgentModel, AgentModelChoice, PermissionLevel};
 
 use crate::effort_bar::effort_bar;
+use crate::motion;
 use crate::icons::{Icon, icon};
 use crate::popover::{Key, popover};
 use crate::{App, Message, Screen, Sidebar, background, styles, theme};
@@ -270,9 +271,17 @@ impl App {
     }
 
     /// Over a reply: the mark of its agent and [`App::writer`].
-    pub(crate) fn writer_view(&self, message: &ChatMessage) -> Element<'_, Message> {
-        let name = text(self.writer(message)).size(12).color(self.palette.muted_foreground);
-        container(row![self.mark_view(), name].spacing(6).align_y(Center))
+    /// Who wrote `message`; its mark breathes and its name shines while it `works` on it.
+    pub(crate) fn writer_view(&self, message: &ChatMessage, works: bool) -> Element<'_, Message> {
+        let p = self.palette;
+        let name = text(self.writer(message)).size(12);
+        let shines = works && self.moves();
+        let name = motion::shimmer(name, p.muted_foreground, p.foreground, shines);
+        let mark = self.model_mark().map(|mark| {
+            let color = self.mark_color(mark);
+            motion::breath(mark, 14.0, color, works, self.moves())
+        });
+        container(row![mark, name].spacing(6).align_y(Center))
             .id("writer")
             .into()
     }
@@ -297,13 +306,15 @@ impl App {
     }
 
     pub(crate) fn agent_mark_view<'a>(&self, agent: Option<&str>) -> Option<Element<'a, Message>> {
-        self.agent_mark(agent).map(|mark| {
-            let color = match mark {
-                Icon::Claude => theme::CLAUDE,
-                _ => self.palette.muted_foreground,
-            };
-            icon(mark, 14.0, color)
-        })
+        let mark = self.agent_mark(agent)?;
+        Some(icon(mark, 14.0, self.mark_color(mark)))
+    }
+
+    fn mark_color(&self, mark: Icon) -> iced::Color {
+        match mark {
+            Icon::Claude => theme::CLAUDE,
+            _ => self.palette.muted_foreground,
+        }
     }
 
     /// `Default effort`, or the chosen level; `None` if the model has none.
@@ -438,7 +449,7 @@ impl App {
                     marked: 0,
                 });
                 self.mark_current();
-                for session in self.terminals.values_mut() {
+                for session in self.sessions_mut() {
                     session.set_focused(false);
                 }
                 let load = if control == Control::Model && self.list().is_none() {

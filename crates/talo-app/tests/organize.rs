@@ -398,6 +398,10 @@ async fn ca4_move_to_active_puts_it_back() {
     // `Active 0` is not there.
     assert!(window.visible("Active 0").is_none());
     window.press("Settled 1").await;
+    // It unfolds.
+    let now = std::time::Instant::now();
+    window.next_frame(now);
+    window.next_frame(now + std::time::Duration::from_secs(1));
     window.press(MOVE_TO_ACTIVE).await;
     assert_eq!(list(&window.app), ["Active: A | now"]);
     assert_eq!(window.app.settled_notice(), None);

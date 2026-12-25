@@ -13,7 +13,9 @@ use talo_core::services::agent::AgentNotification;
 use talo_core::services::thread_state::{Activity, State, arrange, first_line, timestamp};
 
 use crate::icons::{Icon, icon};
+use crate::motion;
 use crate::organize::{self, Place};
+use crate::ring;
 use crate::{
     App, Message, Screen, Sidebar, folder_name, medium, projects, styles, theme, truncate,
 };
@@ -105,6 +107,10 @@ impl Attention {
 
     pub(crate) fn focus(&mut self, focused: bool) {
         self.window_focused = focused;
+    }
+
+    pub(crate) fn is_focused(&self) -> bool {
+        self.window_focused
     }
 
     pub(crate) fn toggle_working(&mut self) {
@@ -438,7 +444,7 @@ impl App {
             .wrapping(text::Wrapping::None);
         let line = row![
             container(title).width(Fill).clip(true),
-            state_view(p, surface, thread.state, thread.label)
+            state_view(p, surface, thread.state, thread.label, self.moves())
         ]
         .spacing(8)
         .align_y(Center);
@@ -508,7 +514,7 @@ impl App {
             row![
                 pin,
                 container(title).width(Fill).clip(true),
-                state_view(p, surface, thread.state, thread.label)
+                state_view(p, surface, thread.state, thread.label, self.moves())
             ]
             .spacing(8)
             .align_y(Center),
@@ -555,14 +561,20 @@ pub fn state_mark(p: &theme::Palette, state: State) -> Option<(Icon, iced::Color
 /// Between the icon of a state and its words.
 pub(crate) const STATE_GAP: f32 = 4.0;
 
+/// The icon of a state and its words; if it `moves`, the one of `Working` turns and its words shine.
 pub(crate) fn state_view<'a>(
     p: &'static theme::Palette,
     surface: styles::Surface,
     state: State,
     label: String,
+    moves: bool,
 ) -> Element<'a, Message> {
     let label = text(label).size(11).font(iced::Font::DEFAULT).wrapping(text::Wrapping::None);
     match state_mark(p, state) {
+        Some((_, color)) if state == State::Working => {
+            let label = motion::shimmer(label, color, p.foreground, moves);
+            row![ring::spinner(12.0, color, moves), label].spacing(STATE_GAP).align_y(Center).into()
+        }
         Some((mark, color)) => {
             row![icon(mark, 12.0, color), label.color(color)].spacing(STATE_GAP).align_y(Center).into()
         }

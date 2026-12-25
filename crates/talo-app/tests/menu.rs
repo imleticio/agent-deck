@@ -69,7 +69,11 @@ fn ca5_the_menus_their_items_and_their_keys() {
         ("File", &["New Thread | Cmd+n", "Add Project… | Cmd+o", "Close Window"]),
         (
             "View",
-            &["Toggle Sidebar | Cmd+b", "Toggle Terminal | Cmd+j"],
+            &[
+                "Toggle Sidebar | Cmd+b",
+                "Toggle Terminal | Cmd+j",
+                "Toggle Side Panel | Option+Cmd+b",
+            ],
         ),
         ("Window", &["Minimize | Cmd+m", "Zoom"]),
     ];

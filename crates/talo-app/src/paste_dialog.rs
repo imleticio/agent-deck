@@ -81,7 +81,7 @@ pub fn over<'a>(
     layers.into()
 }
 
-fn dialog(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+pub(crate) fn dialog(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         text_color: Some(p.foreground),
         background: Some(p.card.into()),
@@ -93,7 +93,7 @@ fn dialog(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// Dims the panel behind the dialog.
-fn backdrop(_: &Theme) -> container::Style {
+pub(crate) fn backdrop(_: &Theme) -> container::Style {
     container::Style {
         background: Some(
             Color {

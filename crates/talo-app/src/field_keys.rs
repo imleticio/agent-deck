@@ -9,6 +9,8 @@ struct FieldKeys<'a, Message> {
     field: Element<'a, Message>,
     /// The events it does not get.
     passes: fn(&Event) -> bool,
+    /// What it says of the events that it takes before the field.
+    says: fn(&Event) -> Option<Message>,
 }
 
 /// `field`, that only gets the Cmd shortcuts that are its own; the others go on to
@@ -19,7 +21,17 @@ pub(crate) fn field_keys<'a, Message: 'a>(
     Element::new(FieldKeys {
         field: field.into(),
         passes: is_not_its_own,
+        says: |_| None,
     })
+}
+
+/// The fields of a dialog: as [`field_keys`], and `says` gets the keys that are of the dialog first, as Tab
+/// and Esc.
+pub(crate) fn dialog_keys<'a, Message: 'a>(
+    fields: impl Into<Element<'a, Message>>,
+    says: fn(&Event) -> Option<Message>,
+) -> Element<'a, Message> {
+    Element::new(FieldKeys { field: fields.into(), passes: is_not_its_own, says })
 }
 
 /// The message field, which does not repeat Enter nor Esc: held, the key that closed a menu over it
@@ -30,6 +42,7 @@ pub(crate) fn message_field<'a, Message: 'a>(
     Element::new(FieldKeys {
         field: field.into(),
         passes: is_repeated,
+        says: |_| None,
     })
 }
 
@@ -76,6 +89,10 @@ impl<Message> Widget<Message, Theme, Renderer> for FieldKeys<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Some(message) = (self.says)(event) {
+            shell.publish(message);
+            return shell.capture_event();
+        }
         if !(self.passes)(event) {
             self.field.as_widget_mut().update(
                 tree, event, layout, cursor, renderer, clipboard, shell, viewport,
