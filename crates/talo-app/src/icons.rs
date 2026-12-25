@@ -134,7 +134,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 57] = [
+    pub const ALL: [Icon; 58] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
