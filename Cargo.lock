@@ -3881,6 +3881,7 @@ dependencies = [
  "talo-terminal",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "url",
 ]
 

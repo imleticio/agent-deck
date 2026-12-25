@@ -76,18 +76,21 @@ struct Keys<'a, Message> {
     content: Element<'a, Message>,
     id: Id,
     field: Id,
+    /// It has the keyboard for itself.
+    text: Id,
     escapes: bool,
     on_key: Box<dyn Fn(Key) -> Message + 'a>,
     on_ready: Option<Message>,
 }
 
-/// `content` with the keyboard once it is clicked, or while its `field` has it. Esc is only told if it
+/// `content` with the keyboard once it is clicked, or while its `field` has it, but not while its `text`
+/// does. Esc is only told if it
 /// `escapes` from something; otherwise it leaves the keyboard. `on_ready` is told once it is on screen,
 /// where the keyboard can be given to it.
 pub(super) fn keys<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     id: &'static str,
-    field: &'static str,
+    [field, text]: [&'static str; 2],
     escapes: bool,
     on_key: impl Fn(Key) -> Message + 'a,
     on_ready: Option<Message>,
@@ -96,6 +99,7 @@ pub(super) fn keys<'a, Message: 'a>(
         content: content.into(),
         id: Id::new(id),
         field: Id::new(field),
+        text: Id::new(text),
         escapes,
         on_key: Box::new(on_key),
         on_ready,
@@ -120,8 +124,9 @@ impl Focusable for Focus {
 }
 
 impl<Message> Keys<'_, Message> {
-    fn field_has_it(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) -> bool {
-        let mut ask = focusable::is_focused(self.field.clone());
+    /// Whether the widget `id` inside has the keyboard.
+    fn has_it(&mut self, id: Id, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) -> bool {
+        let mut ask = focusable::is_focused(id);
         let content = self.content.as_widget_mut();
         content.operate(&mut tree.children[0], layout, renderer, &mut black_box(&mut ask));
         matches!(ask.finish(), Outcome::Some(true))
@@ -189,7 +194,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Keys<'_, Message> {
         }
         if let Some((key, repeated)) = key_of(event).filter(|_| !shell.is_event_captured()) {
             let mine = tree.state.downcast_ref::<Focus>().0;
-            let in_field = !mine && self.field_has_it(tree, layout, renderer);
+            let in_field = !mine && self.has_it(self.field.clone(), tree, layout, renderer);
             let is_told = match key {
                 Key::Up | Key::Down | Key::Enter => mine || in_field,
                 Key::Left | Key::Right | Key::Home | Key::End => mine,
@@ -211,8 +216,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Keys<'_, Message> {
         let child = &mut tree.children[0];
         content.update(child, event, layout, cursor, renderer, clipboard, shell, viewport);
         if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event {
-            let mine = cursor.is_over(layout.bounds()) && !self.field_has_it(tree, layout, renderer);
-            tree.state.downcast_mut::<Focus>().0 = mine;
+            let taken = [self.field.clone(), self.text.clone()]
+                .into_iter()
+                .any(|id| self.has_it(id, tree, layout, renderer));
+            tree.state.downcast_mut::<Focus>().0 = cursor.is_over(layout.bounds()) && !taken;
         }
     }
 

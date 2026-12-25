@@ -12,10 +12,11 @@ use std::time::Duration;
 use common::boot;
 use common::window::Window;
 use iced::keyboard::{self, Location, Modifiers, key};
-use iced::{Rectangle, Size};
+use iced::{Point, Rectangle, Size};
 use iced_test::selector::id;
 use talo_app::Message;
 use talo_app::side_panel::files::{self, FIELD, OpenFile};
+use talo_app::close_dialog;
 use talo_app::side_panel::{Event, Kind, TabId};
 use talo_core::Core;
 use tempfile::{TempDir, tempdir};
@@ -152,13 +153,21 @@ impl Place {
     }
 
     async fn key(&mut self, named: key::Named) {
-        let key = keyboard::Key::Named(named);
+        self.key_with(keyboard::Key::Named(named), Modifiers::empty()).await;
+    }
+
+    /// Cmd and a letter.
+    async fn command(&mut self, letter: &str) {
+        self.key_with(keyboard::Key::Character(letter.into()), Modifiers::COMMAND).await;
+    }
+
+    async fn key_with(&mut self, key: keyboard::Key, modifiers: Modifiers) {
         let event = keyboard::Event::KeyPressed {
             key: key.clone(),
             modified_key: key,
             physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
             location: Location::Standard,
-            modifiers: Modifiers::empty(),
+            modifiers,
             text: None,
             repeat: false,
         };
@@ -168,6 +177,22 @@ impl Place {
 
     fn open(&self) -> Option<OpenFile<'_>> {
         self.window.app.side_file(self.tab())
+    }
+
+    /// Opens a file and leaves the caret at its start.
+    async fn edit(&mut self, name: &str, line: &str) {
+        self.press(name).await;
+        let line = self.window.visible(line).expect("its first line");
+        self.window.click(Point::new(line.x + 1.0, line.y + 10.0)).await;
+        self.rest().await;
+    }
+
+    fn unsaved(&self) -> bool {
+        self.open().unwrap().unsaved
+    }
+
+    fn on_disk(&self, file: &str) -> String {
+        fs::read_to_string(self.repo.path().join(file)).unwrap()
     }
 
     fn path(&self) -> Option<&str> {
@@ -470,4 +495,217 @@ async fn s5_a_huge_folder_lays_out_only_what_is_on_screen() {
     place.key(Named::End).await;
     let last: Rectangle = place.window.visible("f2999").expect("it is scrolled to it");
     assert!(last.y > list.y && last.y + last.height <= SIZE.height);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s17_a_long_line_is_read_whole_in_the_width_of_the_panel() {
+    let long = "word ".repeat(100) + "last";
+    let mut place = place(&[("a.txt", &format!("{long}\nsecond\n"))]).await;
+    place.files().await;
+    place.press("a.txt").await;
+    let panel = place.window.visible(id("side-panel")).unwrap();
+    let first = place.window.visible(long.as_str()).unwrap();
+    assert!(first.height >= 6.0 * 20.0, "it goes on below: {}", first.height);
+    assert!(first.x + first.width <= panel.x + panel.width + 0.5);
+    assert_eq!(place.top("second"), first.y + first.height, "the next one is under all of it");
+
+    // With more room, fewer rows.
+    place.tool("side-panel-maximize").await;
+    let wide = place.window.visible(long.as_str()).unwrap();
+    assert!(wide.height < first.height);
+    assert_eq!(place.top("second"), wide.y + wide.height);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_a_file_is_changed_and_saved() {
+    let mut place = place(&FILES).await;
+    place.files().await;
+    place.press("src").await;
+    place.edit("main.rs", "fn main() {").await;
+    place.window.write("// a").await;
+    place.key(Named::Enter).await;
+    assert!(place.unsaved());
+    assert_eq!(place.on_disk("src/main.rs"), FILES[0].1, "not yet");
+    assert!(place.window.visible(files::SAVE).is_some());
+    place.command("s").await;
+    let wanted = format!("// a\n{}", FILES[0].1);
+    assert_eq!(place.on_disk("src/main.rs"), wanted);
+    assert_eq!((place.unsaved(), place.open().unwrap().text), (false, Some(wanted.as_str())));
+    assert!(place.window.visible(files::SAVE).is_none());
+
+    // Undone (the line, and each word) it is another change, and Save is also a button.
+    for _ in 0..3 {
+        place.command("z").await;
+    }
+    assert!(place.unsaved());
+    place.press(files::SAVE).await;
+    assert_eq!(place.on_disk("src/main.rs"), FILES[0].1);
+
+    // What is selected is copied, or cut.
+    place.edit("fn main() {", "fn main() {").await;
+    place.command("a").await;
+    place.command("c").await;
+    place.command("x").await;
+    assert_eq!(place.window.copied, [FILES[0].1, FILES[0].1]);
+    assert!(place.window.visible(files::EMPTY_FILE).is_some());
+    place.press(files::DISCARD).await;
+    assert!(!place.unsaved());
+    assert!(place.window.visible("fn main() {").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_the_keys_are_of_the_text_until_esc() {
+    let mut place = place(&FILES).await;
+    place.files().await;
+    place.edit("b2.txt", "two").await;
+    for named in [Named::ArrowRight, Named::ArrowDown, Named::End, Named::Home, Named::ArrowLeft] {
+        place.key(named).await;
+    }
+    assert_eq!(place.path(), Some("b2.txt"), "the arrows move the caret");
+    place.key(Named::Escape).await;
+    assert_eq!(place.path(), Some("b2.txt"), "Esc leaves the text");
+    place.window.write("x").await;
+    assert!(!place.unsaved());
+    place.key(Named::Escape).await;
+    assert_eq!(place.path(), None, "and then the file");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_what_is_not_saved_waits_for_the_file_to_be_opened_again() {
+    let mut place = place(&FILES).await;
+    let tab = place.files().await;
+    place.edit("b2.txt", "two").await;
+    place.window.write("1").await;
+    place.rest().await;
+    place.tool("file-back").await;
+    place.press("b10.txt").await;
+    assert_eq!((place.path(), place.unsaved()), (Some("b10.txt"), false));
+    place.tool("file-back").await;
+    place.press("b2.txt").await;
+    assert!(place.unsaved() && place.window.visible("1two").is_some());
+
+    // Also after its tab is closed, and in another thread of the same folder.
+    place.window.send(Message::SidePanel(Event::Close(tab))).await;
+    let two = place.threads[1].clone();
+    place.window.send(Message::Open(two)).await;
+    place.files().await;
+    place.press("b2.txt").await;
+    assert!(place.unsaved() && place.window.visible("1two").is_some());
+    place.press(files::SAVE).await;
+    assert_eq!(place.on_disk("b2.txt"), "1two");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_what_an_agent_writes_meanwhile_is_not_lost() {
+    let mut place = place(&FILES).await;
+    place.files().await;
+    place.edit("b2.txt", "two").await;
+    place.window.write("1").await;
+    write(place.repo.path(), "b2.txt", "agent");
+    place.command("s").await;
+    assert_eq!(place.on_disk("b2.txt"), "agent", "it is not written over");
+    assert!(place.window.visible(files::CHANGED).is_some() && place.unsaved());
+    place.press(files::OVERWRITE).await;
+    assert_eq!(place.on_disk("b2.txt"), "1two");
+    assert!(place.window.visible(files::CHANGED).is_none() && !place.unsaved());
+
+    // Told as soon as it is read again; what is there is taken instead.
+    place.edit("1two", "1two").await;
+    place.window.write("2").await;
+    write(place.repo.path(), "b2.txt", "agent again");
+    place.window.send(Message::WindowFocused(true)).await;
+    place.rest().await;
+    assert!(place.window.visible(files::CHANGED).is_some());
+    assert!(place.window.visible("21two").is_some(), "mine is still there");
+    place.press(files::RELOAD).await;
+    assert!(place.window.visible("agent again").is_some() && !place.unsaved());
+    assert_eq!(place.on_disk("b2.txt"), "agent again");
+    place.edit("agent again", "agent again").await;
+    place.command("z").await;
+    assert!(place.window.visible("21two").is_some(), "and even so it can be undone");
+
+    fs::remove_file(place.repo.path().join("b2.txt")).unwrap();
+    place.command("s").await;
+    assert!(place.window.visible(files::GONE).is_some() && place.unsaved());
+    assert!(!place.repo.path().join("b2.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_a_file_that_would_lose_something_is_only_read() {
+    let mut place = place(&[("a.txt", "a")]).await;
+    fs::write(place.repo.path().join("latin.txt"), b"caf\xe9").unwrap();
+    place.files().await;
+    place.edit("latin.txt", "caf\u{fffd}").await;
+    place.window.write("x").await;
+    place.rest().await;
+    assert!(!place.unsaved() && place.window.visible(files::NOT_UTF8).is_some());
+    place.command("a").await;
+    place.command("x").await;
+    assert_eq!(place.window.copied, ["caf\u{fffd}"]);
+    assert!(place.window.visible("caf\u{fffd}").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_the_app_asks_before_it_closes_with_changes_that_are_not_saved() {
+    let mut place = place(&FILES).await;
+    place.files().await;
+    place.edit("b2.txt", "two").await;
+    assert!(!place.window.app.is_busy());
+    place.window.write("1").await;
+    assert!(place.window.app.is_busy(), "macOS does not end it by itself");
+    place.window.send(Message::QuitRequested).await;
+    let title = close_dialog::unsaved_title(&["b2.txt"]);
+    assert_eq!(title, "b2.txt has changes that are not saved");
+    assert!(place.window.visible(title.as_str()).is_some());
+    place.press(close_dialog::CANCEL).await;
+    assert!(!place.window.app.exiting() && place.unsaved());
+
+    // One that can not be saved keeps it open.
+    write(place.repo.path(), "b2.txt", "agent");
+    place.window.send(Message::QuitRequested).await;
+    place.press(close_dialog::SAVE).await;
+    assert!(!place.window.app.exiting() && place.unsaved());
+    assert_eq!(place.on_disk("b2.txt"), "agent");
+    place.press(files::OVERWRITE).await;
+    place.edit("1two", "1two").await;
+    place.window.write("2").await;
+    place.window.send(Message::QuitRequested).await;
+    place.window.press(close_dialog::SAVE).await;
+    place.window.wait(Duration::from_millis(100)).await;
+    assert!(place.window.app.exiting());
+    assert_eq!(place.on_disk("b2.txt"), "21two");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_the_app_closes_without_the_changes_if_it_is_told_to() {
+    let mut place = place(&FILES).await;
+    place.files().await;
+    place.edit("b2.txt", "two").await;
+    place.window.write("1").await;
+    place.window.send(Message::QuitRequested).await;
+    place.window.press(close_dialog::DISCARD).await;
+    assert!(place.window.app.exiting());
+    assert_eq!(place.on_disk("b2.txt"), "two");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_the_caret_is_always_seen() {
+    let text: String = (0..500).map(|line| format!("line {line}\n")).collect();
+    let mut place = place(&[("a.txt", &text)]).await;
+    place.files().await;
+    place.edit("a.txt", "line 0").await;
+    let down = keyboard::Key::Named(Named::ArrowDown);
+    place.key_with(down, Modifiers::COMMAND).await;
+    assert!(place.window.visible("line 499").is_some() && place.window.visible("line 0").is_none());
+    place.window.write("end").await;
+    place.rest().await;
+    assert!(place.window.visible("end").is_some());
+    let up = keyboard::Key::Named(Named::ArrowUp);
+    place.key_with(up, Modifiers::COMMAND).await;
+    assert!(place.window.visible("line 0").is_some());
+    for _ in 0..60 {
+        place.key(Named::ArrowDown).await;
+    }
+    assert!(place.window.visible("line 60").is_some());
+    assert!(place.window.visible("line 0").is_none());
 }

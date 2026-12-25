@@ -663,7 +663,20 @@ impl App {
             .style(styles::ghost(p))
             .on_press(Message::SidePanel(Event::Close(tab)));
         let title = text(truncate(&title, TAB_CHARS)).size(12).wrapping(text::Wrapping::None);
-        let chip = row![icon(kind.icon(), 13.0, color), title, close].spacing(6).align_y(Center);
+        let mark = match self.side_file(tab) {
+            Some(file) => crate::file_icons::file_icon(files::name_of(file.path), 13.0, p),
+            None => icon(kind.icon(), 13.0, color),
+        };
+        let unsaved = self.side_file(tab).is_some_and(|file| file.unsaved);
+        let dot = unsaved.then(|| {
+            let round = move |_: &iced::Theme| container::Style {
+                background: Some(p.foreground.into()),
+                border: iced::border::rounded(3),
+                ..container::Style::default()
+            };
+            container(space()).width(6).height(6).style(round)
+        });
+        let chip = row![mark, title, dot, close].spacing(6).align_y(Center);
         let surface = styles::Surface { color: p.background, alpha: 1.0 };
         button(chip)
             .padding(Padding { left: 10.0, ..Padding::from([4, 5]) })

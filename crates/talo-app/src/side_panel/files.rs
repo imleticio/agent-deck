@@ -1,5 +1,5 @@
-//! The files of the thread's folder: a tree with a search, and the text of the one that is open, over the
-//! tree or beside it if there is room.
+//! The files of the thread's folder: a tree with a search, and the text of the one that is open, that can be
+//! changed, over the tree or beside it if there is room.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -8,26 +8,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::scrollable::{Direction, Scrollbar, Viewport};
+use iced::widget::scrollable::Viewport;
 use iced::widget::{button, column, container, row, rule, scrollable, space, stack, text, text_input};
 use iced::{Center, Element, Fill, Padding, Task};
 use talo_core::errors::AppError;
-use talo_core::files::{self as disk, Content};
+use talo_core::files::{self as disk, Content, Written};
 use talo_core::worktrees::pause;
 
-use self::contents::{Colors, Numbered, Text};
+pub use self::code::{Edit, Place};
+use self::code::{Code, Reach};
+use self::contents::{Colors, Text};
+pub use self::contents::{LONG_LINES, NOT_UTF8};
+pub use self::editor::Act;
+use self::editor::Editor;
 use self::rows::{Fold, ROW, Rows, Source};
 use self::tree::{Files, Found, Row};
 pub use self::widgets::Key;
 use self::widgets::{arrival, focus_if_free, keys};
 use super::{At, TabId};
-use crate::code_view::{LINE, code_view};
+use crate::code_view::LINE;
 use crate::field_keys::field_keys;
 use crate::icons::{Icon, icon};
 use crate::split::{Widths, split};
 use crate::{App, Message, medium, motion, off_thread, styles, theme};
 
+mod code;
 mod contents;
+mod editor;
 mod rows;
 mod tree;
 mod widgets;
@@ -45,6 +52,12 @@ pub const NO_PERMISSION: &str = "You do not have permission to read this file";
 pub const OUTSIDE: &str = "This link goes out of the folder";
 pub const NOT_A_FILE: &str = "This is not a file that can be shown";
 pub const RETRY: &str = "Retry";
+pub const SAVE: &str = "Save";
+pub const DISCARD: &str = "Discard";
+/// The file was written by someone else, and here it has changes that are not saved.
+pub const CHANGED: &str = "This file changed on disk";
+pub const RELOAD: &str = "Reload";
+pub const OVERWRITE: &str = "Overwrite";
 const LOADING: &str = "Reading the files";
 
 /// Over this width of the panel, the tree and the file are side by side.
@@ -62,6 +75,11 @@ const KEYS: &str = "files";
 pub const FIELD: &str = "files-search";
 pub const LIST: &str = "files-list";
 pub const TEXT: &str = "files-text";
+/// The text itself, inside what is scrolled.
+pub const CODE: &str = "files-code";
+
+/// After this long without a change, the colors are found again.
+const PAINT: Duration = Duration::from_millis(120);
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -78,7 +96,18 @@ pub enum Event {
     Key(TabId, Key),
     Scrolled { tab: TabId, of: Part, offset: AbsoluteOffset, height: f32 },
     Read { tab: TabId, request: u64, result: Result<Read, Failure> },
+    /// Something in the text of the open file.
+    Act(TabId, Act),
+    /// Nothing changed in it for a moment.
+    Paint { tab: TabId, version: u64 },
     Colored { tab: TabId, version: u64, colors: Option<Arc<Colors>> },
+    Save(TabId),
+    /// Back to what is on disk.
+    Discard(TabId),
+    /// What is here goes over what is on disk.
+    Overwrite(TabId),
+    /// The file that was opened as `number` was written, or not.
+    Saved { number: u64, text: String, result: Result<Written, String> },
     /// Back to the tree.
     Back(TabId),
     Copy(TabId, Copied),
@@ -132,10 +161,32 @@ pub enum Read {
 
 #[derive(Debug, Clone)]
 pub enum Body {
-    Text(Arc<Text>),
+    Text(Arc<Text>, Code),
     /// Why it is not shown.
     Note(&'static str),
     /// It could not be read.
+    Failed(String),
+}
+
+impl Body {
+    /// Slow if it is long.
+    fn of(raw: String) -> Self {
+        let text = Text::new(raw);
+        let code = match text.is_fixed() {
+            Some(_) => Code::new(&contents::cut(&text.raw)),
+            None => Code::new(&text.raw),
+        };
+        Self::Text(Arc::new(text), code)
+    }
+}
+
+/// Why what is here is not what is on disk, besides being changed here.
+enum Clash {
+    /// It says this there.
+    Changed(String),
+    /// It is not there, or it can not be shown any more.
+    Gone(&'static str),
+    /// It could not be written.
     Failed(String),
 }
 
@@ -198,8 +249,18 @@ struct Viewer {
     /// `None`: it is being read.
     body: Option<Body>,
     colors: Option<Arc<Colors>>,
-    /// Changes with its text.
-    version: u64,
+    /// Changes with its colors.
+    shade: u64,
+    /// Why it can only be read.
+    fixed: Option<&'static str>,
+    /// It has changes that are not on disk.
+    unsaved: bool,
+    /// Since when, if that was seen.
+    since: Option<Option<Instant>>,
+    clash: Option<Clash>,
+    /// It is being written, and whether it has to be again.
+    saving: bool,
+    again: bool,
     slow: bool,
     scroll: Scroll,
     copied: Option<(Copied, u64, Option<Instant>)>,
@@ -213,7 +274,13 @@ impl Viewer {
             number,
             body: None,
             colors: None,
-            version: number,
+            shade: number,
+            fixed: None,
+            unsaved: false,
+            since: None,
+            clash: None,
+            saving: false,
+            again: false,
             slow: false,
             scroll: Scroll::default(),
             copied: None,
@@ -223,8 +290,48 @@ impl Viewer {
 
     fn text(&self) -> Option<&Arc<Text>> {
         match &self.body {
-            Some(Body::Text(text)) => Some(text),
+            Some(Body::Text(text, _)) => Some(text),
             _ => None,
+        }
+    }
+
+    fn code(&mut self) -> Option<&mut Code> {
+        match &mut self.body {
+            Some(Body::Text(_, code)) => Some(code),
+            _ => None,
+        }
+    }
+
+    /// What is on disk is `raw`; what is here stays.
+    fn is_on_disk(&mut self, raw: String) {
+        if let Some(Body::Text(text, code)) = &mut self.body {
+            self.unsaved = !code.is(&raw);
+            *text = Arc::new(Text::new(raw));
+        }
+    }
+
+    /// Changes the text; whether it did.
+    fn change(&mut self, change: impl FnOnce(&mut Code) -> Option<code::Change>) -> bool {
+        let Some(Body::Text(text, code)) = &mut self.body else {
+            return false;
+        };
+        let Some(change) = change(code) else {
+            return false;
+        };
+        self.unsaved = !code.is(&text.raw);
+        self.shade = code.version();
+        // Those on their way are of another text.
+        self.stop = Stop::default();
+        if let Some(colors) = &mut self.colors {
+            Arc::make_mut(colors).follow(change);
+        }
+        true
+    }
+
+    /// What it has comes from `before`, that was in its place.
+    fn follow(&mut self, before: &mut Self) {
+        if let (Some(Body::Text(_, code)), Some(there)) = (&mut self.body, before.code()) {
+            *code = code.clone().at(there);
         }
     }
 }
@@ -303,6 +410,9 @@ impl Folder {
 #[derive(Default)]
 pub(crate) struct Folders {
     tabs: HashMap<TabId, Folder>,
+    /// The files that are not open any more and have changes that are not saved, each with its folder.
+    /// They are as they were when they are opened again, in any thread.
+    aside: Vec<(String, Viewer)>,
     last: u64,
 }
 
@@ -311,6 +421,51 @@ impl Folders {
     fn next(&mut self) -> u64 {
         self.last += 1;
         self.last
+    }
+
+    /// Something else takes the place of the file that is open in a tab.
+    fn keep_aside(&mut self, tab: TabId) {
+        let Some(folder) = self.tabs.get_mut(&tab) else {
+            return;
+        };
+        let viewer = folder.viewer.take().filter(|viewer| viewer.unsaved || viewer.saving);
+        if let (Some(place), Some(viewer)) = (&folder.path, viewer) {
+            self.aside.push((place.clone(), viewer));
+        }
+    }
+
+    /// The changes that a file has and are not saved, if it is not in `tab` where they are.
+    fn take(&mut self, tab: TabId, place: &str, path: &str) -> Option<Viewer> {
+        let is_it = |viewer: &Viewer| viewer.path == path;
+        if let Some(at) = self.aside.iter().rposition(|(there, it)| there == place && is_it(it)) {
+            return Some(self.aside.remove(at).1);
+        }
+        let mut others = self.tabs.iter_mut().filter(|(other, _)| **other != tab);
+        others.find_map(|(_, folder)| {
+            let is_there = folder.path.as_deref() == Some(place);
+            let viewer = folder.viewer.take_if(|it| is_there && it.unsaved && is_it(it))?;
+            folder.shown = false;
+            Some(viewer)
+        })
+    }
+
+    fn viewers(&self) -> impl Iterator<Item = (&str, &Viewer)> {
+        let open = self.tabs.values();
+        let open = open.filter_map(|it| Some((it.path.as_deref()?, it.viewer.as_ref()?)));
+        open.chain(self.aside.iter().map(|(place, viewer)| (place.as_str(), viewer)))
+    }
+
+    fn viewer(&mut self, number: u64) -> Option<(&str, &mut Viewer)> {
+        let open = self.tabs.values_mut();
+        let open = open.filter_map(|it| Some((it.path.as_deref()?, it.viewer.as_mut()?)));
+        let aside = self.aside.iter_mut().map(|(place, viewer)| (place.as_str(), viewer));
+        open.chain(aside).find(|(_, viewer)| viewer.number == number)
+    }
+
+    /// The files with changes that are not saved, by the number of each one and its path.
+    pub(crate) fn unsaved(&self) -> Vec<(u64, &str)> {
+        let viewers = self.viewers().filter(|(_, viewer)| viewer.unsaved || viewer.saving);
+        viewers.map(|(_, viewer)| (viewer.number, viewer.path.as_str())).collect()
     }
 }
 
@@ -322,6 +477,8 @@ pub struct OpenFile<'a> {
     /// `None`: it is not text, or not read yet.
     pub text: Option<&'a str>,
     pub colored: bool,
+    /// It has changes that are not on disk.
+    pub unsaved: bool,
 }
 
 async fn list(folder: String, before: Option<Arc<Files>>) -> Result<Arc<Files>, Failure> {
@@ -350,28 +507,40 @@ async fn read(
     dark: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<Read, Failure> {
-    let note = |note| Ok(Read::New { body: Body::Note(note), colors: None });
     let raw = match disk::read(&PathBuf::from(folder), &path).await? {
         Content::Text(raw) => raw,
-        Content::Binary => return note(BINARY),
-        Content::TooLarge => return note(TOO_LARGE),
-        Content::Gone => return note(GONE),
-        Content::NoPermission => return note(NO_PERMISSION),
-        Content::Outside => return note(OUTSIDE),
-        Content::NotAFile => return note(NOT_A_FILE),
+        other => return Ok(Read::New { body: Body::Note(note_of(&other)), colors: None }),
     };
     let read = off_thread(move || {
         if before.as_ref().is_some_and(|before| before.raw == raw) {
             return Read::Same;
         }
-        let text = Arc::new(Text::new(raw));
-        let colors = before.and_then(|_| contents::color(&text, name_of(&path), dark, &stop));
-        Read::New { body: Body::Text(text), colors: colors.map(Arc::new) }
+        let body = Body::of(raw);
+        let colors = match &body {
+            Body::Text(_, code) if before.is_some() => {
+                contents::color(code.lines(), name_of(&path), dark, &stop)
+            }
+            _ => None,
+        };
+        Read::New { body, colors: colors.map(Arc::new) }
     });
     read.await.ok_or_else(|| Failure { gone: false, message: "it could not be laid out".into() })
 }
 
-fn name_of(path: &str) -> &str {
+/// Why it is not shown.
+fn note_of(content: &Content) -> &'static str {
+    match content {
+        Content::Text(_) => CHANGED,
+        Content::Binary => BINARY,
+        Content::TooLarge => TOO_LARGE,
+        Content::Gone => GONE,
+        Content::NoPermission => NO_PERMISSION,
+        Content::Outside => OUTSIDE,
+        Content::NotAFile => NOT_A_FILE,
+    }
+}
+
+pub(super) fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
@@ -397,6 +566,7 @@ impl App {
             path: &viewer.path,
             text: viewer.text().map(|text| text.raw.as_str()),
             colored: viewer.colors.is_some(),
+            unsaved: viewer.unsaved,
         })
     }
 
@@ -411,6 +581,10 @@ impl App {
     }
 
     pub(super) fn files_shown(&mut self, at: &At) -> Task<Message> {
+        let there = self.side.files.tabs.get(&at.tab);
+        if there.is_some_and(|there| there.path != at.folder) {
+            self.side.files.keep_aside(at.tab);
+        }
         let folder = self.side.files.tabs.entry(at.tab).or_default();
         if folder.path != at.folder {
             // Opened to look for something.
@@ -495,9 +669,18 @@ impl App {
             folder.reading.take_if(|(_, reading)| *reading != path);
             return keyboard;
         }
-        if viewer.is_none_or(|viewer| viewer.body.is_none()) {
-            folder.viewer = Some(Viewer::new(path.clone(), number));
+        let place = folder.path.clone().unwrap_or_default();
+        let has_it = folder.viewer.as_ref().is_some_and(|it| it.path == path && it.body.is_some());
+        let is_free = viewer.is_none_or(|viewer| viewer.body.is_none());
+        let aside = if has_it { None } else { self.side.files.take(tab, &place, &path) };
+        if aside.is_some() || is_free && !has_it {
+            self.side.files.keep_aside(tab);
         }
+        let Some(folder) = self.files_of(tab) else {
+            return Task::none();
+        };
+        let viewer = folder.viewer.take().or(aside);
+        folder.viewer = viewer.or_else(|| Some(Viewer::new(path.clone(), number)));
         folder.shown = true;
         Task::batch([keyboard, self.files_read(tab, path)])
     }
@@ -526,22 +709,18 @@ impl App {
         match event {
             Event::Listed { tab, request, result } => return self.files_listed(tab, request, result),
             Event::Slow { tab, request } => {
-                let number = self.side.files.next();
                 let Some(folder) = self.files_of(tab) else {
                     return Task::none();
                 };
                 if folder.request == request {
                     folder.slow = folder.files.is_none();
                 }
-                if let Some((_, path)) = folder.reading.take_if(|(reading, _)| *reading == request) {
+                let reading = folder.reading.as_ref().filter(|(reading, _)| *reading == request);
+                if let Some((_, path)) = reading.cloned() {
                     // The one before does not stay for longer.
-                    if folder.viewer.as_ref().is_none_or(|viewer| viewer.path != path) {
-                        folder.viewer = Some(Viewer::new(path.clone(), number));
-                    }
-                    if let Some(viewer) = &mut folder.viewer {
+                    if let Some(viewer) = self.files_viewer(tab, &path) {
                         viewer.slow = true;
                     }
-                    folder.reading = Some((request, path));
                 }
             }
             Event::Retry(tab) => return self.files_reload(tab),
@@ -605,11 +784,38 @@ impl App {
             }
             Event::Read { tab, request, result } => return self.files_was_read(tab, request, result),
             Event::Colored { tab, version, colors } => {
+                let shade = self.side.files.next();
                 let viewer = self.files_of(tab).and_then(|folder| folder.viewer.as_mut());
-                if let Some(viewer) = viewer.filter(|viewer| viewer.version == version) {
+                let Some(viewer) = viewer else {
+                    return Task::none();
+                };
+                if colors.is_some() && viewer.code().is_some_and(|code| code.version() == version) {
                     viewer.colors = colors;
+                    viewer.shade = shade;
                 }
             }
+            Event::Paint { tab, version } => return self.files_paint(tab, version),
+            Event::Act(tab, act) => return self.files_act(tab, act),
+            Event::Save(tab) => {
+                let viewer = self.files_of(tab).and_then(|folder| folder.viewer.as_ref());
+                if let Some(number) = viewer.map(|viewer| viewer.number) {
+                    return self.files_save(number);
+                }
+            }
+            Event::Discard(tab) => return self.files_discard(tab),
+            Event::Overwrite(tab) => {
+                let viewer = self.files_of(tab).and_then(|folder| folder.viewer.as_mut());
+                let Some(viewer) = viewer else {
+                    return Task::none();
+                };
+                if let Some(Clash::Changed(raw)) = viewer.clash.take_if(|it| matches!(it, Clash::Changed(_)))
+                {
+                    let number = viewer.number;
+                    viewer.is_on_disk(raw);
+                    return self.files_save(number);
+                }
+            }
+            Event::Saved { number, text, result } => return self.files_saved(number, text, result),
             Event::Back(tab) => {
                 if let Some(folder) = self.files_of(tab) {
                     folder.shown = false;
@@ -624,10 +830,11 @@ impl App {
                 let Some(viewer) = viewer else {
                     return Task::none();
                 };
-                let copied = match (what, viewer.text()) {
+                let copied = match (what, &viewer.body) {
                     (Copied::Path, _) => viewer.path.clone(),
-                    (Copied::Contents, Some(text)) => text.raw.clone(),
-                    (Copied::Contents, None) => return Task::none(),
+                    (Copied::Contents, Some(Body::Text(_, code))) if viewer.unsaved => code.raw(),
+                    (Copied::Contents, Some(Body::Text(text, _))) => text.raw.clone(),
+                    (Copied::Contents, _) => return Task::none(),
                 };
                 viewer.copied = Some((what, copy, start));
                 let ended = Task::perform(pause(COPIED), move |()| {
@@ -703,8 +910,7 @@ impl App {
         request: u64,
         result: Result<Read, Failure>,
     ) -> Task<Message> {
-        let (number, version) = (self.side.files.next(), self.side.files.next());
-        let dark = self.mode == theme::Mode::Dark;
+        let shade = self.side.files.next();
         let Some(folder) = self.files_of(tab) else {
             return Task::none();
         };
@@ -712,8 +918,17 @@ impl App {
             return Task::none();
         };
         folder.moves = true;
+        let there = folder.viewer.as_mut().filter(|viewer| viewer.path == path);
+        // What was read may be from before it was written.
+        let is_saving = there.as_ref().is_some_and(|viewer| viewer.saving);
         let (body, colors) = match result {
-            Ok(Read::Same) => return Task::none(),
+            _ if is_saving => return Task::none(),
+            Ok(Read::Same) => {
+                if let Some(viewer) = there {
+                    viewer.clash.take_if(|clash| !matches!(clash, Clash::Failed(_)));
+                }
+                return Task::none();
+            }
             Ok(Read::New { body, colors }) => (body, colors),
             Err(failure) if failure.gone => {
                 folder.failed = Some(failure);
@@ -724,24 +939,219 @@ impl App {
                 (Body::Failed(error), None)
             }
         };
-        if folder.viewer.as_ref().is_none_or(|viewer| viewer.path != path) {
-            folder.viewer = Some(Viewer::new(path, number));
+        // What is not saved stays, whatever is on disk.
+        if let Some(viewer) = there.filter(|viewer| viewer.unsaved) {
+            viewer.clash = match body {
+                Body::Text(text, _) if viewer.code().is_some_and(|code| code.is(&text.raw)) => {
+                    viewer.is_on_disk(text.raw.clone());
+                    None
+                }
+                Body::Text(text, _) => Some(Clash::Changed(text.raw.clone())),
+                Body::Note(note) => Some(Clash::Gone(note)),
+                Body::Failed(error) => Some(Clash::Failed(error)),
+            };
+            return Task::none();
         }
-        let Some(viewer) = &mut folder.viewer else {
+        let Some(viewer) = self.files_viewer(tab, &path) else {
             return Task::none();
         };
-        viewer.body = Some(body);
+        let mut now = Viewer::new(path, viewer.number);
+        now.body = Some(body);
+        now.fixed = now.text().and_then(|text| text.is_fixed());
+        now.follow(viewer);
+        viewer.body = now.body;
+        viewer.fixed = now.fixed;
         viewer.colors = colors;
-        viewer.version = version;
+        viewer.shade = shade;
         viewer.slow = false;
-        let (Some(text), None) = (viewer.text().cloned(), &viewer.colors) else {
+        viewer.clash = None;
+        match (viewer.colors.is_some(), viewer.code().map(|code| code.version())) {
+            (false, Some(version)) => self.files_paint(tab, version),
+            _ => Task::none(),
+        }
+    }
+
+    /// The file `path` in a tab, in the place of another one if it was there.
+    fn files_viewer(&mut self, tab: TabId, path: &str) -> Option<&mut Viewer> {
+        let number = self.side.files.next();
+        let there = self.files_of(tab)?.viewer.as_ref();
+        if there.is_none_or(|viewer| viewer.path != path) {
+            self.side.files.keep_aside(tab);
+            self.files_of(tab)?.viewer = Some(Viewer::new(path.to_owned(), number));
+        }
+        self.files_of(tab)?.viewer.as_mut()
+    }
+
+    /// Finds the colors of the open file, if it is still `version`.
+    fn files_paint(&mut self, tab: TabId, version: u64) -> Task<Message> {
+        let dark = self.mode == theme::Mode::Dark;
+        let viewer = self.files_of(tab).and_then(|folder| folder.viewer.as_mut());
+        let Some(viewer) = viewer else {
             return Task::none();
         };
         let (path, stop) = (viewer.path.clone(), viewer.stop.0.clone());
-        let color = off_thread(move || contents::color(&text, name_of(&path), dark, &stop));
+        let Some(code) = viewer.code().filter(|code| code.version() == version) else {
+            return Task::none();
+        };
+        let lines = code.lines().to_vec();
+        let color = off_thread(move || contents::color(&lines, name_of(&path), dark, &stop));
         Task::perform(color, move |colors| {
             message(Event::Colored { tab, version, colors: colors.flatten().map(Arc::new) })
         })
+    }
+
+    /// What follows a change in the text of the open file.
+    fn files_changed(&mut self, tab: TabId) -> Task<Message> {
+        let start = self.moves().then(Instant::now);
+        let Some(folder) = self.files_of(tab) else {
+            return Task::none();
+        };
+        folder.moves = true;
+        let Some(viewer) = &mut folder.viewer else {
+            return Task::none();
+        };
+        if !viewer.unsaved {
+            viewer.since = None;
+        } else if viewer.since.is_none() {
+            viewer.since = Some(start);
+        }
+        let Some(version) = viewer.code().map(|code| code.version()) else {
+            return Task::none();
+        };
+        Task::perform(pause(PAINT), move |()| message(Event::Paint { tab, version }))
+    }
+
+    fn files_act(&mut self, tab: TabId, act: Act) -> Task<Message> {
+        let viewer = self.files_of(tab).and_then(|folder| folder.viewer.as_mut());
+        let Some(viewer) = viewer else {
+            return Task::none();
+        };
+        match act {
+            Act::Edit(edit) => {
+                let moves = matches!(
+                    edit,
+                    Edit::Left { .. } | Edit::Right { .. } | Edit::To { .. } | Edit::Word(_)
+                        | Edit::Line(_) | Edit::All
+                );
+                if (moves || viewer.fixed.is_none()) && viewer.change(|code| code.edit(edit)) {
+                    return self.files_changed(tab);
+                }
+            }
+            Act::Copy { cut } => {
+                let Some(copied) = viewer.code().and_then(|code| code.copied()) else {
+                    return Task::none();
+                };
+                let copy = iced::clipboard::write(copied);
+                let cut = cut && viewer.fixed.is_none();
+                if cut && viewer.change(|code| code.edit(Edit::Backspace(Reach::Letter))) {
+                    return Task::batch([copy, self.files_changed(tab)]);
+                }
+                return copy;
+            }
+            Act::Save => return self.files_event(Event::Save(tab)),
+            Act::Scroll(y) => return operation::scroll_by(TEXT, AbsoluteOffset { x: 0.0, y }),
+            Act::Leave => return operation::focus(KEYS),
+        }
+        Task::none()
+    }
+
+    /// Writes the changes of the file that was opened as `number`.
+    fn files_save(&mut self, number: u64) -> Task<Message> {
+        let Some((place, viewer)) = self.side.files.viewer(number) else {
+            return Task::none();
+        };
+        if viewer.saving {
+            viewer.again = true;
+            return Task::none();
+        }
+        let (true, Some(Body::Text(before, code))) = (viewer.unsaved, &viewer.body) else {
+            return Task::none();
+        };
+        let (place, path) = (PathBuf::from(place), viewer.path.clone());
+        let (before, text) = (before.clone(), code.raw());
+        viewer.saving = true;
+        viewer.clash = None;
+        let written = text.clone();
+        let write = async move { disk::write(&place, &path, &before.raw, &text).await };
+        Task::perform(write, move |result| {
+            let result = result.map_err(|error| error.message);
+            message(Event::Saved { number, text: written.clone(), result })
+        })
+    }
+
+    fn files_saved(
+        &mut self,
+        number: u64,
+        text: String,
+        result: Result<Written, String>,
+    ) -> Task<Message> {
+        for folder in self.side.files.tabs.values_mut() {
+            if let Some(viewer) = folder.viewer.as_ref().filter(|it| it.number == number) {
+                folder.moves = true;
+                // It may be from before.
+                folder.reading.take_if(|(_, path)| *path == viewer.path);
+            }
+        }
+        let Some((_, viewer)) = self.side.files.viewer(number) else {
+            return Task::none();
+        };
+        viewer.saving = false;
+        let again = std::mem::take(&mut viewer.again);
+        match result {
+            Ok(Written::Done) => {
+                viewer.is_on_disk(text);
+                if !viewer.unsaved {
+                    viewer.since = None;
+                } else if again {
+                    return self.files_save(number);
+                }
+            }
+            Ok(Written::Changed(there)) => {
+                viewer.clash = Some(match there {
+                    Content::Text(raw) => Clash::Changed(raw),
+                    other => Clash::Gone(note_of(&other)),
+                });
+            }
+            Err(error) => viewer.clash = Some(Clash::Failed(format!("Could not save: {error}"))),
+        }
+        let failed = viewer.clash.is_some().then(|| viewer.path.clone());
+        self.side.files.aside.retain(|(_, viewer)| viewer.unsaved || viewer.saving);
+        self.files_closing(failed)
+    }
+
+    /// Saves every file with changes, to close the app.
+    pub(crate) fn files_save_all(&mut self) -> Task<Message> {
+        let numbers: Vec<_> = self.side.files.unsaved().iter().map(|(number, _)| *number).collect();
+        Task::batch(numbers.into_iter().map(|number| self.files_save(number)))
+    }
+
+    /// Leaves the open file as it is on disk: it can be undone, as anything written in it.
+    fn files_discard(&mut self, tab: TabId) -> Task<Message> {
+        let viewer = self.files_of(tab).and_then(|folder| folder.viewer.as_mut());
+        let Some(viewer) = viewer.filter(|viewer| !viewer.saving) else {
+            return Task::none();
+        };
+        match viewer.clash.take() {
+            Some(Clash::Changed(raw)) => viewer.is_on_disk(raw),
+            Some(Clash::Gone(note)) => {
+                viewer.body = Some(Body::Note(note));
+                viewer.unsaved = false;
+                viewer.since = None;
+                return Task::none();
+            }
+            _ => {}
+        }
+        let Some(text) = viewer.text().cloned() else {
+            return Task::none();
+        };
+        viewer.fixed = text.is_fixed();
+        if viewer.fixed.is_some() {
+            viewer.body = Some(Body::of(text.raw.clone()));
+            viewer.unsaved = false;
+        } else {
+            viewer.change(|code| code.put(&text.raw));
+        }
+        self.files_changed(tab)
     }
 
     fn files_press(&mut self, tab: TabId, index: usize) -> Task<Message> {
@@ -861,6 +1271,7 @@ impl App {
     }
 
     pub(super) fn files_closed(&mut self, tab: TabId) {
+        self.side.files.keep_aside(tab);
         self.side.files.tabs.remove(&tab);
     }
 
@@ -922,7 +1333,7 @@ impl App {
         let sides = split(self.files_tree(tab, folder, moves), file, widths, moves);
         let escapes = !folder.query.is_empty() || folder.shown && covers;
         let ready = folder.wants.then(|| message(Event::Ready(tab)));
-        keys(sides, KEYS, FIELD, escapes, move |key| message(Event::Key(tab, key)), ready)
+        keys(sides, KEYS, [FIELD, CODE], escapes, move |key| message(Event::Key(tab, key)), ready)
     }
 
     fn files_tree<'a>(&'a self, tab: TabId, folder: &'a Folder, moves: bool) -> Element<'a, Message> {
@@ -984,7 +1395,11 @@ impl App {
         };
         let open = folder.viewer.as_ref().filter(|_| folder.shown);
         let open = folder.reading.as_ref().map(|(_, path)| path).or(open.map(|open| &open.path));
+        let unsaved = self.side.files.viewers().filter(|(place, viewer)| {
+            viewer.unsaved && folder.path.as_deref() == Some(*place)
+        });
         let rows = Rows {
+            unsaved: unsaved.filter_map(|(_, viewer)| files.place(&viewer.path)).collect(),
             palette: p,
             source,
             version,
@@ -1031,14 +1446,29 @@ impl App {
         let start = covers.then(|| back("file-back", Icon::ArrowLeft, "Back to the files (esc)"));
         let end = (!covers).then(|| back("file-close", Icon::Close, "Close the file"));
         let reveal = Some(message(Event::Reveal(tab)));
+        let act = |name, style: Style, event| {
+            let press = (!viewer.saving).then(|| message(event));
+            let name = text(name).size(12).wrapping(text::Wrapping::None);
+            button(name).padding([4, 9]).style(style).on_press_maybe(press)
+        };
+        let since = viewer.since.filter(|_| viewer.unsaved && viewer.clash.is_none());
+        let save = since.map(|since| {
+            let discard = act(DISCARD, Box::new(styles::ghost(p)), Event::Discard(tab));
+            let save = act(SAVE, Box::new(styles::primary(p)), Event::Save(tab));
+            motion::pop(row![discard, container(save).id("file-save")].spacing(2), since)
+        });
+        let taken = if save.is_some() { 120.0 } else { 0.0 };
         let tools = row![
+            save,
             copy(Copied::Path, "file-copy-path", "Copy path"),
             copy(Copied::Contents, "file-copy", "Copy contents"),
             self.bar_button("file-reveal", Icon::FolderOpen, "Reveal in Finder", false, reveal),
             end
         ]
+        .align_y(Center)
         .spacing(2);
-        let (inside, name) = heading(&viewer.path, ((width - 4.0 * 34.0 - 48.0) / 7.0) as usize);
+        let room = (width - 4.0 * 34.0 - 48.0 - taken) / 7.0;
+        let (inside, name) = heading(&viewer.path, room as usize);
         let path = row![
             text(inside).size(13).color(p.muted_foreground).wrapping(text::Wrapping::None),
             text(name).size(13).font(medium()).wrapping(text::Wrapping::None)
@@ -1055,27 +1485,53 @@ impl App {
             None => (0, space().into()),
             Some(Body::Note(note)) => (2, self.files_note(note, None)),
             Some(Body::Failed(error)) => (3, self.files_note(error, Some(tab))),
-            Some(Body::Text(it)) if it.is_empty() => (4, self.files_note(EMPTY_FILE, None)),
-            Some(Body::Text(it)) => (5, self.files_code(tab, viewer, it)),
+            Some(Body::Text(_, code)) => (5, self.files_code(tab, viewer, code)),
         };
+        let said = match (&viewer.clash, viewer.fixed) {
+            (Some(Clash::Changed(_)), _) => {
+                let reload = act(RELOAD, Box::new(styles::ghost(p)), Event::Discard(tab));
+                let over = act(OVERWRITE, Box::new(styles::outline(p)), Event::Overwrite(tab));
+                Some((CHANGED, p.approval, row![reload, over]))
+            }
+            (Some(Clash::Gone(note)), _) => {
+                let discard = act(DISCARD, Box::new(styles::outline(p)), Event::Discard(tab));
+                Some((*note, p.approval, row![discard]))
+            }
+            (Some(Clash::Failed(error)), _) => {
+                let discard = act(DISCARD, Box::new(styles::ghost(p)), Event::Discard(tab));
+                let retry = act(RETRY, Box::new(styles::outline(p)), Event::Save(tab));
+                Some((error.as_str(), p.failed, row![discard, retry]))
+            }
+            (None, Some(fixed)) => Some((fixed, p.muted_foreground, row![])),
+            (None, None) => None,
+        };
+        let is_said = said.is_some();
+        let said = said.map(|(said, color, choices)| {
+            let said = container(text(said).size(12).color(color)).width(Fill);
+            let said = row![said, choices.spacing(4)].spacing(8).align_y(Center);
+            let under = rule::horizontal(1).style(styles::divider(styles::over(p.background, p.border)));
+            column![container(said).padding([5, 14]), under]
+        });
+        let said = motion::unfold(said.unwrap_or_else(|| column![]), is_said, moves);
         // From one of these to another there is nothing to scroll, but in the last one.
         let body = arrival(body, (viewer.number, scene), p.background, moves);
-        column![heading, line, container(body).width(Fill).height(Fill)].width(Fill).into()
+        column![heading, line, said, container(body).width(Fill).height(Fill)].width(Fill).into()
     }
 
-    fn files_code<'a>(&'a self, tab: TabId, viewer: &'a Viewer, text: &Arc<Text>) -> Element<'a, Message> {
+    fn files_code<'a>(&'a self, tab: TabId, viewer: &'a Viewer, code: &'a Code) -> Element<'a, Message> {
         let p = self.palette;
-        let lines = Numbered {
-            text: text.clone(),
+        let editor = Editor {
+            id: iced::advanced::widget::Id::new(CODE),
+            palette: p,
+            code,
             colors: viewer.colors.clone(),
-            plain: styles::mix(p.background, p.foreground, 0.88),
-            version: viewer.version,
+            shade: viewer.shade,
+            fixed: viewer.fixed.is_some(),
+            hint: EMPTY_FILE,
+            on_act: Box::new(move |act| message(Event::Act(tab, act))),
         };
-        let muted = styles::mix(p.background, p.muted_foreground, 0.6);
-        let bar = || Scrollbar::new().width(8).scroller_width(6);
-        scrollable(code_view(lines, muted, p.background, None))
+        scrollable(editor)
             .id(TEXT)
-            .direction(Direction::Both { vertical: bar(), horizontal: bar() })
             .width(Fill)
             .height(Fill)
             .style(styles::scrollbar(p))
@@ -1083,6 +1539,9 @@ impl App {
             .into()
     }
 }
+
+/// How a button looks.
+type Style = Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>;
 
 fn scrolled(tab: TabId, of: Part, seen: Viewport) -> Message {
     let height = seen.bounds().height;

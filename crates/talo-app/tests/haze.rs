@@ -375,7 +375,7 @@ async fn s5_the_card_haze_is_rendered_for_its_size_and_follows_the_chat() {
 }
 
 #[tokio::test]
-async fn s15_the_haze_of_a_conversation_is_ready_before_its_first_message() {
+async fn s19_the_haze_of_a_conversation_is_ready_before_its_first_message() {
     let (dir, chat) = data_with_image().await;
     let mut app = boot(dir.path().to_path_buf()).await;
     update(&mut app, Message::ScaleFactor(1.0)).await;

@@ -41,6 +41,7 @@ pub mod failed_copy;
 pub mod choices;
 pub mod code_view;
 mod effort_bar;
+pub mod file_icons;
 mod field_keys;
 pub mod fonts;
 pub mod close_dialog;
@@ -473,6 +474,10 @@ pub enum Message {
     CancelClose,
     /// `Stop and Close` in it.
     StopAndClose,
+    /// `Save and Close` in the one about the files with changes.
+    SaveAndClose,
+    /// `Close Without Saving` in it.
+    CloseUnsaved,
     /// A second passed while agents run ([`App::ticks`]).
     Tick(SystemTime),
     /// The window got the focus, or lost it.
@@ -690,6 +695,8 @@ pub struct App {
     unsaved: bool,
     /// The question before closing with agents running, or their end.
     close: Option<close_dialog::Step>,
+    /// It closes without the changes of the files that are not saved.
+    leaves_unsaved: bool,
     /// Since that question opened, a message was given back to its field: the app stays open.
     given_back: bool,
     /// The window asked to close: exit once the pending write ends.
@@ -819,6 +826,7 @@ impl App {
             sidebar_size: None,
             unsaved: false,
             close: None,
+            leaves_unsaved: false,
             given_back: false,
             closing: false,
             exiting: false,
@@ -1454,8 +1462,25 @@ impl App {
             Message::SidebarResized(size) => self.sidebar_size = Some(size),
             Message::CloseRequested(_) | Message::QuitRequested => return self.request_close(),
             Message::CancelClose => {
-                if self.close == Some(close_dialog::Step::Asking) {
+                if matches!(
+                    self.close,
+                    Some(close_dialog::Step::Asking | close_dialog::Step::Unsaved)
+                ) {
                     self.close = None;
+                    self.leaves_unsaved = false;
+                }
+            }
+            Message::SaveAndClose => {
+                if self.close == Some(close_dialog::Step::Unsaved) {
+                    self.close = Some(close_dialog::Step::Saving);
+                    return self.files_save_all();
+                }
+            }
+            Message::CloseUnsaved => {
+                if self.close == Some(close_dialog::Step::Unsaved) {
+                    self.close = None;
+                    self.leaves_unsaved = true;
+                    return self.request_close();
                 }
             }
             Message::StopAndClose => {
@@ -1625,6 +1650,24 @@ impl App {
             || self.unsaved
             || self.saving
             || self.is_storing()
+            || !self.side.files.unsaved().is_empty()
+    }
+
+    /// A file was saved, or `failed`: once they all are, the closing that waited for them goes on.
+    pub(crate) fn files_closing(&mut self, failed: Option<String>) -> Task<Message> {
+        if self.close != Some(close_dialog::Step::Saving) {
+            return Task::none();
+        }
+        if let Some(path) = failed {
+            self.close = None;
+            self.notice = Some(format!("Could not save {path}: open it to see why"));
+            return Task::none();
+        }
+        if !self.side.files.unsaved().is_empty() {
+            return Task::none();
+        }
+        self.close = None;
+        self.request_close()
     }
 
     /// The agents at work, with the one whose thread is being created.
@@ -1664,6 +1707,13 @@ impl App {
                 Task::none()
             };
         }
+        if self.close == Some(close_dialog::Step::Saving) {
+            return Task::none();
+        }
+        if !self.leaves_unsaved && !self.side.files.unsaved().is_empty() {
+            self.closing = false;
+            return self.ask_to_close(close_dialog::Step::Unsaved);
+        }
         if self.working() == 0 {
             self.close = None;
             return self.leave();
@@ -1673,7 +1723,11 @@ impl App {
         if self.close.is_none() {
             self.given_back = false;
         }
-        self.close = Some(close_dialog::Step::Asking);
+        self.ask_to_close(close_dialog::Step::Asking)
+    }
+
+    fn ask_to_close(&mut self, step: close_dialog::Step) -> Task<Message> {
+        self.close = Some(step);
         let unfocus = self.release_keyboard();
         let show = self
             .window_id
@@ -2299,7 +2353,14 @@ impl App {
             .height(Fill);
         let dialog = self
             .close
-            .map(|step| close_dialog::view(p, step, self.working()))
+            .map(|step| match step {
+                close_dialog::Step::Unsaved | close_dialog::Step::Saving => {
+                    let files = self.side.files.unsaved();
+                    let files: Vec<_> = files.into_iter().map(|(_, path)| path).collect();
+                    close_dialog::unsaved_view(p, step, &files)
+                }
+                _ => close_dialog::view(p, step, self.working()),
+            })
             .or_else(|| self.delete_view())
             .or_else(|| self.removal_view())
             .or_else(|| self.script_dialog_view());

@@ -16,6 +16,7 @@ use iced::{
 };
 
 use super::tree::{Files, Found, Row};
+use crate::file_icons;
 use crate::icons::{self, Icon};
 use crate::motion::{SHORT_FRAME, eased_out};
 use crate::theme::{Palette, RADIUS_MD};
@@ -28,11 +29,14 @@ const TEXT: f32 = 13.0;
 const OUT: f32 = 8.0;
 const IN: f32 = 8.0;
 /// How far a line is from those of the folder it is in, and the deepest one that is told apart.
-const INDENT: f32 = 14.0;
+const INDENT: f32 = 18.0;
 const DEEPEST: u16 = 16;
 const CHEVRON: f32 = 12.0;
-const ICON: f32 = 14.0;
-/// Between the chevron, the icon and the name.
+/// The mark of a file that is not saved.
+const DOT: f32 = 7.0;
+/// The icon of a file goes where a folder has its chevron.
+const ICON: f32 = 16.0;
+/// Between them and the name.
 const GAP: f32 = 6.0;
 
 /// How long a folder takes to open.
@@ -66,6 +70,8 @@ pub(super) struct Rows<'a, Message> {
     /// Where the keyboard is, and the file that is open, by their place in the tree.
     pub(super) marked: Option<u32>,
     pub(super) chosen: Option<u32>,
+    /// The files with changes that are not saved.
+    pub(super) unsaved: Vec<u32>,
     pub(super) on_press: Box<dyn Fn(usize) -> Message + 'a>,
 }
 
@@ -294,13 +300,9 @@ impl<Message> Rows<'_, Message> {
         })
     }
 
-    /// Where the text of a line starts: the search has no chevrons.
+    /// Where the text of a line starts.
     fn text_at(&self, depth: u16) -> f32 {
-        let chevron = match self.source {
-            Source::Tree { .. } => CHEVRON + GAP,
-            Source::Found { .. } => 0.0,
-        };
-        OUT + IN + f32::from(depth) * INDENT + chevron + ICON + GAP
+        OUT + IN + f32::from(depth) * INDENT + ICON + GAP
     }
 
     /// Draws a line whose top is at `y`; its wash only if it is still there.
@@ -337,28 +339,43 @@ impl<Message> Rows<'_, Message> {
             Source::Found { .. } => p.muted_foreground,
         };
         let color = if lit && matches!(self.source, Source::Tree { .. }) { p.foreground } else { quiet };
-        let mut icon = |kind: Icon, size: f32, x: f32, turn: f32| {
+        let start = bounds.x + OUT + IN;
+        let line_color = styles::mix(p.background, p.muted_foreground, 0.25);
+        for depth in 0..line.depth {
+            let x = start + f32::from(depth) * INDENT + (ICON / 2.0).floor();
+            let guide = Rectangle { x, y: bounds.y, width: 1.0, height: ROW };
+            if let Some(bounds) = guide.intersection(&seen) {
+                renderer.fill_quad(renderer::Quad { bounds, ..renderer::Quad::default() }, line_color);
+            }
+        }
+        let mut icon = |svg: Svg, size: f32| {
             let place = Rectangle {
-                x,
+                x: start + f32::from(line.depth) * INDENT + (ICON - size) / 2.0,
                 y: bounds.y + (ROW - size) / 2.0,
                 width: size,
                 height: size,
             };
-            let svg = Svg::new(icons::handle(kind)).color(p.muted_foreground).rotation(Radians(turn));
             renderer.draw_svg(svg, place, seen);
         };
-        let start = bounds.x + OUT + IN + f32::from(line.depth) * INDENT;
         let text = bounds.x + self.text_at(line.depth);
         if line.opens.is_some() {
-            icon(Icon::ChevronRight, CHEVRON, start, turned * std::f32::consts::FRAC_PI_2);
+            let turn = Radians(turned * std::f32::consts::FRAC_PI_2);
+            let chevron = Svg::new(icons::handle(Icon::ChevronRight));
+            icon(chevron.color(p.muted_foreground).rotation(turn), CHEVRON);
+        } else {
+            icon(Svg::new(file_icons::handle(&line.name, p)), ICON);
         }
-        let kind = match line.opens {
-            Some(true) => Icon::FolderOpen,
-            Some(false) => Icon::Folder,
-            None => Icon::File,
-        };
-        icon(kind, ICON, text - GAP - ICON, 0.0);
         renderer.fill_paragraph(&line.text, Point::new(text, bounds.y), color, seen);
+        if self.unsaved.contains(&line.node) {
+            let x = bounds.x + bounds.width - OUT - IN - DOT;
+            let y = bounds.y + (ROW - DOT) / 2.0;
+            let quad = renderer::Quad {
+                bounds: Rectangle { x, y, width: DOT, height: DOT },
+                border: border::rounded(DOT / 2.0),
+                ..renderer::Quad::default()
+            };
+            renderer.fill_quad(quad, p.foreground);
+        }
     }
 }
 
@@ -514,7 +531,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
             let shown = state.on_screen(self.count());
             let mut kept = BTreeMap::new();
             for (index, ..) in shown {
-                let room = |depth| bounds.width - self.text_at(depth) - IN - OUT;
+                let room = |depth| bounds.width - self.text_at(depth) - IN - OUT - DOT;
                 let line = match drawn.remove(&index) {
                     Some(line) => {
                         let room = room(line.depth);

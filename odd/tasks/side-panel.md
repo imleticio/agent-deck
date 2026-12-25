@@ -20,6 +20,10 @@ Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`; whole suite `
 - **S13 Subagents** (issue #76, CA1 to CA10). As in the user's third image: a tab of the panel for a subagent or a workflow of the thread, with its state, how long it has worked and a stop button; for a workflow, its phases and its agents, each with its state and time; and inside one of them, what it says and does, live. Opened from its row in the thread.
 - **S14 Branch and repository over the message field.** As in the user's fourth image, a row right over the message field, as wide as it: at the left the branch icon, the branch and a chevron, which opens the branch menu of S11; at the right GitHub's mark and the name of the repository. "que la rama este del leado izquierdo y no en el medio y en lado derecho este el logo de github con el nombre del repo". It takes the place of the block in the middle of the new thread, and of the path and branch by the title of a thread. Only in a new thread since L12: as its first message is sent, the row goes away with motion ("solo lo dejaria cuanod es nuevo chat").
 - **S15 Accent without violet** (L9). "no me gusta eso que está violeta, por que cuando pongo un fondo con una imagen, no se ve buen el color violeta es raro". The accent has no hue in either palette; links in replies are blue; the name of the project in a new thread is underlined.
+- **S16 Icons of the files** (L14). "me gustaria que tuviese iconos", as in the image of T3 Code: in the tree and in the tab, by the kind of file. From published sets, not drawn here: "no puedes sacar de algun lados los iconos? por que puede hsaber gente ue usen otros lenguajes".
+- **S17 A file is read whole** (L14). "cundo elija un archuvo lo pueda leer completo sin necesidad de agrandar la pantalla o de tener que crrer": its lines wrap at the width of the panel.
+- **S18 Editing** (L14). "tambien que permital a edicion de los archivos": in the panel, saved with Cmd+S or `Save`. Nothing is lost: not what was typed, nor what somebody else wrote in the file meanwhile.
+- **S19 The background darkens at once** (L14). "hay un bug que a veces que cuando mando e l msj tarda en oscureserese el chat".
 
 Assumptions (not said by the user): the keys above are the image's; the chevron of Browser lists local servers; the side chat forks the agent's session; a new worktree from the card is issue #8, and several terminals at the bottom issue #46.
 
@@ -35,6 +39,9 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - T9 (S13) subagents. After T6 is merged: both change the Claude adapter.
 - T10 (S14) row over the message field. Inline, after T7 is merged: it uses its branch menu. Done, 5852019.
 - T11 (S15) accent. Inline. Done, c965572.
+- T12 (S19) haze of a thread rendered before its first message. Inline. Done, 3c8aabc.
+- T13 (S17, S18) wrapped text, editor, safe write. Inline. Done: see its commit.
+- T14 (S16) icons. Inline. Done: see its commit.
 - T8 (all) integration, whole suite, review, README.
 
 ## Log
@@ -52,3 +59,5 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - **L11** (2026-12-25, the user, verbatim): "puedes volver a hacer lo fix? lo baje opus mid sin el ultracode". The confirmed findings of the own review (git and GitHub, browser, views, shell and data) are fixed inline, each with a test where one can run: the browser's, in `examples/web_view.rs`.
 - **L12** (2026-12-25, the user, verbatim, with images of the row and of the card over the messages): "eso lo de la rama y el coso del repo cuando ya se este dentro del chat no lo pondria, solo lo dejaria cuanod es nuevo chat, asi que vas a necestiar encontrar una forma de implmentar ese cambio edianate una animacion, a mi me gusta mucho las aniamciones de apple asi quejuega con eso, lo mismo que tenemos un bug cuando esta abierto el sidebar el coso de la derecha tapa el caht". Done: `motion::tuck` and `split::aside`.
 - **L13** (2026-12-25, the user, verbatim, with an image): "creo que rompi el sidebar, por que no me aparece como teniamos antes". `By project` was off, and the filter on. The image also has the window's buttons where macOS puts them: they are centered again also when the window gets or loses the focus and in another screen. Not reproduced.
+- **L14** (2026-12-25, the user, verbatim, with two images of T3 Code: the tree with icons and an open file): "hay un bug que a veces que cuando mando e l msj tarda en oscureserese el chat, lo mismo que me gustaria que tuviese iconos y cundo elija un archuvo lo pueda leer completo sin necesidad de agrandar la pantalla o de tener que crrer como ahcemo  ahora y tambien que permital a edicion de los archivos". Then, about icons drawn by hand: "no puedes sacar de algun lados los iconos? por que puede hsaber gente ue usen otros lenguajes". Risk of T13: item 1, it overwrites files of the user.
+- L15 (2026-12-25) Paused by the user (no battery). T12, T13, T14 and the docs are done. Clippy is clean; `file_icons`, `licenses` and `side_files` pass. Pending: the whole suite, cut halfway (`target/logs-r5`: `todo` has the binaries without a pass; `choices`, `choices_unknown` and `by_project` failed under load, not yet rerun alone); an independent check of T13 (it was cut, without a result); commits; install with the user's OK.

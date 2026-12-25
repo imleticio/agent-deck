@@ -416,8 +416,18 @@ black, almost black on white) that suits any background picture.
     the top searches in their paths as you type, with words in any order or only some of their letters, the
     best first. The arrows move over the lines, Enter opens one and Esc clears the search. A file opens over
     the tree, or beside it when the panel is 760 px wide or more, with line numbers and the colors of its
-    language. From its heading you can copy its path or its contents, or reveal it in the Finder. Files over 1
-    MB, binary ones and links that go out of the folder are not shown, and it says why. The list and the open
+    language; the long lines go on in the next row, so nothing is read sideways. From its heading you can copy
+    its path or its contents, or reveal it in the Finder. Files over 1 MB, binary ones and links that go out of
+    the folder are not shown, and it says why. Each file has the icon of its kind (`src/file_icons.rs`), from
+    two published sets: see `assets/file-icons/README.md`.
+
+    The text is edited in place (`files/editor.rs`, over the text of `files/code.rs`): selection, copy, cut and
+    paste, undo and redo, and Cmd+S or `Save`; `Discard` goes back to what is on disk. A file with changes has
+    a dot in the tree and in its tab, and keeps them while Talo is open, also when another file or thread is
+    seen; closing the window with some asks first. `Save` writes a temporary file and renames it, keeping the
+    permissions (`talo-core/src/files.rs`), and never over what somebody else wrote: if the file is not as it was read,
+    it says `This file changed on disk` and offers `Reload` or `Overwrite`. Files that are not UTF-8, with
+    very long lines or without permission to write can only be read. The list and the open
     file are read again when the agent ends or the window comes back to the front, without losing the open
     folders, the search or the scroll. Only the lines on screen are laid out, and at most 100,000 files are
     listed.
@@ -514,7 +524,7 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
   that folder.
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
-- Neither can the text of the diff and of the files in the side panel.
+- Neither can the text of the diff in the side panel.
 - A side chat needs Claude Code: threads of OpenCode have none.
 - The pull request of a branch in a fork is not found.
 - What the agent did before the version that saves it (#32) is not there: those replies have only their

@@ -12,7 +12,7 @@ use iced::{Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Render
 
 /// The height of a line.
 pub const LINE: f32 = 20.0;
-const TEXT: f32 = 12.5;
+pub(crate) const TEXT: f32 = 12.5;
 /// Around the text of a column and of a line.
 const PAD: f32 = 10.0;
 /// Lines laid out over and under those on screen.
