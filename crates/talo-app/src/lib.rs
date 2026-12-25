@@ -966,6 +966,7 @@ impl App {
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
             Message::Escape if self.choices.is_open() => return self.close_menu(),
             Message::Escape if self.projects.is_open() => self.projects.close(),
+            Message::Escape if self.asks_to_publish() => self.cancel_publishing(),
             Message::Escape if self.projects.has_dialog() => {
                 return self.organize_projects(projects::Event::CancelRemove);
             }
@@ -2063,6 +2064,7 @@ impl App {
         if self.launcher_shown() {
             subscriptions.push(iced::event::listen_with(side_panel::launcher_key));
         }
+        subscriptions.extend(self.checks_watch());
         if self.title_field().is_some() {
             subscriptions.push(iced::event::listen_with(rename::title_key));
         }
