@@ -12,6 +12,7 @@ use crate::agents::{AgentAdapter, AgentModelChoice, PermissionLevel};
 use crate::database::Database;
 use crate::errors::{AppError, AppResult};
 use crate::git;
+use crate::github::{self, GitHubLink};
 use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
     ProjectFolder,
@@ -278,6 +279,31 @@ impl Core {
         tokio::spawn(async move { agents.delete_conversation(conversation_id).await })
             .await
             .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
+    }
+
+    /// The issues and pull requests linked to a thread, in the order they were added.
+    pub async fn links(&self, conversation_id: String) -> AppResult<Vec<GitHubLink>> {
+        self.run(move |db| db.links(&conversation_id)).await
+    }
+
+    /// Links what `text` says, a link or a short one, to a thread; `#12` is of the repository of
+    /// `folder`. Fails with `validation` if it is none, and with `duplicate` if it is there.
+    pub async fn add_link(
+        &self,
+        conversation_id: String,
+        text: String,
+        folder: Option<String>,
+    ) -> AppResult<GitHubLink> {
+        let repository = match folder.filter(|_| text.trim_start().starts_with('#')) {
+            Some(folder) => github::repository_of(folder).await,
+            None => None,
+        };
+        let link = GitHubLink::parse(&text, repository.as_deref())?;
+        self.run(move |db| db.add_link(&conversation_id, &link).map(|()| link)).await
+    }
+
+    pub async fn remove_link(&self, conversation_id: String, link: GitHubLink) -> AppResult<()> {
+        self.run(move |db| db.remove_link(&conversation_id, &link)).await
     }
 
     pub async fn create_message(
