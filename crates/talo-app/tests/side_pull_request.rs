@@ -12,7 +12,7 @@ use iced::widget::text_editor::{Action, Edit};
 use iced_test::selector::id;
 use common::window::Window;
 use talo_app::Message;
-use talo_app::side_panel::pull_request::{CANCEL, CONFIRM, CREATE, CREATING, Event, OPEN_ON_GITHUB, RETRY};
+use talo_app::side_panel::pull_request::{CANCEL, CONFIRM, CREATE, CREATING, Event, NOT_SHOWN, OPEN_ON_GITHUB, RETRY};
 use talo_app::side_panel::{self, Kind, TabId};
 use talo_core::errors::AppError;
 
@@ -42,6 +42,22 @@ fn view(title: &str, state: &str, checks: &[(&str, &str)]) -> String {
         "comments":[{{"author":{{"login":"eve"}},"body":"A question","createdAt":"2026-01-01T10:00:00Z"}}]}}"##,
         checks.join(",")
     )
+}
+
+/// The page of `title`, whose description, reviews and comments say those texts.
+fn said(title: &str, body: &str, reviews: &[String], comments: &[String]) -> String {
+    let mut page: serde_json::Value = serde_json::from_str(&view(title, "OPEN", &[])).unwrap();
+    page["body"] = body.into();
+    for (list, texts) in [("reviews", reviews), ("comments", comments)] {
+        let one = page[list][0].clone();
+        let all = texts.iter().map(|text| {
+            let mut one = one.clone();
+            one["body"] = text.as_str().into();
+            one
+        });
+        page[list] = all.collect();
+    }
+    page.to_string()
 }
 
 async fn tell(window: &mut Window, event: Event) {
@@ -105,6 +121,71 @@ async fn s8_shows_it_with_its_checks_reviews_and_comments() {
     }
     rest(&mut window).await;
     assert!(window.visible(RETRY).is_none() && window.visible("Do less").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s8_a_text_nested_without_end_is_not_drawn() {
+    let (mut window, place) = place("acme/nested").await;
+    fs::write(place.github.join("list.json"), LIST).unwrap();
+    let write = |page: String| fs::write(place.github.join("view.json"), page).unwrap();
+    let short = ["Short".to_owned()];
+    let stairs: String = (0..400).map(|step| format!("{}- a\r", "  ".repeat(step))).collect();
+    let hostile = [
+        ">".repeat(60_000), "> * ".repeat(15_000), "1. ".repeat(20_000), "- [ ] ".repeat(10_000) + "a", stairs,
+    ];
+    for (turn, hostile) in hostile.into_iter().enumerate() {
+        let title = format!("Title {turn}");
+        let hostile = [hostile];
+        write(match turn {
+            0 => said(&title, &hostile[0], &short, &short),
+            1 => said(&title, "Short", &hostile, &short),
+            _ => said(&title, "Short", &short, &hostile),
+        });
+        if turn == 0 {
+            open(&mut window, Kind::PullRequest).await;
+        } else {
+            window.press(id("pull-request-refresh")).await;
+        }
+        until(&mut window, &title).await;
+        rest(&mut window).await;
+        assert_eq!(window.count(NOT_SHOWN), 1, "{turn}: only that one");
+    }
+    // As deep as it may be, it is drawn; what is only far from the margin is not deep.
+    let quotes = format!("{}bottom", "> ".repeat(50));
+    let far = format!("- a\n- b\n\n```\n{}code\n```\n\n{}", " ".repeat(300), "-".repeat(80));
+    write(said("Do more", &quotes, &[far], &["- a\n".repeat(60)]));
+    window.press(id("pull-request-refresh")).await;
+    until(&mut window, "Do more").await;
+    rest(&mut window).await;
+    assert_eq!(window.count(NOT_SHOWN), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s8_a_text_with_too_many_parts_is_left_on_github() {
+    let (mut window, place) = place("acme/parts").await;
+    fs::write(place.github.join("list.json"), LIST).unwrap();
+    let table = format!("{}|\n{}|\n{}", "|a".repeat(500), "|-".repeat(500), "|a\n".repeat(500));
+    let images = format!("|a|\n|-|\n|{}|", "![](b)".repeat(5_000));
+    let small = "|a|b|\n|-|-|\n|c|d|".to_owned();
+    let page = said("Do more", &table, &[small], &[images]);
+    fs::write(place.github.join("view.json"), page).unwrap();
+    open(&mut window, Kind::PullRequest).await;
+    until(&mut window, "Do more").await;
+    rest(&mut window).await;
+    assert_eq!(window.count(NOT_SHOWN), 2, "the table and the images, not the small one");
+    window.press(id("pull-request-not-shown")).await;
+    opens(&mut window, &place, &["https://github.com/acme/api/pull/12"]).await;
+
+    // Each one is small, but not all of them.
+    let reviews: Vec<String> = (0..40).map(|place| format!("Review {place}")).collect();
+    let comments = vec!["- a\n".repeat(400); 20];
+    fs::write(place.github.join("view.json"), said("Do less", "Short", &reviews, &comments)).unwrap();
+    window.press(id("pull-request-refresh")).await;
+    until(&mut window, "Do less").await;
+    rest(&mut window).await;
+    let left = window.count(NOT_SHOWN);
+    assert!((10..20).contains(&left), "{left}");
+    assert_eq!(window.count("10 earlier reviews on GitHub"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -180,6 +261,39 @@ async fn s8_it_asks_before_it_publishes_and_then_pushes_and_creates() {
     fs::write(place.github.join("sleep"), "0").unwrap();
     rest(&mut window).await;
     assert!(window.visible(CREATE).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s8_the_question_goes_if_what_it_asks_changes() {
+    let (mut window, place, tab) = form("acme/moved").await;
+    let refresh = async |window: &mut Window| {
+        tell(window, Event::Refresh(tab)).await;
+        window.wait(Duration::from_millis(500)).await;
+        rest(window).await;
+    };
+    // The same again: it stays.
+    window.press(CREATE).await;
+    refresh(&mut window).await;
+    assert!(window.visible(CONFIRM).is_some());
+    // The title and the description were those of the last commit.
+    git(&place.folder, &["commit", "-q", "--allow-empty", "-m", "Another"]);
+    refresh(&mut window).await;
+    assert!(window.visible("Another").is_some() && window.visible(CONFIRM).is_none());
+
+    // What was written does not go with a commit, but it does with its branch.
+    tell(&mut window, Event::Title(tab, "My title".into())).await;
+    window.press(CREATE).await;
+    git(&place.folder, &["commit", "-q", "--allow-empty", "-m", "One more"]);
+    refresh(&mut window).await;
+    assert!(window.visible("My title").is_some() && window.visible(CONFIRM).is_some());
+    git(&place.folder, &["switch", "-q", "-c", "feat/y"]);
+    refresh(&mut window).await;
+    assert!(window.visible("No pull request for feat/y").is_some());
+    assert!(window.visible(CONFIRM).is_none());
+    tell(&mut window, Event::Create(tab)).await;
+    window.wait(Duration::from_millis(500)).await;
+    assert_eq!(git(&place.bare, &["branch", "--list", "feat/*"]), "");
+    assert!(!fs::read_to_string(place.github.join("log")).unwrap().contains("POST"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -270,7 +384,7 @@ async fn s8_a_late_answer_is_ignored() {
     until(&mut window, "Do more").await;
     window.wait(Duration::from_secs(1)).await;
     assert!(window.visible("Do more").is_some());
-    let late = Event::Read { tab: second, request: 0, result: Err(AppError::new("github", "late")) };
+    let late = Event::Read { tab: second, request: 0, result: Err(AppError::new("github", "too late")) };
     tell(&mut window, late).await;
-    assert_eq!(window.count("late"), 0);
+    assert_eq!(window.count("too late"), 0);
 }

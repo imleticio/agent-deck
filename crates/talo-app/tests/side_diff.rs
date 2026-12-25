@@ -443,6 +443,42 @@ async fn s4_ca7_many_files_and_lines_are_not_laid_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn s4_ca7_only_the_files_of_the_list_that_are_seen_are_there() {
+    let mut place = Place::new().await;
+    for file in 0..300 {
+        place.write(&format!("one/f{file:03}.txt"), numbered("line", 100));
+    }
+    place.open().await;
+    place.window.press("300 files").await;
+    place.rest().await;
+    let list = place.window.visible(id("diff-list")).unwrap();
+    assert_eq!(list.height, 368.0);
+    assert!(place.window.seen("f005.txt").is_some());
+    let there = |place: &mut Place| (0..300).filter(|file| place.window.count(&format!("f{file:03}.txt")) > 0).count();
+    let count = there(&mut place);
+    assert!(count < 80, "{count}, with those of the diff");
+    // With the wheel, and with the keys, up to the end.
+    place.window.wheel_at(list.center(), -150.0 * 30.0).await;
+    place.rest().await;
+    assert!(place.window.seen("f150.txt").is_some() && place.window.seen("f160.txt").is_some() && place.window.seen("f005.txt").is_none());
+    place.window.wheel_at(list.center(), -100_000.0).await;
+    place.rest().await;
+    assert!(place.window.seen("f299.txt").is_some() && place.window.seen("f289.txt").is_some());
+    place.send(diff::Event::Key(Key::Down)).await;
+    place.rest().await;
+    assert!(place.window.seen("f001.txt").is_some(), "the marked one is seen again");
+    for _ in 0..120 {
+        place.send(diff::Event::Key(Key::Down)).await;
+    }
+    place.rest().await;
+    assert!(place.window.seen("f121.txt").is_some() && place.window.seen("f001.txt").is_none());
+    let row = place.window.seen("f124.txt").unwrap();
+    place.window.click(row.center()).await;
+    place.rest().await;
+    assert!(place.window.visible(id("diff-list")).is_none() && place.window.seen("f124.txt").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn s4_ca8_empty_without_repository_and_with_its_folder_gone() {
     let mut place = Place::new().await;
     place.open().await;

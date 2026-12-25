@@ -353,3 +353,8 @@ mod tests {
         assert_eq!(at(5.0, 500.0), None);
     }
 }
+
+/// How many characters wide a line is: some letters take the room of two.
+pub(crate) fn width(line: &str) -> usize {
+    line.chars().map(|letter| if letter < '\u{1100}' { 1 } else { 2 }).sum()
+}

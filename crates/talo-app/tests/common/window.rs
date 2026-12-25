@@ -136,6 +136,16 @@ impl Window {
         }
     }
 
+    /// The place of the first `text` that is seen, though others are not.
+    pub fn seen(&mut self, text: &str) -> Option<Rectangle> {
+        let mut find = text.to_owned().find_all();
+        self.operate(&mut black_box(&mut find));
+        match find.finish() {
+            Outcome::Some(found) => found.iter().find_map(Bounded::visible_bounds),
+            _ => None,
+        }
+    }
+
     /// How many times `text` is there, seen or not.
     pub fn count(&mut self, text: &str) -> usize {
         let mut find = text.to_owned().find_all();

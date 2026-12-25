@@ -34,6 +34,8 @@ pub const CONFIRM: &str = "Create";
 pub const CANCEL: &str = "Cancel";
 pub const RETRY: &str = "Retry";
 pub const OPEN_ON_GITHUB: &str = "Open on GitHub";
+/// In the place of a text that would take too much to draw.
+pub const NOT_SHOWN: &str = "Too complex to show here";
 
 /// The scroll of the view.
 const PAGE: &str = "pull-request";
@@ -50,6 +52,11 @@ const WATCH: Duration = Duration::from_secs(20);
 
 /// The comments that are shown, the last ones; the rest are on GitHub.
 const COMMENTS: usize = 30;
+/// Each one inside another is drawn by a call inside another: without an end, that ends the app.
+const DEEPEST: usize = 50;
+/// How many parts of the texts of a page are drawn, and how many cells of the tables of one text.
+const MAX_PARTS: usize = 5_000;
+const MAX_CELLS: usize = 2_000;
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -96,14 +103,16 @@ pub enum Page {
     DefaultBranch(String),
 }
 
+/// A text of somebody else; `None`: it would take too much to draw.
+type Foreign = Option<Vec<markdown::Item>>;
+
 #[derive(Debug, Clone)]
 pub struct Pull {
     details: PullRequestDetails,
-    body: Vec<markdown::Item>,
-    /// Of each review.
-    reviews: Vec<Vec<markdown::Item>>,
-    /// Of the last [`COMMENTS`].
-    comments: Vec<Vec<markdown::Item>>,
+    body: Foreign,
+    /// Of the last [`COMMENTS`], as those of `comments`.
+    reviews: Vec<Foreign>,
+    comments: Vec<Foreign>,
 }
 
 /// Words that unfold under something, and stay in it while they fold.
@@ -207,7 +216,16 @@ impl Tab {
         }
     }
 
+    /// What the question to publish is about.
+    fn agreed(&self) -> Option<(String, String, bool, String, String, String)> {
+        let proposal = self.proposal.as_ref()?;
+        let form = self.forms.get(&proposal.branch)?;
+        let place = (proposal.repository.clone(), proposal.branch.clone(), proposal.pushed);
+        Some((place.0, place.1, place.2, form.base.clone(), form.title.clone(), form.body.text()))
+    }
+
     fn found(&mut self, page: Page) {
+        let agreed = self.agreed();
         self.error = None;
         self.stale.hush();
         match page {
@@ -235,7 +253,8 @@ impl Tab {
                 self.showing = Showing::DefaultBranch;
             }
         }
-        if self.showing != Showing::Form {
+        // Another one was not agreed to.
+        if self.showing != Showing::Form || self.agreed() != agreed {
             self.asking = false;
         }
     }
@@ -642,10 +661,10 @@ impl App {
         let mut page = column![inset(head)].spacing(22);
         page = page.extend(self.checks_view(tab, state, &pr.checks));
         page = page.extend(self.reviews_view(pull).map(inset));
-        let body = if pull.body.is_empty() {
+        let body = if pull.body.as_ref().is_some_and(Vec::is_empty) {
             text("No description.").size(13).color(p.muted_foreground).into()
         } else {
-            self.foreign_view(0, &pull.body)
+            self.foreign_view(0, &pull.body, &pr.url)
         };
         page = page.push(inset(column![self.section("Description", ""), body].spacing(8)));
         page.extend(self.comments_view(pull).map(inset)).into()
@@ -739,7 +758,9 @@ impl App {
             return None;
         }
         let mut lines = column![self.section("Reviews", sum)].spacing(10);
-        for (place, (review, items)) in pr.reviews.iter().zip(&pull.reviews).enumerate() {
+        let before = pr.reviews.len() - pull.reviews.len();
+        lines = lines.extend(self.earlier(before, "review", &pr.url));
+        for (place, (review, items)) in pr.reviews[before..].iter().zip(&pull.reviews).enumerate() {
             let (glyph, color, did) = match review.state {
                 ReviewState::Approved => (Icon::Done, p.done, "approved"),
                 ReviewState::ChangesRequested => (Icon::Failed, p.failed, "requested changes"),
@@ -747,8 +768,8 @@ impl App {
                 ReviewState::Dismissed => (Icon::Minus, p.muted_foreground, "was dismissed"),
             };
             let said = self.byline(Some((glyph, color)), &review.author, did, review.at);
-            let words = (!items.is_empty()).then(|| {
-                container(self.foreign_view(1 + place, items)).padding(Padding::ZERO.left(23))
+            let words = items.as_ref().is_none_or(|items| !items.is_empty()).then(|| {
+                container(self.foreign_view(1 + place, items, &pr.url)).padding(Padding::ZERO.left(23))
             });
             lines = lines.push(column![said, words].spacing(6));
         }
@@ -762,18 +783,22 @@ impl App {
         }
         let before = pr.comments.len() - pull.comments.len();
         let mut lines = column![self.section("Comments", "")].spacing(16);
-        if before > 0 {
-            let words = if before == 1 { "1 earlier comment on GitHub".into() } else {
-                format!("{before} earlier comments on GitHub")
-            };
-            lines = lines.push(quiet_button(self.palette, words, Some(Message::Link(pr.url.clone()))));
-        }
+        lines = lines.extend(self.earlier(before, "comment", &pr.url));
         for (place, (comment, items)) in pr.comments[before..].iter().zip(&pull.comments).enumerate() {
             let said = self.byline(None, &comment.author, "", comment.at);
-            let words = self.foreign_view(1 + pr.reviews.len() + place, items);
+            let words = self.foreign_view(1 + pr.reviews.len() + place, items, &pr.url);
             lines = lines.push(column![said, words].spacing(6));
         }
         Some(lines.into())
+    }
+
+    /// How many of `what` are only there, if any.
+    fn earlier<'a>(&self, before: usize, what: &str, url: &str) -> Option<Element<'a, Message>> {
+        let plural = if before == 1 { "" } else { "s" };
+        (before > 0).then(|| {
+            let words = format!("{before} earlier {what}{plural} on GitHub");
+            quiet_button(self.palette, words, Some(Message::Link(url.to_owned())))
+        })
     }
 
     /// Who, what they did and how long ago.
@@ -798,7 +823,18 @@ impl App {
     }
 
     /// The `place`th text of somebody else, as a reply is drawn but smaller. Its images are only named.
-    fn foreign_view<'a>(&'a self, place: usize, items: &'a [markdown::Item]) -> Element<'a, Message> {
+    fn foreign_view<'a>(&'a self, place: usize, items: &'a Foreign, url: &str) -> Element<'a, Message> {
+        let Some(items) = items else {
+            let p = self.palette;
+            let words = row![
+                text(NOT_SHOWN).size(12).color(p.muted_foreground),
+                text(OPEN_ON_GITHUB).size(12),
+                icon(Icon::External, 12.0, p.muted_foreground)
+            ];
+            let open = button(words.spacing(6).align_y(Center)).padding([4, 8]).style(styles::quiet(p))
+                .on_press(Message::Link(url.to_owned()));
+            return container(open).id("pull-request-not-shown").into();
+        };
         let mut settings = crate::markdown_settings(self.palette);
         settings.text_size = Pixels(13.0);
         settings.code_size = Pixels(12.0);
@@ -1008,12 +1044,44 @@ async fn load(folder: String, number: Option<u64>) -> Result<Page, AppError> {
     })
 }
 
+/// How many parts `text` has to draw; `None`: more than `most`, or too many cells, or one inside another
+/// too many times. A few characters are enough for that.
+fn parts(text: &str, most: usize) -> Option<usize> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    // Those of iced.
+    let options = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS;
+    let (mut parts, mut cells, mut depth) = (0, 0, 0_usize);
+    for event in Parser::new_ext(text, options) {
+        match event {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => depth += 1,
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => depth = depth.saturating_sub(1),
+            Event::Start(Tag::TableCell) => cells += 1,
+            _ => {}
+        }
+        parts += usize::from(!matches!(event, Event::End(_)));
+        if parts > most || cells > MAX_CELLS || depth > DEEPEST {
+            return None;
+        }
+    }
+    Some(parts)
+}
+
 fn parse(details: PullRequestDetails) -> Pull {
-    let parse = |text: &str| markdown::parse(text).collect::<Vec<_>>();
+    let mut room = MAX_PARTS;
+    let mut parse = |text: &str| {
+        let parts = parts(text, room)?;
+        room -= parts;
+        Some(markdown::parse(text).collect())
+    };
     let before = details.comments.len().saturating_sub(COMMENTS);
+    let first = details.reviews.len().saturating_sub(COMMENTS);
     Pull {
         body: parse(&details.body),
-        reviews: details.reviews.iter().map(|review| parse(&review.text)).collect(),
+        reviews: details.reviews[first..].iter().map(|review| parse(&review.text)).collect(),
         comments: details.comments[before..].iter().map(|comment| parse(&comment.text)).collect(),
         details,
     }

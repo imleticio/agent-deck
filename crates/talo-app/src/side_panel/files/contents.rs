@@ -8,7 +8,7 @@ use iced::Color;
 use iced::advanced::text::Highlighter as _;
 use iced::highlighter::{Highlighter, Settings, Theme};
 
-use crate::code_view::{Line, Lines};
+use crate::code_view::{Line, Lines, width};
 
 /// The characters of a line that are drawn: one of a packed file may have a million.
 const LONGEST: usize = 5000;
@@ -42,11 +42,6 @@ impl Text {
     pub(super) fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
-}
-
-/// How many characters wide a line is: some letters take the room of two.
-fn width(line: &str) -> usize {
-    line.chars().map(|letter| if letter < '\u{1100}' { 1 } else { 2 }).sum()
 }
 
 /// A line of a file without what would break it or not be seen.

@@ -76,6 +76,8 @@ pub enum Event {
     Refresh,
     /// The answer to the request `number` of a tab.
     Read { tab: TabId, number: u64, result: Result<Arc<Changes>, AppError> },
+    /// The list of the files.
+    ListScrolled(f32),
     /// That request takes long.
     Late { tab: TabId, number: u64 },
     /// The colors of the lines `id`.
@@ -128,6 +130,8 @@ struct Tab {
     /// The marked file of the list, while it is open, and since when.
     list: Option<usize>,
     list_since: Option<Instant>,
+    /// How far it is scrolled.
+    list_offset: f32,
 }
 
 /// What was read, ready to be drawn.
@@ -275,7 +279,7 @@ impl Rows {
                 rows.push(Row { kind, old: line.old, new: line.new, text });
             }
         }
-        let longest = rows.iter().map(|row| row.text.chars().count()).max().unwrap_or(0) + 2;
+        let longest = rows.iter().map(|row| code_view::width(&row.text)).max().unwrap_or(0) + 2;
         let last = rows.iter().filter_map(|row| row.old.max(row.new)).max().unwrap_or(1);
         Self { lines, longest, digits: last.to_string().len(), rows }
     }
@@ -301,7 +305,8 @@ fn clean(text: &str, marked: bool) -> String {
                 shown.extend(std::iter::repeat_n(' ', spaces));
                 length += spaces - 1;
             }
-            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}' | '\u{feff}' => {
+            '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}' | '\u{feff}'
+            | '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{2060}' => {
                 shown.push('\u{fffd}');
             }
             letter if letter.is_control() => shown.push('\u{fffd}'),
@@ -625,6 +630,7 @@ impl App {
                 };
                 return self.show_marked_file(id);
             }
+            Event::ListScrolled(y) => tab.list_offset = y,
             Event::Key(Key::Escape) => tab.list = None,
             Event::Key(Key::Enter) => {
                 let marked = tab.list.zip(tab.shown.as_ref());
@@ -694,12 +700,16 @@ impl App {
     }
 
     /// Scrolls the list of the files to the marked one.
-    fn show_marked_file(&self, tab: TabId) -> Task<Message> {
-        let marked = self.side.diff.tabs.get(&tab).and_then(|tab| tab.list);
-        let Some(marked) = marked else {
+    fn show_marked_file(&mut self, tab: TabId) -> Task<Message> {
+        let Some(tab) = self.side.diff.tabs.get_mut(&tab) else {
             return Task::none();
         };
-        let y = (marked as f32 * ITEM - (SEEN - ITEM) / 2.0).max(0.0);
+        let Some((marked, shown)) = tab.list.zip(tab.shown.as_ref()) else {
+            return Task::none();
+        };
+        let end = shown.changes.files.len() as f32 * ITEM - SEEN;
+        let y = (marked as f32 * ITEM - (SEEN - ITEM) / 2.0).min(end).max(0.0);
+        tab.list_offset = y;
         operation::scroll_to(FILES, AbsoluteOffset { x: 0.0, y })
     }
 
@@ -942,7 +952,7 @@ impl App {
             .on_press_maybe((count > 0).then_some(Message::Diff(Event::List)));
             let list = tab.list.map(|marked| {
                 let since = tab.list_since.filter(|_| self.moves());
-                motion::pop(self.file_list(&changes.files, marked), since)
+                motion::pop(self.file_list(&changes.files, marked, tab.list_offset), since)
             });
             let control = popover(control, list, false, |key| Message::Diff(Event::Key(key)));
             let branch = truncate(changes.branch.as_deref().unwrap_or("HEAD"), 28);
@@ -958,10 +968,14 @@ impl App {
         container(header).padding(Padding { left: 12.0, right: 14.0, top: 2.0, bottom: 8.0 }).into()
     }
 
-    /// The files, to go to one.
-    fn file_list<'a>(&'a self, files: &'a [Arc<File>], marked: usize) -> Element<'a, Message> {
+    /// The files, to go to one. Only those near what is seen are there: there may be thousands.
+    fn file_list<'a>(&'a self, files: &'a [Arc<File>], marked: usize, offset: f32) -> Element<'a, Message> {
         let p = self.palette;
-        let lines = files.iter().enumerate().map(|(index, file)| {
+        let seen = (SEEN / ITEM) as usize;
+        let first = ((offset / ITEM) as usize).saturating_sub(seen).min(files.len());
+        let last = (first + 3 * seen + 1).min(files.len());
+        let room = |count: usize| space::vertical().height(count as f32 * ITEM);
+        let lines = files.iter().enumerate().take(last).skip(first).map(|(index, file)| {
             let count = counts(p, file.counts);
             let line = row![letter(p, file.change), path(p, file, 30), space::horizontal(), count];
             button(line.spacing(8).align_y(Center).height(Fill))
@@ -972,7 +986,11 @@ impl App {
                 .on_press(Message::Diff(Event::Go(file.key)))
                 .into()
         });
-        let lines = scrollable(Column::with_children(lines)).id(FILES).style(styles::scrollbar(p));
+        let lines = column![room(first), Column::with_children(lines), room(files.len() - last)];
+        let lines = scrollable(lines)
+            .id(FILES)
+            .style(styles::scrollbar(p))
+            .on_scroll(|seen| Message::Diff(Event::ListScrolled(seen.absolute_offset().y)));
         container(container(lines).max_height(SEEN))
             .id("diff-list")
             .width(340)
@@ -1113,8 +1131,28 @@ mod tests {
         assert_eq!(clean("a\tb\r", false), "a   b");
         assert_eq!(clean("a\r", true), "a␍");
         assert_eq!(clean("a\u{202e}b\u{0}c\rd", false), "a\u{fffd}b\u{fffd}c\u{fffd}d");
+        // To JavaScript the second one ends the line, and the comment.
+        assert_eq!(clean("// a\u{2028}b\u{2029}c()", false), "// a\u{fffd}b\u{fffd}c()");
+        assert_eq!(clean("a\u{200e}\u{200f}\u{61c}\u{2060}b", false), "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}b");
+        let joined = "👩\u{200d}💻 می\u{200c}خواهم";
+        assert_eq!(clean(joined, false), joined);
         let long = clean(&"x".repeat(LONGEST + 5), false);
         assert_eq!((long.chars().count(), long.ends_with('…')), (LONGEST + 1, true));
+    }
+
+    #[test]
+    fn s4_the_longest_line_has_room_for_wide_letters() {
+        let line = |text: &str| changes::Line {
+            kind: changes::Kind::Added,
+            old: None,
+            new: Some(1),
+            text: text.to_owned(),
+        };
+        let longest = |lines: Vec<changes::Line>| {
+            Rows::new(vec![changes::Hunk { start: 1, within: String::new(), lines }]).longest
+        };
+        assert_eq!(longest(vec![line(&"a".repeat(100))]), 102);
+        assert_eq!(longest(vec![line(&"a".repeat(100)), line(&"漢".repeat(80))]), 162);
     }
 
     #[test]
