@@ -1685,6 +1685,7 @@ impl App {
                 // Nothing is left to ask about.
                 if self.given_back {
                     self.close = None;
+                    self.leaves_unsaved = false;
                     return Task::none();
                 }
                 self.request_close()

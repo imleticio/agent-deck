@@ -426,7 +426,8 @@ black, almost black on white) that suits any background picture.
     a dot in the tree and in its tab, and keeps them while Talo is open, also when another file or thread is
     seen; closing the window with some asks first. `Save` writes a temporary file and renames it, keeping the
     permissions (`talo-core/src/files.rs`), and never over what somebody else wrote: if the file is not as it was read,
-    it says `This file changed on disk` and offers `Reload` or `Overwrite`. Files that are not UTF-8, with
+    it says `This file changed on disk` and offers `Reload` or `Overwrite`. One with changes that is no
+    longer in the folder is over the tree, to open it and copy them. Files that are not UTF-8, with
     very long lines or without permission to write can only be read. The list and the open
     file are read again when the agent ends or the window comes back to the front, without losing the open
     folders, the search or the scroll. Only the lines on screen are laid out, and at most 100,000 files are
