@@ -223,13 +223,12 @@ pub fn quiet(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::
     }
 }
 
-/// The main button of a card (`Approve`): white text on the accent, darker on hover, faded when it
-/// is disabled.
+/// The main button of a card (`Approve`): on the accent, softer on hover, faded when it is disabled.
 pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let fill = match status {
             button::Status::Hovered | button::Status::Pressed => {
-                mix(Color::BLACK, p.primary, 0.88)
+                mix(p.background, p.primary, 0.88)
             }
             button::Status::Active => p.primary,
             button::Status::Disabled => mix(p.background, p.primary, 0.4),

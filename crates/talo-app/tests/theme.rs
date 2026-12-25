@@ -46,20 +46,26 @@ fn contrast(a: Color, b: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// The background may be any picture: only a color without a hue goes with all of them.
 #[test]
-fn h26_ca1_approve_is_the_accent_with_white_text() {
+fn s15_the_accent_has_no_hue_and_reads_well() {
+    let spread = |c: Color| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
     for p in [&theme::DARK, &theme::LIGHT] {
-        let style = styles::primary(p)(&iced::Theme::Dark, button::Status::Active);
-        assert_eq!(style.background, Some(hex(0x7c3aed).into()));
-        assert_eq!(style.text_color, Color::WHITE);
-        assert!(contrast(hex(0x7c3aed), Color::WHITE) >= 4.5);
-        // Readable on hover too.
-        let hovered = styles::primary(p)(&iced::Theme::Dark, button::Status::Hovered);
-        let Some(iced::Background::Color(fill)) = hovered.background else {
-            panic!("a solid fill");
+        assert!(spread(p.primary) < 0.05 && spread(p.ring) < 0.05);
+        // The focus is seen.
+        assert!(contrast(p.ring, p.background) >= 3.0);
+        assert!(contrast(p.link, p.background) >= 4.5);
+        let fill = |status| {
+            let style = styles::primary(p)(&iced::Theme::Dark, status);
+            assert_eq!(style.text_color, p.primary_foreground);
+            let Some(iced::Background::Color(fill)) = style.background else {
+                panic!("a solid fill");
+            };
+            assert!(contrast(fill, style.text_color) >= 4.5);
+            fill
         };
-        assert_ne!(fill, hex(0x7c3aed));
-        assert!(contrast(fill, Color::WHITE) >= 4.5);
+        assert_eq!(fill(button::Status::Active), p.primary);
+        assert_ne!(fill(button::Status::Hovered), p.primary);
     }
 }
 

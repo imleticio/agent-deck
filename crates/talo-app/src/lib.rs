@@ -2557,7 +2557,7 @@ impl App {
         let question: Vec<text::Span<'a, Message>> = match place {
             Some(place) => vec![
                 text::Span::new(format!("{QUESTION} in ")),
-                text::Span::new(place).color(p.primary).link(choose.clone()),
+                text::Span::new(place).underline(true).link(choose.clone()),
                 text::Span::new("?"),
             ],
             None => vec![text::Span::new(format!("{QUESTION}?"))],
@@ -3784,7 +3784,7 @@ pub fn markdown_settings(p: &'static theme::Palette) -> markdown::Settings {
             inline_code_color: p.foreground,
             inline_code_font: font::Font::MONOSPACE,
             code_block_font: font::Font::MONOSPACE,
-            link_color: p.primary,
+            link_color: p.link,
         },
     );
     settings.code_size = Pixels(13.0);

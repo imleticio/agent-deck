@@ -71,7 +71,8 @@ prints `TALO_DATA_DIR is no longer used. Use AGENT_DECK_DATA_DIR.` and ends with
 Another value of `AGENT_DECK_THEME` prints `Unknown theme: <value>. Use light or dark` on stderr
 and uses dark. The colors, the state colors
 (`approval`, `question`, `working`, `done`, `failed`) and the radii are in `src/theme.rs`
-([#26](https://github.com/imleticio/agent-deck/issues/26)): flat black, with a violet accent.
+([#26](https://github.com/imleticio/agent-deck/issues/26)): flat black, with an accent without a hue (white on
+black, almost black on white) that suits any background picture.
 
 ## What it does
 
