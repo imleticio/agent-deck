@@ -127,8 +127,9 @@ impl Sides {
         panel || beside
     }
 
+    /// From before its first frame: what opens it may give the keyboard to a field in it.
     fn is_open(&self) -> bool {
-        self.panel.now > 0.0
+        self.panel.now > 0.0 || self.panel.to > 0.0
     }
 }
 
@@ -178,7 +179,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Split<'_, Message> {
     ) -> layout::Node {
         let size = limits.max();
         let sides = tree.state.downcast_ref::<Sides>();
-        let (panel, whole) = (sides.panel.now, sides.whole);
+        let (panel, whole, open) = (sides.panel.now, sides.whole, sides.is_open());
         let limits = |width: f32| {
             let size = Size::new(width.max(0.0), size.height);
             layout::Limits::new(size, size)
@@ -189,7 +190,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Split<'_, Message> {
         };
         let [chat, contents] = &mut self.sides;
         let chat = chat.as_widget_mut().layout(chat_tree, renderer, &beside);
-        let contents = if panel > 0.0 {
+        let contents = if open {
             let limits = limits(whole.unwrap_or(panel));
             let contents = contents.as_widget_mut().layout(panel_tree, renderer, &limits);
             contents.move_to(Point::new(size.width - panel, 0.0))

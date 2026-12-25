@@ -302,14 +302,54 @@ impl AgentService {
         self.agent_of(agent_id).permission_levels()
     }
 
+    /// As [`AgentService::name_of`], whether another conversation can go on from what was said in its
+    /// threads ([`Core::create_side_conversation`](crate::Core::create_side_conversation)).
+    pub fn forks(&self, agent_id: Option<&str>) -> bool {
+        self.agent_of(agent_id).forks()
+    }
+
     fn agent_of(&self, agent_id: Option<&str>) -> &Arc<dyn AgentAdapter> {
         let agent = |id| self.adapters.iter().find(|agent| agent.provider() == id);
         agent_id.and_then(agent).unwrap_or(self.adapter())
     }
 
     /// Deletes a conversation and its messages, for good; not while its agent works or waits for an
-    /// answer (`busy`). No run begins meanwhile: a message on its way finds no conversation.
+    /// answer (`busy`). No run begins meanwhile: a message on its way finds no conversation. What is
+    /// beside it is stopped and goes too.
     pub async fn delete_conversation(&self, conversation_id: String) -> AppResult<()> {
+        if !self.runs.lock().await.contains_key(&conversation_id) {
+            let id = conversation_id.clone();
+            for side in self.storage(move |db| db.sides_of(&id)).await? {
+                self.end_side_conversation(side).await?;
+            }
+        }
+        self.delete_idle(conversation_id).await
+    }
+
+    /// Stops a side conversation and deletes it. It is not an error that it is gone.
+    pub async fn end_side_conversation(&self, conversation_id: String) -> AppResult<()> {
+        let id = conversation_id.clone();
+        match self.storage(move |db| db.side_of(&id)).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(AppError::new("validation", "It is a thread of its own")),
+            Err(error) if error.kind == "not_found" => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        loop {
+            // Without a run there is nothing to stop.
+            let _ = self.cancel(conversation_id.clone(), |_| {}).await;
+            match self.delete_idle(conversation_id.clone()).await {
+                // It began meanwhile, or is about to be over.
+                Err(error) if error.kind == "busy" => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) if error.kind == "not_found" => return Ok(()),
+                result => return result,
+            }
+        }
+    }
+
+    async fn delete_idle(&self, conversation_id: String) -> AppResult<()> {
         let runs = self.runs.lock().await;
         if runs.contains_key(&conversation_id) {
             return Err(AppError::new("busy", "Thread already has an active run"));
@@ -371,6 +411,7 @@ impl AgentService {
             .map_err(|_| AppError::new("storage", "Could not search project files"))
     }
 
+    /// The conversation's session; that of a side conversation starts from its thread's.
     pub async fn create_session(&self, conversation_id: String) -> AppResult<ExternalSession> {
         let _sessions = self.sessions.lock().await;
         let id = conversation_id.clone();
@@ -387,9 +428,21 @@ impl AgentService {
             Err(error) if error.kind == "not_found" => {}
             Err(error) => return Err(error),
         }
-        let adapter = self.adapter();
-        adapter.ensure_available().await?;
-        let external_id = adapter.create_session(&conversation.title).await?;
+        let id = conversation_id.clone();
+        let (adapter, external_id) = match self.storage(move |db| db.side_of(&id)).await? {
+            Some(thread) => {
+                let (session, adapter) = self.linked(thread).await?;
+                adapter.ensure_available().await?;
+                let external_id = adapter.fork_session(&session.external_id).await?;
+                (adapter, external_id)
+            }
+            None => {
+                let adapter = self.adapter().clone();
+                adapter.ensure_available().await?;
+                let external_id = adapter.create_session(&conversation.title).await?;
+                (adapter, external_id)
+            }
+        };
         let provider = adapter.provider();
         self.storage(move |db| db.link_session(&conversation_id, provider, &external_id))
             .await
@@ -537,6 +590,11 @@ impl AgentService {
             result => result?,
         };
         let mut context = context.unwrap_or_default();
+        let id = conversation_id.to_owned();
+        let side = self.storage(move |db| db.side_of(&id)).await?.is_some();
+        if side {
+            context.permission = Some(PermissionLevel::AskFirst);
+        }
         if context.permission.is_none() {
             let id = conversation_id.to_owned();
             let conversation = self
@@ -544,7 +602,7 @@ impl AgentService {
                 .await?;
             context.permission = Some(conversation.permission);
         }
-        let attachments = {
+        let mut attachments = {
             context.directory = context
                 .directory
                 .map(|path| prompt_context::workspace_directory(&path))
@@ -558,6 +616,7 @@ impl AgentService {
                 .await
                 .map_err(|_| AppError::new("storage", "Could not prepare message references"))??
         };
+        attachments.side = side;
         if let Some(choice) = model {
             let offered = |available: &AgentModel| {
                 available.provider_id == choice.provider_id

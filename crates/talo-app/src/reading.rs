@@ -16,6 +16,9 @@ use crate::{App, Message, Screen, off_thread, styles, theme};
 /// The id of the messages' scrollable.
 pub const SCROLL: &str = "messages-scroll";
 
+/// That of the conversation beside the thread.
+pub const SIDE_SCROLL: &str = "side-messages-scroll";
+
 /// How far from the end still counts as being at the end.
 pub const END_MARGIN: f32 = 48.0;
 
@@ -160,17 +163,17 @@ impl Follow {
     }
 
     /// Puts the messages back where they were, in a scrollable that starts again from 0.
-    fn restore(&mut self) -> Task<Message> {
+    fn restore(&mut self, scroll: &'static str) -> Task<Message> {
         let last = self.last.take();
         match last.filter(|_| !self.following) {
             Some(last) => operation::scroll_to(
-                SCROLL,
+                scroll,
                 AbsoluteOffset {
                     x: 0.0,
                     y: last.offset,
                 },
             ),
-            None => operation::snap_to_end(SCROLL),
+            None => operation::snap_to_end(scroll),
         }
     }
 }
@@ -221,6 +224,8 @@ pub enum Event {
 /// How the open thread is being read.
 #[derive(Debug)]
 pub(crate) struct Reading {
+    /// The id of its scrollable.
+    scroll: &'static str,
     follow: Follow,
     /// The `Copy` that shows `Copied`.
     copied: Option<CopyKey>,
@@ -235,6 +240,7 @@ pub(crate) struct Reading {
 impl Default for Reading {
     fn default() -> Self {
         Self {
+            scroll: SCROLL,
             follow: Follow::default(),
             copied: None,
             copies: 0,
@@ -249,6 +255,16 @@ impl Default for Reading {
 }
 
 impl Reading {
+    /// Of the conversation beside the thread.
+    pub(crate) fn beside() -> Self {
+        Self { scroll: SIDE_SCROLL, ..Self::default() }
+    }
+
+    /// Opens links as `other` does.
+    pub(crate) fn set_opener(&mut self, other: &Self) {
+        self.link_opener.clone_from(&other.link_opener);
+    }
+
     pub(crate) fn copied(&self) -> Option<CopyKey> {
         self.copied
     }
@@ -267,7 +283,7 @@ impl Reading {
         self.follow.stay();
         let end = (self.follow.content - self.follow.view).max(0.0);
         let y = self.follow.last.map_or(end, |last| last.offset);
-        operation::scroll_to(SCROLL, AbsoluteOffset { x: 0.0, y })
+        operation::scroll_to(self.scroll, AbsoluteOffset { x: 0.0, y })
     }
 
     /// Another thread opens: at its end, without the notices of the previous one.
@@ -280,7 +296,87 @@ impl Reading {
     pub(crate) fn go_to_end(&mut self) -> Task<Message> {
         self.link_error = None;
         self.follow.restart();
-        operation::snap_to_end(SCROLL)
+        operation::snap_to_end(self.scroll)
+    }
+
+    pub(crate) fn restore(&mut self) -> Task<Message> {
+        self.follow.restore(self.scroll)
+    }
+
+    pub(crate) fn read(&mut self, event: Event) -> Task<Event> {
+        match event {
+            Event::Moved(position) => {
+                if self.follow.moved(position) {
+                    return operation::snap_to_end(self.scroll);
+                }
+            }
+            // Judged together: one alone is compared with the other's old height.
+            Event::Content(height) => {
+                self.follow.content = height;
+                return Task::done(Event::Sized);
+            }
+            Event::View(height) => {
+                self.follow.view = height;
+                return Task::done(Event::Sized);
+            }
+            Event::Sized => {
+                if self.follow.sized() {
+                    return operation::snap_to_end(self.scroll);
+                }
+            }
+            Event::Jump => {
+                self.follow.restart();
+                return operation::snap_to_end(self.scroll);
+            }
+            Event::Wheel(delta) => {
+                let y = match delta {
+                    ScrollDelta::Lines { y, .. } => y * LINE,
+                    ScrollDelta::Pixels { y, .. } => y,
+                };
+                return operation::scroll_by(self.scroll, AbsoluteOffset { x: 0.0, y: -y });
+            }
+            Event::Copy { key, text } => {
+                self.copied = Some(key);
+                self.copies += 1;
+                let copy = self.copies;
+                return Task::batch([
+                    iced::clipboard::write(text),
+                    Task::perform(off_thread(|| std::thread::sleep(COPIED_FOR)), move |_| {
+                        Event::CopyEnded { copy }
+                    }),
+                ]);
+            }
+            Event::CopyEnded { copy } => {
+                if copy == self.copies {
+                    self.copied = None;
+                }
+            }
+            Event::LinkFailed { error, .. } => self.link_error = Some(could_not_open(&error)),
+        }
+        Task::none()
+    }
+
+    /// Opens `link`, of `conversation_id`, in the browser if it is a web address.
+    pub(crate) fn open_link(&mut self, conversation_id: String, link: &str) -> Task<Event> {
+        let url = match web_address(link) {
+            Ok(url) => url,
+            Err(notice) => {
+                self.link_error = Some(notice);
+                return Task::none();
+            }
+        };
+        self.link_error = None;
+        let program = self.link_opener.clone();
+        Task::perform(off_thread(move || open(program, &url)), |result| {
+            result.unwrap_or_else(|| Err("the opener stopped".into()))
+        })
+        .then(move |result| match result {
+            Ok(()) => Task::none(),
+            Err(error) => Task::done(Event::LinkFailed {
+                conversation_id: conversation_id.clone(),
+                error,
+            }),
+        })
     }
 }
 
@@ -298,68 +394,16 @@ impl App {
     }
 
     pub(crate) fn restore_reading(&mut self) -> Task<Message> {
-        self.reading.follow.restore()
+        self.reading.restore()
     }
 
     pub(crate) fn read(&mut self, event: Event) -> Task<Message> {
-        let reading = &mut self.reading;
-        match event {
-            Event::Moved(position) => {
-                if reading.follow.moved(position) {
-                    return operation::snap_to_end(SCROLL);
-                }
-            }
-            // Judged together: one alone is compared with the other's old height.
-            Event::Content(height) => {
-                reading.follow.content = height;
-                return Task::done(Message::Reading(Event::Sized));
-            }
-            Event::View(height) => {
-                reading.follow.view = height;
-                return Task::done(Message::Reading(Event::Sized));
-            }
-            Event::Sized => {
-                if reading.follow.sized() {
-                    return operation::snap_to_end(SCROLL);
-                }
-            }
-            Event::Jump => {
-                reading.follow.restart();
-                return operation::snap_to_end(SCROLL);
-            }
-            Event::Wheel(delta) => {
-                let y = match delta {
-                    ScrollDelta::Lines { y, .. } => y * LINE,
-                    ScrollDelta::Pixels { y, .. } => y,
-                };
-                return operation::scroll_by(SCROLL, AbsoluteOffset { x: 0.0, y: -y });
-            }
-            Event::Copy { key, text } => {
-                reading.copied = Some(key);
-                reading.copies += 1;
-                let copy = reading.copies;
-                return Task::batch([
-                    iced::clipboard::write(text),
-                    Task::perform(off_thread(|| std::thread::sleep(COPIED_FOR)), move |_| {
-                        Message::Reading(Event::CopyEnded { copy })
-                    }),
-                ]);
-            }
-            Event::CopyEnded { copy } => {
-                if copy == reading.copies {
-                    reading.copied = None;
-                }
-            }
-            Event::LinkFailed {
-                conversation_id,
-                error,
-            } => {
-                if self.selected() == Some(conversation_id.as_str()) {
-                    self.reading.link_error = Some(could_not_open(&error));
-                }
-            }
+        if let Event::LinkFailed { conversation_id, .. } = &event
+            && self.selected() != Some(conversation_id.as_str())
+        {
+            return Task::none();
         }
-        Task::none()
+        self.reading.read(event).map(Message::Reading)
     }
 
     /// Opens `link` in the browser if it is a web address.
@@ -367,44 +411,27 @@ impl App {
         let Some(conversation_id) = self.selected().map(str::to_owned) else {
             return Task::none();
         };
-        let url = match web_address(link) {
-            Ok(url) => url,
-            Err(notice) => {
-                self.reading.link_error = Some(notice);
-                return Task::none();
-            }
-        };
-        self.reading.link_error = None;
-        let program = self.reading.link_opener.clone();
-        Task::perform(off_thread(move || open(program, &url)), |result| {
-            result.unwrap_or_else(|| Err("the opener stopped".into()))
-        })
-        .then(move |result| match result {
-            Ok(()) => Task::none(),
-            Err(error) => Task::done(Message::Reading(Event::LinkFailed {
-                conversation_id: conversation_id.clone(),
-                error,
-            })),
-        })
+        self.reading.open_link(conversation_id, link).map(Message::Reading)
     }
 
     /// `messages` in their scrollable, with `Jump to latest` over its end when they are not there.
     pub(crate) fn scroll_view<'a>(
         &'a self,
+        reading: &'a Reading,
         messages: impl Into<Element<'a, Message>>,
     ) -> Element<'a, Message> {
         let p = self.palette;
         let messages =
             sensor(messages).on_resize(|size| Message::Reading(Event::Content(size.height)));
         let messages = iced::widget::scrollable(messages)
-            .id(SCROLL)
+            .id(reading.scroll)
             .on_scroll(|viewport| Message::Reading(Event::Moved(viewport.into())))
             .style(styles::scrollbar(p))
             .width(Fill)
             .height(Fill);
         let messages =
             sensor(messages).on_resize(|size| Message::Reading(Event::View(size.height)));
-        let jump: Element<'a, Message> = if self.reading.follow.following() {
+        let jump: Element<'a, Message> = if reading.follow.following() {
             space().into()
         } else {
             let label = row![

@@ -213,6 +213,12 @@ impl AgentAdapter for OpenCodeAdapter {
     async fn create_session(&self, title: &str) -> AppResult<String> {
         self.client().await.create_session(title).await
     }
+    fn forks(&self) -> bool {
+        true
+    }
+    async fn fork_session(&self, id: &str) -> AppResult<String> {
+        self.client().await.fork_session(id).await
+    }
     async fn get_session(&self, id: &str) -> AppResult<String> {
         self.client().await.get_session(id).await
     }
