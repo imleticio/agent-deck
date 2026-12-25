@@ -449,7 +449,7 @@ impl App {
                     marked: 0,
                 });
                 self.mark_current();
-                for session in self.terminals.values_mut() {
+                for session in self.sessions_mut() {
                     session.set_focused(false);
                 }
                 let load = if control == Control::Model && self.list().is_none() {

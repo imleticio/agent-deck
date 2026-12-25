@@ -22,7 +22,7 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 
 ## Tasks
 
-- T1 (S1, S2, S3, S6, S12) shell of the panel, launcher, terminal tabs, motion, preferences. Inline.
+- T1 (S1, S2, S3, S6, S12) shell of the panel, launcher, terminal tabs, motion, preferences. Inline. Done: see the commit of the panel's shell.
 - T2 (S4) diff. Delegated: parallel units with their own files.
 - T3 (S5) files. Delegated, idem.
 - T4 (S7) browser. Delegated, idem.
@@ -35,3 +35,4 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 
 - **L1** (2026-12-25, the user, verbatim): "me gustaria agregar esto a talo, [Image: image.png], obviametne lo del dispsotiviso todavia no por que no esta escalabale par esto peor despues todo lo otro me gustaria". Two images of T3 Code: its details card and its right panel with `Abrir una vista`.
 - **L2**: the working tree of `main` had the motion work, installed and not committed, waiting for the user's OK. It is copied here as the first commit, local only; `main` was not touched.
+- L3 (2026-12-25) T1 done. Migration 013 (scripts, links, `side_of`) goes with it, so that the parallel units share it: an app from before does not open the database after it. Checks: `cargo test --workspace`, all pass; clippy only says that the stubs of T2 to T7 are not used yet.

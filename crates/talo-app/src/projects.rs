@@ -311,7 +311,7 @@ impl App {
                 if let Some(menu) = &mut self.projects.menu {
                     menu.marked = place.unwrap_or(0);
                 }
-                for session in self.terminals.values_mut() {
+                for session in self.sessions_mut() {
                     session.set_focused(false);
                 }
             }

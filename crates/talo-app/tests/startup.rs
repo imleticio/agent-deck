@@ -45,7 +45,11 @@ async fn folders() -> (TempDir, PathBuf, PathBuf) {
     rusqlite::Connection::open(talo.join("talo.db"))
         .unwrap()
         .execute_batch(
-            "ALTER TABLE conversations DROP COLUMN seen_sequence;
+            "DROP INDEX conversations_side_of;
+             ALTER TABLE conversations DROP COLUMN side_of;
+             DROP TABLE thread_links;
+             DROP TABLE project_scripts;
+             ALTER TABLE conversations DROP COLUMN seen_sequence;
              ALTER TABLE conversations DROP COLUMN pinned_at;
              ALTER TABLE conversations DROP COLUMN settled_at;
              ALTER TABLE conversations DROP COLUMN chosen_provider_id;

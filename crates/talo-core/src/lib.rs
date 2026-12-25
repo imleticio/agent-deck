@@ -5,6 +5,7 @@
 pub mod agents;
 pub mod data_dir;
 pub mod database;
+pub mod diff;
 pub mod errors;
 pub mod git;
 pub mod github;

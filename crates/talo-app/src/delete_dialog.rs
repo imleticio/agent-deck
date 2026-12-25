@@ -199,6 +199,7 @@ impl App {
         self.deletion.apply(&mut self.sidebar);
         self.background.remove(id);
         self.terminals.remove(id);
+        self.forget_side(id);
         self.unsent.remove(&Some(id.to_owned()));
         self.loading.remove(id);
         // talo-core refused a message that was on its way.

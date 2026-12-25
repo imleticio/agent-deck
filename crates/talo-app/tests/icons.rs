@@ -34,6 +34,33 @@ fn every_variant() -> Vec<Icon> {
         Icon::Claude,
         Icon::Pin,
         Icon::Plus,
+        Icon::Details,
+        Icon::PanelBottom,
+        Icon::PanelRight,
+        Icon::Maximize,
+        Icon::Minimize,
+        Icon::Globe,
+        Icon::Shell,
+        Icon::Files,
+        Icon::Diff,
+        Icon::PullRequest,
+        Icon::Merged,
+        Icon::Issue,
+        Icon::Link,
+        Icon::SideChat,
+        Icon::Laptop,
+        Icon::Close,
+        Icon::Reload,
+        Icon::ArrowLeft,
+        Icon::ArrowRight,
+        Icon::External,
+        Icon::FolderOpen,
+        Icon::File,
+        Icon::Play,
+        Icon::Search,
+        Icon::Minus,
+        Icon::Trash,
+        Icon::Edit,
     ];
     for icon in listed {
         match icon {
@@ -64,7 +91,34 @@ fn every_variant() -> Vec<Icon> {
             | Icon::Tasks
             | Icon::Claude
             | Icon::Pin
-            | Icon::Plus => {}
+            | Icon::Plus
+            | Icon::Details
+            | Icon::PanelBottom
+            | Icon::PanelRight
+            | Icon::Maximize
+            | Icon::Minimize
+            | Icon::Globe
+            | Icon::Shell
+            | Icon::Files
+            | Icon::Diff
+            | Icon::PullRequest
+            | Icon::Merged
+            | Icon::Issue
+            | Icon::Link
+            | Icon::SideChat
+            | Icon::Laptop
+            | Icon::Close
+            | Icon::Reload
+            | Icon::ArrowLeft
+            | Icon::ArrowRight
+            | Icon::External
+            | Icon::FolderOpen
+            | Icon::File
+            | Icon::Play
+            | Icon::Search
+            | Icon::Minus
+            | Icon::Trash
+            | Icon::Edit => {}
         }
     }
     listed.to_vec()

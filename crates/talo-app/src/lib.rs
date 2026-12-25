@@ -39,11 +39,13 @@ pub mod background;
 pub mod by_project;
 pub mod failed_copy;
 pub mod choices;
+pub mod code_view;
 mod effort_bar;
 mod field_keys;
 pub mod fonts;
 pub mod close_dialog;
 pub mod delete_dialog;
+pub mod details;
 pub mod glass;
 pub mod haze;
 pub mod icons;
@@ -64,7 +66,9 @@ pub mod ring;
 pub mod requests;
 pub mod startup;
 mod quit;
+pub mod side_panel;
 pub mod sidebar;
+mod split;
 pub mod styles;
 mod tail;
 pub mod title_bar;
@@ -464,6 +468,18 @@ pub enum Message {
     Projects(projects::Event),
     /// The threads by project and worktree (HU #7).
     ByProject(by_project::Event),
+    /// The tabs, the launcher and the width of the side panel.
+    SidePanel(side_panel::Event),
+    /// Another shell in the place of one that ended there.
+    RestartTerminal(side_panel::TabId),
+    Browser(side_panel::browser::Event),
+    Diff(side_panel::diff::Event),
+    Files(side_panel::files::Event),
+    Links(side_panel::links::Event),
+    PullRequest(side_panel::pull_request::Event),
+    SideChat(side_panel::side_chat::Event),
+    /// The card with the details of the thread.
+    Details(details::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
     /// No agent is left running.
@@ -662,6 +678,8 @@ pub struct App {
     /// The folders of the projects, and the menus to choose one (HU #38).
     projects: projects::Projects,
     tree: by_project::ByProject,
+    side: side_panel::SidePanel,
+    details: details::Details,
 }
 
 /// After an answer, another one is ignored this long: the next request takes the place of the
@@ -777,6 +795,8 @@ impl App {
             choices: choices::Choices::default(),
             projects: projects::Projects::default(),
             tree: by_project::ByProject::default(),
+            side: side_panel::SidePanel::default(),
+            details: details::Details::default(),
         }
     }
 
@@ -826,6 +846,13 @@ impl App {
         let place = self.thread_place();
         let shown = self.selected().map(str::to_owned);
         let screen = self.screen;
+        let folder = self.shown_folder().map(str::to_owned);
+        // The agent may have changed the folder, or another program while the window was behind.
+        let changed = match &message {
+            Message::WindowFocused(focused) => *focused,
+            Message::Finished { conversation_id, .. } => shown.as_ref() == Some(conversation_id),
+            _ => false,
+        };
         let put_back = self.put_back_if_asked(&message);
         let mut task = self.handle(message);
         if let Some(put_back) = put_back {
@@ -845,6 +872,18 @@ impl App {
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
         }
+        let another = self.selected() != shown.as_deref();
+        if another {
+            self.side.hold();
+        }
+        if changed || another || self.shown_folder() != folder.as_deref() {
+            if self.side_tab().is_some() {
+                task = Task::batch([task, self.show_tab()]);
+            }
+            if self.details_visible() {
+                task = Task::batch([task, self.details_shown()]);
+            }
+        }
         quit::set_busy(self.is_busy());
         let mut more = self.request_haze();
         more.extend(self.request_icons());
@@ -863,6 +902,7 @@ impl App {
             | Message::ToggleTerminal
             | Message::ToggleSidebar
             | Message::ToggleSettings
+            | Message::SidePanel(side_panel::Event::Toggle | side_panel::Event::ToggleDiff)
                 if self.has_dialog() => {}
             // That screen has no Settings, and they would be open after it.
             Message::ToggleSettings if self.failed_copy.is_some() => {}
@@ -933,7 +973,8 @@ impl App {
                 return self.delete(delete_dialog::Event::Cancel);
             }
             Message::Escape => {
-                if let Some(cancel) = self.shown_terminal().and_then(paste_dialog::cancel) {
+                let cancel = self.shown_terminals().find_map(paste_dialog::cancel);
+                if let Some(cancel) = cancel {
                     return self.handle(cancel);
                 }
                 if self.title_field().is_some() && !self.terminal_focused() {
@@ -1035,6 +1076,15 @@ impl App {
             Message::Choices(event) => return self.choose(event),
             Message::Projects(event) => return self.organize_projects(event),
             Message::ByProject(event) => return self.tree_event(event),
+            Message::SidePanel(event) => return self.side_event(event),
+            Message::RestartTerminal(tab) => return self.restart_terminal(tab),
+            Message::Browser(event) => return self.browser_event(event),
+            Message::Diff(event) => return self.diff_event(event),
+            Message::Files(event) => return self.files_event(event),
+            Message::Links(event) => return self.links_event(event),
+            Message::PullRequest(event) => return self.pull_request_event(event),
+            Message::SideChat(event) => return self.side_chat_event(event),
+            Message::Details(event) => return self.details_event(event),
             Message::Responded {
                 conversation_id,
                 request_id,
@@ -1131,6 +1181,7 @@ impl App {
                 }
                 self.draft = Some(Draft::default());
                 self.notice = None;
+                self.side.adopt(&conversation.id);
                 let terminal = self.show_conversation(conversation);
                 let run = self.run_in_chat(content);
                 if let Some(chat) = &mut self.chat {
@@ -1157,7 +1208,7 @@ impl App {
                 if self.terminal_visible {
                     return self.show_terminal(true);
                 }
-                for session in self.terminals.values_mut() {
+                for session in self.sessions_mut() {
                     session.set_focused(false);
                 }
             }
@@ -1442,8 +1493,7 @@ impl App {
             }
             Message::Terminal(event) => {
                 if let Some(session) = self
-                    .terminals
-                    .values_mut()
+                    .sessions_mut()
                     .find(|session| session.id() == event.id)
                 {
                     return session.update(event).map(Message::Terminal);
@@ -1554,7 +1604,7 @@ impl App {
 
     /// Esc and the rest of the keys are for the question that opens.
     fn release_keyboard(&mut self) -> Task<Message> {
-        for session in self.terminals.values_mut() {
+        for session in self.sessions_mut() {
             session.set_focused(false);
         }
         iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
@@ -1807,8 +1857,11 @@ impl App {
             self.terminals.insert(id.clone(), session);
             started = output.map(Message::Terminal);
         }
-        for (conversation_id, session) in &mut self.terminals {
-            session.set_focused(focus && *conversation_id == id);
+        for session in self.sessions_mut() {
+            session.set_focused(false);
+        }
+        if let Some(session) = self.terminals.get_mut(&id) {
+            session.set_focused(focus);
         }
         if focus {
             let unfocus = iced::advanced::widget::operate(
@@ -1819,16 +1872,24 @@ impl App {
         started
     }
 
-    /// The panel is shown and the open conversation's terminal has the keyboard.
+    /// A terminal that is shown has the keyboard.
     fn terminal_focused(&self) -> bool {
-        self.shown_terminal()
-            .is_some_and(TerminalSession::is_focused)
+        self.shown_terminals().any(TerminalSession::is_focused)
     }
 
-    /// The open conversation's terminal, if the panel is shown.
-    fn shown_terminal(&self) -> Option<&TerminalSession> {
-        let id = self.selected().filter(|_| self.terminal_visible)?;
-        self.terminals.get(id)
+    /// The open conversation's terminal and the one of the side panel, those that are shown.
+    fn shown_terminals(&self) -> impl Iterator<Item = &TerminalSession> {
+        let under = self
+            .selected()
+            .filter(|_| self.terminal_visible)
+            .and_then(|id| self.terminals.get(id));
+        let side = self.side_tab().and_then(|(tab, _)| self.side_terminal(tab));
+        under.into_iter().chain(side)
+    }
+
+    /// Every terminal, shown or not.
+    fn sessions_mut(&mut self) -> impl Iterator<Item = &mut TerminalSession> {
+        self.terminals.values_mut().chain(self.side.terminals.values_mut())
     }
 
     /// The chat of `conversation_id`, open or kept; results for any other are dropped.
@@ -1996,6 +2057,12 @@ impl App {
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
         }
+        if self.side.is_dragged() {
+            subscriptions.push(iced::event::listen_with(side_panel::drag_event));
+        }
+        if self.launcher_shown() {
+            subscriptions.push(iced::event::listen_with(side_panel::launcher_key));
+        }
         if self.title_field().is_some() {
             subscriptions.push(iced::event::listen_with(rename::title_key));
         }
@@ -2074,7 +2141,9 @@ impl App {
         let awaited = key.is_some() && self.haze_failed.is_none();
         let haze = motion::backdrop(self.shown_haze(key).cloned(), awaited, self.moves());
         let haze = iced::widget::sensor(haze).on_resize(Message::CardResized);
-        let main = container(iced::widget::stack![haze, self.panel_view(), self.undo_view()])
+        let chat = iced::widget::stack![self.panel_view(), self.details_view(), self.undo_view()];
+        let sides = split::split(chat, self.side_view(), self.side_widths(), self.side_moves());
+        let main = container(iced::widget::stack![haze, sides])
             .id("main")
             .style(styles::pane(p))
             .width(Fill)
@@ -2353,8 +2422,19 @@ impl App {
         let mut bar = row![container(bar).width(Fill).clip(true)]
             .spacing(12)
             .align_y(Center);
-        if self.screen == Screen::Chat && self.chat.is_some() {
-            bar = bar.push(self.thread_actions());
+        if self.screen == Screen::Chat && self.core.is_some() {
+            if self.chat.is_some() {
+                bar = bar.push(self.thread_actions());
+            }
+            let details = self.bar_button(
+                "details-toggle",
+                Icon::Details,
+                "Details",
+                self.details_visible(),
+                Some(Message::Details(details::Event::Toggle)),
+            );
+            let buttons = (!self.side_panel_open()).then(|| self.panel_buttons());
+            bar = bar.push(row![details, buttons].spacing(4));
         }
         container(self.top_bar(hidden, bar)).id("top-bar").into()
     }
@@ -3240,7 +3320,7 @@ pub fn drag_event(
 }
 
 /// Window shortcuts, for the keys that the [`menu`] did not take: Cmd+N opens a new draft, Cmd+J
-/// shows or hides the terminal, Cmd+O adds a project, Cmd+B hides the sidebar, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
+/// shows or hides the terminal, Cmd+O adds a project, Cmd+B hides the sidebar, Cmd+Option+B the side panel, Cmd+D shows the diff, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -3260,7 +3340,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     (escape && !repeat).then_some(Message::Escape)
 }
 
-/// Cmd+N, Cmd+J, Cmd+O, Cmd+B and Cmd+, and with Shift Cmd+S, Cmd+P and Cmd+M (no Alt or Ctrl), by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J, Cmd+O, Cmd+B, Cmd+D and Cmd+, with Option Cmd+B, and with Shift Cmd+S, Cmd+P and Cmd+M, by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
@@ -3277,8 +3357,11 @@ fn command_shortcut(
             'o' => Some(Message::Projects(projects::Event::Add)),
             'b' => Some(Message::ToggleSidebar),
             ',' => Some(Message::ToggleSettings),
+            'd' => Some(Message::SidePanel(side_panel::Event::ToggleDiff)),
             _ => None,
         }
+    } else if modifiers == Modifiers::COMMAND | Modifiers::ALT {
+        (key == 'b').then_some(Message::SidePanel(side_panel::Event::Toggle))
     } else if modifiers == Modifiers::COMMAND | Modifiers::SHIFT {
         match key {
             's' => Some(Message::Organize(organize::Event::SettleOpen)),

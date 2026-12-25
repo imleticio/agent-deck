@@ -112,7 +112,7 @@ impl App {
                     text: conversation.title.clone(),
                     error: None,
                 });
-                for session in self.terminals.values_mut() {
+                for session in self.sessions_mut() {
                     session.set_focused(false);
                 }
                 return Task::batch([operation::focus(FIELD), operation::select_all(FIELD)]);

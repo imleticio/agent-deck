@@ -389,7 +389,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Breath {
 }
 
 /// The frames of what is short: 60 a second.
-const SHORT_FRAME: Duration = Duration::from_millis(16);
+pub(crate) const SHORT_FRAME: Duration = Duration::from_millis(16);
 
 /// How long a message takes to fly to its place, from the field at most this far below.
 const ENTRANCE: Duration = Duration::from_millis(600);
@@ -671,6 +671,11 @@ const MELT: Duration = Duration::from_millis(450);
 /// `done` of something that starts and ends slowly.
 fn eased(done: f32) -> f32 {
     done * done * (3.0 - 2.0 * done)
+}
+
+/// Fast at first and slow at the end, for what answers a click.
+pub(crate) fn eased_out(done: f32) -> f32 {
+    1.0 - (1.0 - done).powi(4)
 }
 
 struct Backdrop {

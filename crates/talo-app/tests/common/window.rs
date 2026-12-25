@@ -171,7 +171,15 @@ impl Window {
     /// Runs `task` and draws until nothing new happens.
     async fn settle(&mut self, task: Task<Message>) {
         self.settle_task(task).await;
-        for _ in 0..20 {
+        let mut frames = 0;
+        // While the side panel slides, each frame has another width to tell.
+        let sliding = std::time::Instant::now() + Duration::from_secs(1);
+        while frames < 20 {
+            if std::time::Instant::now() > sliding {
+                frames += 1;
+            } else {
+                tokio::time::sleep(Duration::from_millis(4)).await;
+            }
             let messages = self.frame(Point::new(-1.0, -1.0), &[]);
             if messages.is_empty() {
                 return;

@@ -19,6 +19,33 @@ latest`, the threads' states, the agent's work and Claude's mark.
 | `bot.svg`, `list-checks.svg` | Lucide | a subagent, the agent's tasks |
 | `pin.svg` | Lucide | a pinned thread, by project |
 | `plus.svg` | Lucide | a new thread in a project |
+| `square-menu.svg` | Lucide | the card with the details of a thread |
+| `panel-bottom.svg` | Lucide | the terminal under the chat |
+| `panel-right.svg` | Lucide | the side panel |
+| `maximize-2.svg` | Lucide | the side panel over the chat |
+| `minimize-2.svg` | Lucide | and back |
+| `globe.svg` | Lucide | a browser |
+| `square-terminal.svg` | Lucide | a terminal of the side panel |
+| `files.svg` | Lucide | the files of the folder |
+| `file-diff.svg` | Lucide | what changed in it |
+| `git-pull-request-arrow.svg` | Lucide | a pull request |
+| `git-merge.svg` | Lucide | a merged one |
+| `circle-dot.svg` | Lucide | an issue |
+| `link.svg` | Lucide | the linked items |
+| `messages-square.svg` | Lucide | the side chat |
+| `laptop.svg` | Lucide | this computer |
+| `x.svg` | Lucide | closes a tab |
+| `refresh-cw.svg` | Lucide | reads or loads again |
+| `arrow-left.svg` | Lucide | back |
+| `arrow-right.svg` | Lucide | forward |
+| `external-link.svg` | Lucide | opens it out of the app |
+| `folder-open.svg` | Lucide | an open folder |
+| `file.svg` | Lucide | a file |
+| `play.svg` | Lucide | runs a script |
+| `search.svg` | Lucide | a search field |
+| `minus.svg` | Lucide | zooms out, or nothing in it |
+| `trash-2.svg` | Lucide | deletes something small |
+| `square-pen.svg` | Lucide | edits something small |
 | `square.svg` | Lucide | stop (drawn filled) |
 | `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
 | `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |
