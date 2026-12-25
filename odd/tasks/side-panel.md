@@ -18,6 +18,7 @@ Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`; whole suite `
 - **S11 Details card.** Over the chat, as in the first image: the computer's name; `Current checkout` with its menu; `Open in VS Code` with the other editors found; `Add project script` and the scripts; a line; the branch with its menu; `Changes vs. origin/main` with `+2072 −132`, which opens the diff.
 - **S12 Motion.** Everything opens, closes and changes with motion, stops with Reduce Motion or when the window cannot be seen, and nothing jumps.
 - **S13 Subagents** (issue #76, CA1 to CA10). As in the user's third image: a tab of the panel for a subagent or a workflow of the thread, with its state, how long it has worked and a stop button; for a workflow, its phases and its agents, each with its state and time; and inside one of them, what it says and does, live. Opened from its row in the thread.
+- **S14 Branch and repository over the message field.** As in the user's fourth image, a row right over the message field, as wide as it: at the left the branch icon, the branch and a chevron, which opens the branch menu of S11; at the right GitHub's mark and the name of the repository. "que la rama este del leado izquierdo y no en el medio y en lado derecho este el logo de github con el nombre del repo". It takes the place of the block in the middle of the new thread, and of the path and branch by the title of a thread.
 
 Assumptions (not said by the user): the keys above are the image's; the chevron of Browser lists local servers; the side chat forks the agent's session; a new worktree from the card is issue #8, and several terminals at the bottom issue #46.
 
@@ -31,6 +32,7 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - T6 (S10) side chat. Delegated, idem.
 - T7 (S11) details card. Delegated, idem.
 - T9 (S13) subagents. After T6 is merged: both change the Claude adapter.
+- T10 (S14) row over the message field. Inline, after T7 is merged: it uses its branch menu.
 - T8 (all) integration, whole suite, review, README.
 
 ## Log
@@ -41,3 +43,4 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - L4 (2026-12-25) T2 to T7 started: a writer each, in worktrees `talo-sp-{diff,files,browser,github,side-chat,details}` with branches `feat/side-panel-*` from fbed41a, merged here at the end.
 - **L5** (2026-12-25, the user, verbatim, with an image of T3 Code's panel showing a workflow and its six agents): "tengo una duda en que hu tnemos esto de la derecha de los sub agentes ? por que me gustaria implemetnarlo". No issue has it: #30 CA8 (closed) is only a row per subagent with its state. Claude Code 2.1.358 offers `--forward-subagent-text` and sends `parent_tool_use_id`; to prove with recorded traffic: what it tells of a workflow's agents, and whether work in the background goes on after the turn's result in `--print`.
 - **L6** (2026-12-25, the user, verbatim): "crea la hu". Issue #76 created; its three open questions are answered with recorded traffic before T9 starts.
+- **L7** (2026-12-25, the user, verbatim, with an image of that row: `feat/github` with a chevron at the left, GitHub's mark and `Talo` at the right): "por que en estos cambios quiero que vayan tambien esto [image] que la rama este del leado izquierdo y no en el medio y en lado derecho este el logo de github con el nombre del repo". Assumptions: the name is that of the `origin` remote on GitHub, and that of the folder, with its icon, when there is none; in the new thread the repository can still be chosen and removed; the folder's path is seen by resting the pointer on the name.
