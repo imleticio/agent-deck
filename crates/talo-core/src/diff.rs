@@ -121,7 +121,7 @@ pub enum Content {
 /// Lines that go together: those that changed and some around them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hunk {
-    /// The number of its first line in the new file.
+    /// The number of its first line in the new file, or of the one after it if it has none there.
     pub start: u32,
     /// What it is in, as the head of a function; may be empty.
     pub within: String,
@@ -372,8 +372,8 @@ impl Git {
         args.extend(to);
         args.push("--");
         let mut room = Room { bytes: MAX_ALL, lines: MAX_LINES };
-        let mut changes = Changes::default();
-        changes.files = self.run(&args, |output| parse(output, lines, &mut room))?;
+        let files = self.run(&args, |output| parse(output, lines, &mut room))?;
+        let mut changes = Changes { files, left_out: 0 };
         if changes.files.len() > MAX_FILES {
             changes.left_out = changes.files.len() - MAX_FILES;
             changes.files.truncate(MAX_FILES);
@@ -684,7 +684,9 @@ fn lines(input: &mut dyn BufRead, entries: &mut [Entry], room: &mut Room) -> io:
             (old, new) = (first, second);
             if !entry.kept.large {
                 let within = parts.nth(1).unwrap_or_default().to_owned();
-                entry.kept.hunks.push(Hunk { start: new.0, within, lines: Vec::new() });
+                // Without lines there, git says the one before.
+                let start = if new.1 == 0 { new.0 + 1 } else { new.0 };
+                entry.kept.hunks.push(Hunk { start, within, lines: Vec::new() });
             }
             continue;
         }
