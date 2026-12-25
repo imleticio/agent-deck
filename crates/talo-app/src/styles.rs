@@ -697,3 +697,42 @@ pub fn preview(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
         ..container::Style::default()
     }
 }
+
+/// A line of the diff that was added or removed: a wash of its `color`.
+pub fn line_wash(p: &Palette, color: Color) -> Color {
+    mix(p.background, color, 0.13)
+}
+
+/// The lines that are left out between those of the diff.
+pub fn diff_note(p: &Palette) -> Color {
+    mix(p.background, p.foreground, 0.03)
+}
+
+/// The heading of a file in the diff, which folds it. Opaque: its lines go behind it.
+pub fn diff_heading(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = mix(p.background, p.foreground, if hovered { 0.1 } else { 0.06 });
+        button::Style {
+            background: Some(fill.into()),
+            text_color: p.foreground,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A scope of the diff: its mark is drawn behind it.
+pub fn segment(p: &'static Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: if active || hovered { p.foreground } else { p.muted_foreground },
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
