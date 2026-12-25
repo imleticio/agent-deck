@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use iced::widget::{button, column, container, markdown, row, scrollable, text};
 use iced::{Center, Element, Fill, Padding, Task, font};
+use talo_core::models::{Message as ChatMessage, MessageStatus};
 use talo_core::services::activity::{self, Detail, Entry, Kind, Row, State};
 use talo_core::services::turns::{TurnItem, TurnSnapshot};
 
 use crate::icons::{Icon, icon};
+use crate::motion;
 use crate::reading::{CopyKey, copy_button};
+use crate::ring;
 use crate::tail::tail;
 use crate::{App, Chat, Message, Parsed, styles};
 
@@ -201,7 +204,22 @@ impl App {
     pub(crate) fn working_view<'a>(&self, id: &str) -> Option<Element<'a, Message>> {
         let time = activity::duration(self.elapsed(id)?);
         let label = text(format!("Working for {time}")).size(12);
-        Some(label.color(self.palette.muted_foreground).into())
+        let p = self.palette;
+        let spinner = ring::spinner(12.0, p.working, self.moves());
+        let label = motion::shimmer(label, p.muted_foreground, p.foreground, self.moves());
+        let line = row![spinner, label];
+        Some(line.spacing(6).align_y(Center).into())
+    }
+
+    /// Whether `message` of `chat` is the reply of a run that has nothing to show yet, and it is not
+    /// me who is waited for.
+    pub(crate) fn is_silent(&self, chat: &Chat, message: &ChatMessage) -> bool {
+        let turn = chat.work.rows_of(&message.id);
+        message.status == MessageStatus::Streaming
+            && self.running.contains_key(&chat.conversation.id)
+            && message.content.trim().is_empty()
+            && turn.is_none_or(|turn| activity::entries(turn, None).is_empty())
+            && chat.waiting().next().is_none()
     }
 
     /// How long `turn` of `chat` took, if it is known: until the history says it, what its run has.

@@ -1,0 +1,37 @@
+# Side panel and details card
+
+Objective: bring T3 Code's right panel (views in tabs) and its details card to Talo. Branch `feat/side-panel`, in the worktree `~/.t3/worktrees/terminal/talo-side-panel`, over `db3370a` plus the motion work that was not committed on `main`. Delivery: `ask-on-risk`.
+Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`; whole suite `cargo test --workspace`. UI copy and docs in English.
+
+## Specs
+
+- **S1 Top bar buttons.** Three buttons at the end of the thread's bar, as in the first image: details card, bottom panel (the terminal, Cmd+J), right panel. With the right panel open, the last two and a `Maximize` one are on the panel's own bar, as in the second image, and the details one stays on the thread's.
+- **S2 Right panel.** Opens at the right of the chat. Its bar has a tab per open view and a `+`. 540 px at first, from 360 px to 70 % of the window, dragged by its edge; the width survives a restart. In a window under 980 px it covers the chat. Maximized, it covers it too. The tabs are per thread and stay while the app runs; those of a new thread go with it when its first message is sent.
+- **S3 Launcher.** Without a tab chosen it shows `Open a view` and the list of the second image, each with its icon and its key: Browser `B`, Terminal `T`, Files `F`, Diff `D`, Pull request `P`, Linked items `L`, Side chat `S`. The key opens it while the launcher has the keyboard. Those that cannot open now are dimmed and do nothing. "Dispositivo" (device) is not there: "obviametne lo del dispsotiviso todavia no por que no esta escalabale par esto peor despues".
+- **S4 Diff** (issue #40 CA2 to CA8). Uncommitted, Branch and all the changes against the base.
+- **S5 Files.** The files of the thread's folder as a tree, with search, and the chosen one as highlighted text.
+- **S6 Terminal.** A shell in the thread's folder per tab, independent of the bottom one.
+- **S7 Browser.** A real web view inside the panel, with address bar, back, forward and reload; its chevron lists the local servers that are listening.
+- **S8 Pull request.** The one of the thread's branch: state, checks, reviews, description and comments; without one, a form to create it, that asks before publishing.
+- **S9 Linked items.** GitHub issues and pull requests linked to the thread by their link, with their state; kept in the database.
+- **S10 Side chat.** A second chat beside the thread, that knows what was said in it and changes nothing in it.
+- **S11 Details card.** Over the chat, as in the first image: the computer's name; `Current checkout` with its menu; `Open in VS Code` with the other editors found; `Add project script` and the scripts; a line; the branch with its menu; `Changes vs. origin/main` with `+2072 −132`, which opens the diff.
+- **S12 Motion.** Everything opens, closes and changes with motion, stops with Reduce Motion or when the window cannot be seen, and nothing jumps.
+
+Assumptions (not said by the user): the keys above are the image's; the chevron of Browser lists local servers; the side chat forks the agent's session; a new worktree from the card is issue #8, and several terminals at the bottom issue #46.
+
+## Tasks
+
+- T1 (S1, S2, S3, S6, S12) shell of the panel, launcher, terminal tabs, motion, preferences. Inline.
+- T2 (S4) diff. Delegated: parallel units with their own files.
+- T3 (S5) files. Delegated, idem.
+- T4 (S7) browser. Delegated, idem.
+- T5 (S8, S9) pull request and linked items. Delegated, idem.
+- T6 (S10) side chat. Delegated, idem.
+- T7 (S11) details card. Delegated, idem.
+- T8 (all) integration, whole suite, review, README.
+
+## Log
+
+- **L1** (2026-12-25, the user, verbatim): "me gustaria agregar esto a talo, [Image: image.png], obviametne lo del dispsotiviso todavia no por que no esta escalabale par esto peor despues todo lo otro me gustaria". Two images of T3 Code: its details card and its right panel with `Abrir una vista`.
+- **L2**: the working tree of `main` had the motion work, installed and not committed, waiting for the user's OK. It is copied here as the first commit, local only; `main` was not touched.

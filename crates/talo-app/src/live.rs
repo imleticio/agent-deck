@@ -36,6 +36,10 @@ pub(crate) struct Live {
     drafts: HashMap<String, Vec<requests::Draft>>,
     /// The last reply when a message was sent: what expired with it is not shown any more.
     dismissed: Option<String>,
+    /// When it began here, with the first message of a new thread: the field comes from there.
+    born: Option<Instant>,
+    /// The last message sent from here, by index, and when: it comes in.
+    entrance: Option<(usize, Instant)>,
     /// `Chat::error` is about the last load, so the next one clears it.
     load_failed: bool,
 }
@@ -177,8 +181,9 @@ impl Chat {
         }
     }
 
-    /// A message was sent from here: its reply is the next one to start.
+    /// A message was sent from here, the one before the last: its reply is the next one to start.
     pub(crate) fn sent(&mut self) {
+        self.live.entrance = self.messages.len().checked_sub(2).map(|sent| (sent, Instant::now()));
         self.live.loaded = true;
         self.live.reply = None;
         self.live.dismissed = self.work.last().map(|turn| turn.message_id.clone());
@@ -186,6 +191,25 @@ impl Chat {
         self.live.lost.clear();
         self.live.drafts.clear();
         self.set_error(None);
+    }
+
+    /// It was a new thread until now.
+    pub(crate) fn begin(&mut self) {
+        self.live.born = Some(Instant::now());
+    }
+
+    pub(crate) fn born(&self) -> Option<Instant> {
+        self.live.born
+    }
+
+    /// When the last message was sent from here.
+    pub(crate) fn sent_at(&self) -> Option<Instant> {
+        self.live.entrance.map(|(_, start)| start)
+    }
+
+    /// When message `index` was sent, if it is the last one sent from here.
+    pub(crate) fn entrance(&self, index: usize) -> Option<Instant> {
+        self.live.entrance.filter(|(sent, _)| *sent == index).map(|(_, start)| start)
     }
 
     /// Its run ended: nothing waits for an answer, and nothing changes its reply. The history says

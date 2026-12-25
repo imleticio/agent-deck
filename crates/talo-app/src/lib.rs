@@ -50,6 +50,7 @@ pub mod icons;
 pub mod instance;
 mod live;
 pub mod menu;
+mod motion;
 mod occlusion;
 pub mod organize;
 pub mod popover;
@@ -549,6 +550,8 @@ pub struct App {
     creating: Option<String>,
     /// The message field of what is open: a conversation or the draft.
     composer: text_editor::Content,
+    /// Where the message field of a new thread is.
+    field_place: motion::Place,
     /// The unsent text of what is not open, by conversation id (`None`: the draft). No entry:
     /// nothing typed. Kept while the app runs.
     unsent: HashMap<Option<String>, text_editor::Content>,
@@ -665,6 +668,10 @@ pub struct App {
 /// answered one, so a double click would answer it unread.
 pub const ANSWER_PAUSE: Duration = Duration::from_millis(400);
 
+/// The name of who replies, and the dots until it does, come this long after my message.
+const WRITER_AFTER: Duration = Duration::from_millis(220);
+const DOTS_AFTER: Duration = Duration::from_millis(300);
+
 /// How many rendered hazes are kept (the card's empty and session variants, the preview's).
 pub const HAZE_CACHE: usize = 4;
 
@@ -709,6 +716,7 @@ impl App {
             background: HashMap::new(),
             draft: None,
             creating: None,
+            field_place: motion::Place::default(),
             composer: text_editor::Content::new(),
             unsent: HashMap::new(),
             loading: HashMap::new(),
@@ -1125,6 +1133,9 @@ impl App {
                 self.notice = None;
                 let terminal = self.show_conversation(conversation);
                 let run = self.run_in_chat(content);
+                if let Some(chat) = &mut self.chat {
+                    chat.begin();
+                }
                 return Task::batch([
                     Task::perform(load_sidebar(core), Message::SidebarLoaded),
                     terminal,
@@ -2059,11 +2070,10 @@ impl App {
                 .into();
         }
         let surface = self.sidebar_surface();
-        let haze = haze_layer(
-            self.shown_haze(self.haze_key()),
-            0.0,
-            Message::CardResized,
-        );
+        let key = self.haze_key();
+        let awaited = key.is_some() && self.haze_failed.is_none();
+        let haze = motion::backdrop(self.shown_haze(key).cloned(), awaited, self.moves());
+        let haze = iced::widget::sensor(haze).on_resize(Message::CardResized);
         let main = container(iced::widget::stack![haze, self.panel_view(), self.undo_view()])
             .id("main")
             .style(styles::pane(p))
@@ -2370,15 +2380,19 @@ impl App {
         bottom = bottom.extend(self.request_view(chat));
         bottom = bottom.push(self.composer_view());
         column![
-            self.scroll_view(centered(container(messages).id("messages").padding(
-                Padding {
+            self.scroll_view(motion::glide(
+                centered(container(messages).id("messages").padding(Padding {
                     top: 12.0,
                     right: 0.0,
                     bottom: 24.0,
                     left: 0.0,
-                }
-            ))),
-            centered(bottom),
+                })),
+                motion::Way::Scroll(chat.sent_at().filter(|_| self.moves())),
+            )),
+            motion::glide(
+                centered(bottom),
+                motion::Way::To(self.field_place.clone(), chat.born().filter(|_| self.moves())),
+            ),
         ]
         .spacing(12)
         .into()
@@ -2481,7 +2495,10 @@ impl App {
         for banner in banners {
             content = content.push(banner_view(p, banner));
         }
-        content = content.push(self.composer_view());
+        content = content.push(motion::glide(
+            self.composer_view(),
+            motion::Way::From(self.field_place.clone()),
+        ));
         centered(content).center_y(Fill).into()
     }
 
@@ -2713,6 +2730,14 @@ impl App {
         message: &'a ChatMessage,
     ) -> Element<'a, Message> {
         let p = self.palette;
+        // A reply follows the message it answers.
+        let sent = index.checked_sub(1).and_then(|sent| chat.entrance(sent));
+        let sent = sent.filter(|_| self.moves());
+        // While it waits for me, it does not work.
+        let works = message.status == MessageStatus::Streaming
+            && self.running.contains_key(&chat.conversation.id)
+            && chat.waiting().next().is_none();
+        let arrives = |after| sent.map(|sent| sent + after);
         let turn = chat.work.rows_of(&message.id);
         let work = turn.map(|turn| self.work_view(chat, index, turn));
         let body = work.unwrap_or_else(|| match chat.body(index) {
@@ -2720,10 +2745,12 @@ impl App {
                 // The bubble takes 4 of 5 parts of the column at most, whatever its width.
                 space().width(Length::FillPortion(1)),
                 container(
-                    container(text(content).size(14).line_height(BODY_LINE_HEIGHT))
-                        .id("bubble")
-                        .padding(12)
-                        .style(styles::bubble(p))
+                    container(motion::entrance(
+                        container(text(content).size(14).line_height(BODY_LINE_HEIGHT)).padding(12),
+                        styles::bubble(p),
+                        chat.entrance(index).filter(|_| self.moves()),
+                    ))
+                    .id("bubble")
                 )
                 .align_right(Length::FillPortion(4)),
             ]
@@ -2731,6 +2758,12 @@ impl App {
             Body::Markdown(items) => self.prose_view(index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         });
+        let body = if self.is_silent(chat, message) {
+            let dots = motion::dots(p.muted_foreground, 14.0 * BODY_LINE, self.moves());
+            container(motion::pop(dots, arrives(DOTS_AFTER))).id("silent").into()
+        } else {
+            body
+        };
         let body = match chat.work.not_saved(&message.id) {
             Some(reason) => column![body, self.not_saved_view(reason)]
                 .spacing(10)
@@ -2738,7 +2771,7 @@ impl App {
             None => body,
         };
         let body = if matches!(message.role, MessageRole::Assistant) {
-            column![self.writer_view(message), body].spacing(8).into()
+            column![motion::pop(self.writer_view(message, works), arrives(WRITER_AFTER)), body].spacing(8).into()
         } else {
             body
         };
@@ -2797,7 +2830,16 @@ impl App {
                 enabled.then_some(Message::Send),
             ),
         };
-        let circle = container(icon(glyph, size, color)).center(32);
+        // The first message waits for its conversation.
+        let glyph = if self.creating.is_some() && self.chat.is_none() {
+            ring::spinner(size, color, self.moves())
+        } else {
+            // `Stop` takes the place of the arrow.
+            let sent = self.chat.as_ref().and_then(Chat::sent_at);
+            let sent = sent.filter(|_| self.moves() && glyph == Icon::Stop);
+            motion::pop(icon(glyph, size, color), sent)
+        };
+        let circle = container(glyph).center(32);
         let action = if self.composer_action() == ComposerAction::Stop {
             button(circle).style(styles::stop(p))
         } else {

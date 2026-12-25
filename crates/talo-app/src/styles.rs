@@ -511,8 +511,8 @@ pub fn composer_card(
 }
 
 /// My message: `secondary` at 78 %, radius `2xl`.
-pub fn bubble(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
+pub fn bubble(p: &Palette) -> container::Style {
+    container::Style {
         text_color: Some(p.foreground),
         background: Some(mix(p.background, p.secondary, 0.78).into()),
         border: border::rounded(RADIUS_2XL),

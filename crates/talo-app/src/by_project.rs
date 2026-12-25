@@ -3,19 +3,23 @@
 //! what a folded place says are talo-core's rules (`worktrees`, `services::thread_state`).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::Paragraph as _;
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{Column, button, column, container, hover, row, stack, text, tooltip};
+use iced::widget::{
+    Column, button, column, container, hover, row, space, stack, text, tooltip,
+};
 use iced::{Center, Element, Fill, Padding, Task};
 use talo_core::models::{Conversation, Project};
 use talo_core::services::thread_state::{self, Activity, State};
 use talo_core::worktrees::{self, Head, Worktree};
 
 use crate::icons::{Icon, icon};
+use crate::motion;
 use crate::projects::NOT_FOUND;
 use crate::ring::{self, Ring};
 use crate::sidebar::{
@@ -56,6 +60,8 @@ const BETWEEN: f32 = 10.0;
 /// The side of the `+` of a project, and how far it is from the heading.
 const PLUS: f32 = 22.0;
 const PLUS_GAP: f32 = 2.0;
+/// The characters that takes.
+const PLUS_CHARS: usize = 3;
 
 /// Between the parts of a heading, and at its sides.
 const GAP: f32 = 6.0;
@@ -74,6 +80,8 @@ pub enum Node {
     NoProject,
     /// The settled threads of a place.
     Settled(Box<Node>),
+    /// The worktrees of a project without threads.
+    Vacant(String),
 }
 
 /// What git said of the folder of each thread: where it is without links, or `None` if it is gone.
@@ -116,18 +124,20 @@ struct Listing {
 
 #[derive(Debug, Default)]
 pub(crate) struct ByProject {
-    /// What is not as at first: folded, or unfolded if it is a `Settled`.
+    /// What is not as at first: folded, or unfolded if it is a `Settled` or a `Vacant`.
     turned: HashSet<Node>,
     listings: HashMap<String, Listing>,
     changes: HashMap<PathBuf, Option<usize>>,
     folders: Folders,
     out_of_sight: bool,
     less_motion: bool,
+    /// Where the worktrees are, to go from there when their order changes.
+    spots: motion::Spots,
 }
 
 impl ByProject {
     fn is_folded(&self, node: &Node) -> bool {
-        self.turned.contains(node) != matches!(node, Node::Settled(_))
+        self.turned.contains(node) != matches!(node, Node::Settled(_) | Node::Vacant(_))
     }
 }
 
@@ -146,7 +156,7 @@ pub struct Group<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heading {
-    /// The branch of a worktree, `HEAD detached @ abc1234`, or what these threads have in common.
+    /// The branch of a worktree, `abc1234 detached`, or what these threads have in common.
     pub name: String,
     pub worktree: Option<PathBuf>,
     /// How many files changed in it, if any did.
@@ -161,7 +171,12 @@ pub struct Branch<'a> {
     pub project: Option<&'a Project>,
     pub node: Node,
     pub folded: bool,
+    /// Those that wait for me go first, then those at work.
     pub groups: Vec<Group<'a>>,
+    /// The worktrees without threads, if they are several: a line for all, unless it is unfolded. The
+    /// main checkout is not one of them.
+    pub vacant: Vec<Group<'a>>,
+    pub vacant_folded: bool,
 }
 
 impl Heading {
@@ -177,6 +192,21 @@ impl Heading {
 }
 
 impl Group<'_> {
+    /// It has no threads, not even settled.
+    pub fn is_vacant(&self) -> bool {
+        self.threads.is_empty() && self.settled.is_empty()
+    }
+
+    /// Its place among the others. What a click on a thread changes does not count, or it would go away
+    /// from under the pointer.
+    fn rank(&self) -> u8 {
+        match self.urgent() {
+            Some((State::Approval | State::Question, _)) => 0,
+            Some((State::Working, _)) => 1,
+            _ => 2,
+        }
+    }
+
     /// How many threads it has, without the settled ones.
     pub fn count(&self) -> usize {
         self.threads.len()
@@ -213,8 +243,24 @@ fn most_urgent<'a, 'b: 'a>(
 pub fn head_label(head: &Head) -> String {
     match head {
         Head::Branch(branch) => branch.clone(),
-        Head::Detached(commit) => format!("HEAD detached @ {commit}"),
+        Head::Detached(commit) => format!("{commit} detached"),
     }
+}
+
+/// `14 more worktrees`.
+pub fn more_worktrees(count: usize) -> String {
+    format!("{count} more worktrees")
+}
+
+/// The id of what starts a thread in a worktree: its `+`, or its line if it has no threads.
+pub fn here_id(worktree: &Path) -> String {
+    format!("new-thread-here-{}", worktree.display())
+}
+
+fn key(node: &Node) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    node.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The id of the `+` of a project.
@@ -273,9 +319,13 @@ impl App {
             _ => None,
         };
         let color = color.unwrap_or(self.sidebar_surface().text(p.muted_foreground, 0.75));
-        let moves = !self.tree.out_of_sight && !self.tree.less_motion;
         let circle = container(self.project_tile(project)).center(ring::SIZE);
-        stack![circle, ring::view(ring, color, moves)].into()
+        stack![circle, ring::view(ring, color, self.moves())].into()
+    }
+
+    /// Whether something may move: the window can be seen and the system does not ask for less motion.
+    pub(crate) fn moves(&self) -> bool {
+        !self.tree.out_of_sight && !self.tree.less_motion
     }
 
     /// Whether the sidebar shows the threads by project, or by section.
@@ -291,11 +341,15 @@ impl App {
         let projects = projects
             .filter(|entry| shown(&entry.project.id))
             .map(|entry| {
-                let node = Node::Project(entry.project.id.clone());
+                let id = &entry.project.id;
+                let node = Node::Project(id.clone());
+                let (groups, vacant) = self.project_groups(&entry.project, &entry.conversations);
                 Branch {
                     project: Some(&entry.project),
                     folded: self.tree.is_folded(&node),
-                    groups: self.project_groups(&entry.project, &entry.conversations),
+                    groups,
+                    vacant,
+                    vacant_folded: self.tree.is_folded(&Node::Vacant(id.clone())),
                     node,
                 }
             });
@@ -305,16 +359,19 @@ impl App {
             node: Node::NoProject,
             folded: self.tree.is_folded(&Node::NoProject),
             groups: vec![self.group(None, Node::NoProject, loose.iter().collect())],
+            vacant: Vec::new(),
+            vacant_folded: true,
         });
         projects.chain(loose).collect()
     }
 
-    /// The threads of `project` by worktree. All together until git lists them.
+    /// The threads of `project` by worktree, and its worktrees without any. All together until git lists
+    /// them.
     fn project_groups<'a>(
         &'a self,
         project: &Project,
         threads: &'a [Conversation],
-    ) -> Vec<Group<'a>> {
+    ) -> (Vec<Group<'a>>, Vec<Group<'a>>) {
         let id = &project.id;
         let listing = self
             .tree
@@ -322,7 +379,8 @@ impl App {
             .get(id)
             .filter(|listing| !listing.worktrees.is_empty());
         let Some(listing) = listing.filter(|_| self.folder_problem(project).is_none()) else {
-            return vec![self.group(None, Node::Project(id.clone()), threads.iter().collect())];
+            let threads = threads.iter().collect();
+            return (vec![self.group(None, Node::Project(id.clone()), threads)], Vec::new());
         };
         // Git goes on listing the ones deleted by hand.
         let worktrees: Vec<_> = listing.worktrees.iter().filter(|it| it.exists).collect();
@@ -373,7 +431,17 @@ impl App {
             };
             self.group(Some(heading), Node::Group(id.clone(), name), threads)
         });
-        worktrees.chain(elsewhere).collect()
+        let groups: Vec<_> = worktrees.chain(elsewhere).enumerate().collect();
+        // Git lists the main checkout first. A line for one alone would take the place of its own.
+        let aside = |index: usize, group: &Group<'_>| index > 0 && group.is_vacant();
+        let several = groups.iter().filter(|(index, group)| aside(*index, group)).count() > 1;
+        let (vacant, groups): (Vec<_>, Vec<_>) = groups
+            .into_iter()
+            .partition(|(index, group)| several && aside(*index, group));
+        let [vacant, mut groups] =
+            [vacant, groups].map(|it| it.into_iter().map(|(_, group)| group).collect::<Vec<_>>());
+        groups.sort_by_key(Group::rank);
+        (groups, vacant)
     }
 
     fn group<'a>(
@@ -425,15 +493,22 @@ impl App {
         self.unfolded().filter_map(project).collect()
     }
 
-    /// The worktrees whose changes are counted now, for [`changed`].
+    /// The worktrees whose changes are counted now, for [`changed`]: not those folded together.
     pub fn counted_worktrees(&self) -> Vec<PathBuf> {
-        let listing = |entry: &crate::ProjectEntry| self.tree.listings.get(&entry.project.id);
-        let worktrees = self
-            .unfolded()
-            .filter_map(listing)
-            .flat_map(|it| &it.worktrees);
-        let there = worktrees.filter(|worktree| worktree.exists);
-        there.map(|worktree| worktree.path.clone()).collect()
+        let mut counted = Vec::new();
+        for entry in self.unfolded() {
+            let project = &entry.project;
+            let Some(listing) = self.tree.listings.get(&project.id) else {
+                continue;
+            };
+            let folded = self.tree.is_folded(&Node::Vacant(project.id.clone()));
+            let aside = folded.then(|| self.project_groups(project, &entry.conversations).1);
+            let aside: HashSet<_> = aside.into_iter().flatten().map(|group| group.node).collect();
+            let there = listing.worktrees.iter().filter(|worktree| worktree.exists);
+            let paths = there.map(|worktree| worktree.path.clone());
+            counted.extend(paths.filter(|path| !aside.contains(&Node::Worktree(path.clone()))));
+        }
+        counted
     }
 
     /// The folders of the threads that are being placed, for [`folders`].
@@ -528,6 +603,10 @@ impl App {
     /// The `+` at the end of the heading of a project, quiet until the pointer is on it.
     fn plus_view(&self, project: &Project) -> Option<Element<'_, Message>> {
         let press = self.plus(project)?;
+        Some(self.plus_button(press, plus_id(&project.id), new_thread_in(&project.name)))
+    }
+
+    fn plus_button(&self, press: Message, id: String, hint: String) -> Element<'_, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
         let plus = |color| container(icon(Icon::Plus, 14.0, color)).center(Fill);
@@ -538,8 +617,7 @@ impl App {
             .padding(0)
             .style(styles::list_item(p, surface, false))
             .on_press(press);
-        let button = container(button).id(plus_id(&project.id));
-        Some(self.hinted(button, new_thread_in(&project.name)))
+        self.hinted(container(button).id(id), hint)
     }
 
     /// `view`, and `hint` with the pointer over it.
@@ -606,16 +684,144 @@ impl App {
             actions: project
                 .map(|project| self.project_actions(project))
                 .unwrap_or_default(),
+            here: None,
             chars,
         });
-        let mut view = column![heading].spacing(2);
-        if !branch.folded {
-            let id = project.map(|project| project.id.as_str());
-            for group in branch.groups {
-                view = view.push(self.group_view(id, group, chars));
-            }
+        let id = project.map(|project| project.id.as_str());
+        let mut groups = Vec::new();
+        for (order, group) in branch.groups.into_iter().enumerate() {
+            let key = key(&group.node);
+            let group = self.group_view(id, group, chars);
+            groups.push((key, self.in_order(group, vec![key], order)));
         }
-        view.into()
+        if let Some(id) = id.filter(|_| !branch.vacant.is_empty()) {
+            let node = Node::Vacant(id.to_owned());
+            let own = key(&node);
+            let vacant = self.vacant_view(id, node, branch.vacant, branch.vacant_folded, chars);
+            groups.push((own, vacant));
+        }
+        self.folding(heading, motion::list(groups), !branch.folded)
+    }
+
+    /// `heading` and, if it is `open`, `inside` under it.
+    fn folding<'a>(
+        &self,
+        heading: Element<'a, Message>,
+        inside: impl Into<Element<'a, Message>>,
+        open: bool,
+    ) -> Element<'a, Message> {
+        let inside = container(inside).padding(Padding::ZERO.top(2.0));
+        column![heading, motion::unfold(inside, open, self.moves())].into()
+    }
+
+    /// `view`, which goes little by little to its place when its `order` changes.
+    fn in_order<'a>(
+        &self,
+        view: Element<'a, Message>,
+        keys: Vec<u64>,
+        order: usize,
+    ) -> Element<'a, Message> {
+        let order = motion::Order {
+            spots: self.tree.spots.clone(),
+            keys,
+            order,
+            moves: self.moves(),
+        };
+        motion::glide(view, motion::Way::Order(order))
+    }
+
+    /// The line of the worktrees of `project` without threads, and under it one for each.
+    fn vacant_view<'a>(
+        &'a self,
+        project: &str,
+        node: Node,
+        vacant: Vec<Group<'a>>,
+        folded: bool,
+        chars: usize,
+    ) -> Element<'a, Message> {
+        let chars = chars.saturating_sub(INDENT_CHARS);
+        let heading = self.heading_view(Line {
+            name: &more_worktrees(vacant.len()),
+            project: None,
+            note: None,
+            changes: None,
+            count: None,
+            urgent: None,
+            folded,
+            hint: None,
+            node: node.clone(),
+            actions: Vec::new(),
+            here: None,
+            chars,
+        });
+        // Folded, they come out of this line.
+        let mut keys = vec![key(&node)];
+        if folded {
+            keys.extend(vacant.iter().map(|group| key(&group.node)));
+        }
+        let heading = self.in_order(heading, keys, usize::MAX);
+        let mut lines = Vec::new();
+        for group in vacant {
+            let key = key(&group.node);
+            let line = group.heading.and_then(|heading| self.vacant_line(project, &heading));
+            let line = line.unwrap_or_else(|| space().into());
+            let line = match folded {
+                true => line,
+                false => self.in_order(line, vec![key], usize::MAX),
+            };
+            lines.push((key, line));
+        }
+        let view = self.folding(heading, motion::list(lines), !folded);
+        container(view).padding(Padding::ZERO.left(INDENT)).into()
+    }
+
+    /// A worktree without threads: a click on it starts one there.
+    fn vacant_line(
+        &self,
+        project: &str,
+        heading: &Heading,
+    ) -> Option<Element<'_, Message>> {
+        let p = self.palette;
+        let surface = self.sidebar_surface();
+        let quiet = surface.text(p.muted_foreground, 0.75);
+        let worktree = heading.worktree.clone()?;
+        let id = here_id(&worktree);
+        let changes = heading.changes.map(|files| format!("● {files}"));
+        // The room of the `+` that the ones with threads have.
+        let plus_room = PLUS + PLUS_GAP;
+        let width = self
+            .sidebar_width()
+            .unwrap_or(f32::from(crate::background::SIDEBAR_MIN));
+        let after = changes.as_ref().map_or(0.0, |it| GAP + small_width(it));
+        let room = width - 2.0 * SIDE - INDENT - 2.0 * GAP - (ICON + GAP) - after - plus_room;
+        // The dot is in another font, a bit wider than it is measured.
+        let room = room - GAP;
+        let whole = |name: &str| text_width(name, 12.0, iced::Font::DEFAULT);
+        let name = if whole(&heading.name) <= room {
+            heading.name.clone()
+        } else {
+            cut_to(&heading.name, room, whole)
+        };
+        let name = text(name).size(12).color(quiet).wrapping(text::Wrapping::None);
+        let content = row![
+            space().width(ICON),
+            container(name).width(Fill).clip(true),
+            changes.map(|changes| text(changes).size(11).font(iced::Font::DEFAULT).color(p.approval)),
+        ];
+        let content = content.spacing(GAP).align_y(Center);
+        let line = button(content)
+            .width(Fill)
+            .padding(Padding::from([5.0, GAP]).right(GAP + plus_room))
+            .style(styles::list_item(p, surface, false))
+            .on_press(Message::ByProject(Event::NewThread {
+                project: project.to_owned(),
+                worktree,
+            }));
+        let plus = container(icon(Icon::Plus, 14.0, p.sidebar_foreground)).center_x(PLUS);
+        let line = hover(line, container(plus).align_right(Fill).center_y(Fill));
+        let line = container(line).id(id);
+        let hint = heading.hint().unwrap_or_default();
+        Some(self.hinted(line, format!("{NEW_THREAD_HERE}\n{hint}")))
     }
 
     fn group_view<'a>(
@@ -625,17 +831,21 @@ impl App {
         chars: usize,
     ) -> Element<'a, Message> {
         let chars = chars.saturating_sub(INDENT_CHARS);
-        let mut view = Column::new().spacing(2);
-        if let Some(heading) = &group.heading {
+        let inside = |view: Element<'a, Message>| container(view).padding(Padding::ZERO.left(INDENT)).into();
+        let line = group.heading.as_ref().filter(|_| group.is_vacant());
+        if let Some(line) = line.and_then(|heading| self.vacant_line(project?, heading)) {
+            return inside(line);
+        }
+        let open = !group.folded;
+        let heading = group.heading.as_ref().map(|heading| {
             let new_thread = || {
-                let event = Event::NewThread {
-                    project: project?.to_owned(),
-                    worktree: heading.worktree.clone()?,
-                };
-                Some((NEW_THREAD_HERE, Message::ByProject(event)))
+                let worktree = heading.worktree.clone()?;
+                let id = here_id(&worktree);
+                let project = project?.to_owned();
+                Some((Message::ByProject(Event::NewThread { project, worktree }), id))
             };
             let hint = heading.hint();
-            view = view.push(self.heading_view(Line {
+            self.heading_view(Line {
                 name: &heading.name,
                 project: None,
                 note: None,
@@ -645,18 +855,19 @@ impl App {
                 folded: group.folded,
                 hint,
                 node: group.node.clone(),
-                actions: new_thread().into_iter().collect(),
+                actions: Vec::new(),
+                here: new_thread(),
                 chars,
-            }));
-        }
-        if !group.folded {
-            let inner = if group.heading.is_some() { INDENT } else { 0.0 };
-            let chars = chars.saturating_sub(if inner > 0.0 { INDENT_CHARS } else { 0 });
-            view = view.push(
-                container(self.group_threads(group, chars)).padding(Padding::ZERO.left(inner)),
-            );
-        }
-        container(view).padding(Padding::ZERO.left(INDENT)).into()
+            })
+        });
+        inside(match heading {
+            Some(heading) => {
+                let threads = self.group_threads(group, chars.saturating_sub(INDENT_CHARS));
+                let threads = container(threads).padding(Padding::ZERO.left(INDENT));
+                self.folding(heading, threads, open)
+            }
+            None => self.group_threads(group, chars),
+        })
     }
 
     fn group_threads<'a>(&'a self, group: Group<'a>, chars: usize) -> Element<'a, Message> {
@@ -671,7 +882,7 @@ impl App {
             view = view.push(self.thread_view(thread, chars));
         }
         if !group.settled.is_empty() {
-            view = view.push(self.heading_view(Line {
+            let heading = self.heading_view(Line {
                 name: &format!("Settled {}", group.settled.len()),
                 project: None,
                 note: None,
@@ -682,13 +893,13 @@ impl App {
                 hint: None,
                 node: Node::Settled(Box::new(group.node)),
                 actions: Vec::new(),
+                here: None,
                 chars,
-            }));
-            if !group.settled_folded {
-                for thread in group.settled {
-                    view = view.push(self.settled_view(thread, chars));
-                }
-            }
+            });
+            let settled = group.settled.into_iter();
+            let settled = settled.map(|thread| self.settled_view(thread, chars));
+            let settled = column(settled).spacing(2);
+            view = view.push(self.folding(heading, settled, !group.settled_folded));
         }
         view.into()
     }
@@ -704,9 +915,9 @@ impl App {
         };
         let changes = line.changes.map(|files| format!("● {files}"));
         let count = line.count.map(|count| count.to_string());
-        let plus = line
-            .project
-            .and_then(|(project, _)| self.plus_view(project));
+        let here = line.here.clone();
+        let here = here.map(|(press, id)| self.plus_button(press, id, NEW_THREAD_HERE.to_owned()));
+        let plus = line.project.and_then(|(project, _)| self.plus_view(project)).or(here);
         let (name, words) = if line.project.is_some() {
             let after = [count.as_deref()].into_iter().flatten();
             self.project_name(&line, after, plus.is_some())
@@ -716,7 +927,8 @@ impl App {
             let after = after.into_iter().flatten().map(|it| it.chars().count() + 1);
             // An icon takes the place of two characters.
             let icon = if label.is_some() { 2 } else { 0 };
-            let after = after.sum::<usize>() + icon;
+            let plus = if plus.is_some() { PLUS_CHARS } else { 0 };
+            let after = after.sum::<usize>() + icon + plus;
             let chars = line.chars.saturating_sub(after).max(4);
             (truncate(line.name, chars), true)
         };
@@ -737,7 +949,7 @@ impl App {
         };
         let state = line.urgent.map(|(state, label)| {
             let shown = if words { label } else { "" };
-            let view = container(state_view(p, surface, state, shown.to_owned()));
+            let view = container(state_view(p, surface, state, shown.to_owned(), self.moves()));
             // As wide in all the seconds, so that what is before stays.
             match line.project {
                 Some(_) if words => view.width(state_width(state, label)),
@@ -818,18 +1030,22 @@ impl App {
         if whole <= room {
             return (line.name.to_owned(), false);
         }
-        // The most characters that fit.
-        let (mut fits, mut over) = (1, line.name.chars().count().min(LONGEST));
-        while fits + 1 < over {
-            let half = usize::midpoint(fits, over);
-            if name(&truncate(line.name, half)) <= room {
-                fits = half;
-            } else {
-                over = half;
-            }
-        }
-        (truncate(line.name, fits), false)
+        (cut_to(line.name, room, name), false)
     }
+}
+
+/// `name` with the most characters that fit in `room`, as `width` measures them.
+fn cut_to(name: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
+    let (mut fits, mut over) = (1, name.chars().count().min(LONGEST));
+    while fits + 1 < over {
+        let half = usize::midpoint(fits, over);
+        if width(&truncate(name, half)) <= room {
+            fits = half;
+        } else {
+            over = half;
+        }
+    }
+    truncate(name, fits)
 }
 
 /// How wide `content` is in one line.
@@ -876,6 +1092,8 @@ struct Line<'a> {
     hint: Option<String>,
     node: Node,
     actions: Vec<(&'static str, Message)>,
+    /// What its `+` does, if it is the heading of a worktree, and the id of that.
+    here: Option<(Message, String)>,
     chars: usize,
 }
 

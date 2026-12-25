@@ -178,9 +178,14 @@ static HANDLES: LazyLock<Vec<svg::Handle>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The drawing of `kind`.
+pub(crate) fn handle(kind: Icon) -> svg::Handle {
+    HANDLES[kind as usize].clone()
+}
+
 /// `kind`, `size` points square, in `color` (iced tints the whole drawing, as `currentColor`).
 pub(crate) fn icon<'a, Message: 'a>(kind: Icon, size: f32, color: Color) -> Element<'a, Message> {
-    svg(HANDLES[kind as usize].clone())
+    svg(handle(kind))
         .width(size)
         .height(size)
         .style(move |_, _| svg::Style { color: Some(color) })
