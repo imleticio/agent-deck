@@ -404,6 +404,9 @@ impl App {
         if let Some(tab) = self.side_tab().map(|(tab, _)| tab) {
             self.focus_terminal(tab);
         }
+        if let Some(focus) = self.focus_side_chat() {
+            return Task::batch([show, focus]);
+        }
         Task::batch([unfocus, show])
     }
 

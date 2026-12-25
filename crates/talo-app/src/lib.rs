@@ -194,6 +194,28 @@ impl Chat {
         self.markdown.get(index).map(|parsed| parsed.source_len)
     }
 
+    /// Adds my message and the empty reply, at once; storage replaces them when the run ends.
+    fn post(&mut self, content: &str) {
+        let next = self.messages.last().map_or(1, |message| message.sequence + 1);
+        let mine = (0, MessageRole::User, content, MessageStatus::Completed);
+        let reply = (1, MessageRole::Assistant, "", MessageStatus::Streaming);
+        for (offset, role, content, status) in [mine, reply] {
+            self.messages.push(ChatMessage {
+                id: String::new(),
+                conversation_id: self.conversation.id.clone(),
+                sequence: next + offset,
+                role,
+                content: content.to_owned(),
+                status,
+                model_id: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            });
+        }
+        self.parse_markdown();
+        self.sent();
+    }
+
     /// What is drawn for message `index`.
     pub fn body(&self, index: usize) -> Body<'_> {
         let Some(message) = self.messages.get(index) else {
@@ -517,6 +539,24 @@ pub const CHOOSE_REPOSITORY: &str = "Choose repository";
 
 /// What an empty thread asks; with a repo, `… in <its folder>?`.
 const QUESTION: &str = "What do you want to work on";
+
+/// A message field with its round button, of the open thread or of the conversation beside it.
+struct Field<'a> {
+    content: &'a text_editor::Content,
+    /// Those of the field, its card, its place in it, and the button.
+    ids: [&'static str; 4],
+    placeholder: &'static str,
+    lines: f32,
+    haze: bool,
+    enabled: bool,
+    action: ComposerAction,
+    /// Its first message waits for its conversation.
+    creating: bool,
+    /// When the last message was sent.
+    sent: Option<Instant>,
+    /// What goes before the button, at the start and at the end of its line.
+    controls: [Option<Element<'a, Message>>; 2],
+}
 
 /// The id of the message field.
 const FIELD: &str = "message-field";
@@ -844,6 +884,7 @@ impl App {
             self.now = SystemTime::now();
         }
         let place = self.thread_place();
+        let side_place = self.side_chat_place();
         let shown = self.selected().map(str::to_owned);
         let screen = self.screen;
         let folder = self.shown_folder().map(str::to_owned);
@@ -865,12 +906,19 @@ impl App {
         if let Some(chat) = &mut self.chat {
             chat.work.hold(self.reading.following());
         }
+        self.hold_side_chats();
         self.leave_menu(shown.as_deref());
         if self.has_dialog() || self.screen != screen || self.selected() != shown.as_deref() {
             self.projects.close();
         }
         if self.thread_place().is_some_and(|now| Some(now) != place) {
             task = Task::batch([task, self.restore_reading()]);
+        }
+        if self.side_chat_place().is_some_and(|now| Some(now) != side_place) {
+            task = Task::batch([task, self.restore_side_chat()]);
+        }
+        if let Some(ended) = self.end_side_chats() {
+            task = Task::batch([task, ended]);
         }
         let another = self.selected() != shown.as_deref();
         if another {
@@ -988,33 +1036,21 @@ impl App {
                 return self.handle(Message::Stop);
             }
             Message::Stop => {
-                let (Some(core), Some(id)) = (&self.core, self.selected()) else {
-                    return Task::none();
-                };
-                if !self.running.contains_key(id) {
-                    return Task::none();
+                if let Some(id) = self.selected() {
+                    return self.stop(id);
                 }
-                let (core, id) = (core.clone(), id.to_owned());
-                return Task::perform(
-                    async move {
-                        let result = core.agents().cancel(id.clone(), |_| {}).await;
-                        (id, result.err().map(|error| error.to_string()))
-                    },
-                    |(conversation_id, error)| Message::Cancelled {
-                        conversation_id,
-                        error,
-                    },
-                );
             }
             Message::Agent(notification) => {
-                self.attention.follow(&notification);
                 let id = notification.conversation_id.clone();
+                if !self.is_side(&id) {
+                    self.attention.follow(&notification);
+                }
                 if notification.event == AgentEvent::Started
                     && let Some(run) = self.running.get_mut(&id)
                 {
                     run.reply = Some(notification.message_id.clone());
                 }
-                let open = self.selected() == Some(id.as_str());
+                let open = self.selected() == Some(id.as_str()) || self.shows_side(&id);
                 let Some(chat) = self.chat_mut(&id) else {
                     return Task::none();
                 };
@@ -1033,7 +1069,9 @@ impl App {
                 let took = self.elapsed(&conversation_id);
                 let sent = self.running.remove(&conversation_id);
                 let failed = error.is_some();
-                self.attention.ended(&conversation_id, error.as_deref());
+                if !self.is_side(&conversation_id) {
+                    self.attention.ended(&conversation_id, error.as_deref());
+                }
                 // Before closing, if it was the last one: it waits until this is stored.
                 let seen = self.see().unwrap_or_else(Task::none);
                 let close = self.agent_ended(failed);
@@ -1045,7 +1083,8 @@ impl App {
                     chat.ended(failed, took);
                     chat.set_error(error);
                 }
-                if self.selected() == Some(conversation_id.as_str()) {
+                let open = self.selected() == Some(conversation_id.as_str());
+                if open || self.side.side_chat.tab_of(&conversation_id).is_some() {
                     // Show what was saved, not what was streamed.
                     return Task::batch([self.load_messages(conversation_id), seen, close]);
                 }
@@ -1058,7 +1097,9 @@ impl App {
                 conversation_id,
                 error: Some(error),
             } => {
-                self.attention.not_stopped(&conversation_id, &error);
+                if !self.is_side(&conversation_id) {
+                    self.attention.not_stopped(&conversation_id, &error);
+                }
                 if let Some(chat) = self.chat_mut(&conversation_id) {
                     // It may have failed meanwhile: that error says more.
                     chat.add_error(format!("Could not stop: {error}"));
@@ -1286,6 +1327,9 @@ impl App {
             }
             Message::FlushMarkdown => {
                 if let Some(chat) = self.chat.as_mut().filter(|chat| chat.pending() > 0) {
+                    chat.parse_last();
+                }
+                if let Some(chat) = self.shown_side_mut().filter(|chat| chat.pending() > 0) {
                     chat.parse_last();
                 }
             }
@@ -1545,7 +1589,7 @@ impl App {
 
     /// The agents at work, with the one whose thread is being created.
     fn working(&self) -> usize {
-        self.running.len() + usize::from(self.creating.is_some())
+        self.running.len() + usize::from(self.creating.is_some()) + self.side.side_chat.creating()
     }
 
     /// Goes on with the closing, if there is one, when an agent ended or could not begin.
@@ -1753,6 +1797,12 @@ impl App {
     fn give_back(&mut self, conversation_id: Option<&str>, sent: &str) {
         let field = if self.selected() == conversation_id {
             &mut self.composer
+        } else if let Some(id) = conversation_id.filter(|id| self.is_side(id)) {
+            match self.side.side_chat.composer_of(id) {
+                Some(field) => field,
+                // It was closed.
+                None => return,
+            }
         } else {
             self.unsent
                 .entry(conversation_id.map(str::to_owned))
@@ -1892,12 +1942,38 @@ impl App {
         self.terminals.values_mut().chain(self.side.terminals.values_mut())
     }
 
-    /// The chat of `conversation_id`, open or kept; results for any other are dropped.
+    /// The chats there are: the open one, those kept, and those beside a thread.
+    fn chats(&self) -> impl Iterator<Item = &Chat> {
+        self.chat.iter().chain(self.background.values()).chain(self.side.side_chat.chats())
+    }
+
+    /// The chat of `conversation_id`, open, kept or beside a thread; results for any other are dropped.
     fn chat_mut(&mut self, conversation_id: &str) -> Option<&mut Chat> {
         match &mut self.chat {
             Some(chat) if chat.conversation.id == conversation_id => Some(chat),
-            _ => self.background.get_mut(conversation_id),
+            _ => match self.background.get_mut(conversation_id) {
+                Some(chat) => Some(chat),
+                None => self.side.side_chat.chat_mut(conversation_id),
+            },
         }
+    }
+
+    /// Stops the reply of `id`, if it runs.
+    fn stop(&self, id: &str) -> Task<Message> {
+        let Some(core) = self.core.clone().filter(|_| self.running.contains_key(id)) else {
+            return Task::none();
+        };
+        let id = id.to_owned();
+        Task::perform(
+            async move {
+                let result = core.agents().cancel(id.clone(), |_| {}).await;
+                (id, result.err().map(|error| error.to_string()))
+            },
+            |(conversation_id, error)| Message::Cancelled {
+                conversation_id,
+                error,
+            },
+        )
     }
 
     fn load_messages(&mut self, id: String) -> Task<Message> {
@@ -1947,49 +2023,30 @@ impl App {
         self.run_in_chat(content)
     }
 
-    /// Sends `content` in the open conversation: my message and the empty reply show at once.
+    /// Sends `content` in the open conversation.
     fn run_in_chat(&mut self, content: String) -> Task<Message> {
-        let (Some(core), Some(chat)) = (self.core.clone(), self.chat.as_mut()) else {
+        match self.selected().map(str::to_owned) {
+            Some(id) => self.run_in(&id, content),
+            None => Task::none(),
+        }
+    }
+
+    /// Sends `content` in `id`, the open conversation or one beside a thread: my message and the empty
+    /// reply show at once.
+    fn run_in(&mut self, id: &str, content: String) -> Task<Message> {
+        let core = self.core.clone();
+        let (Some(core), Some(chat)) = (core, self.chat_mut(id)) else {
             return Task::none();
         };
         let id = chat.conversation.id.clone();
         let directory = chat.conversation.repository_path.clone();
         let model = chat.conversation.model.clone();
         let permission = chat.conversation.permission;
-        // My message and the empty reply show at once; storage replaces them when the run ends.
-        let next = chat
-            .messages
-            .last()
-            .map_or(1, |message| message.sequence + 1);
-        for (offset, role, value, status) in [
-            (
-                0,
-                MessageRole::User,
-                content.clone(),
-                MessageStatus::Completed,
-            ),
-            (
-                1,
-                MessageRole::Assistant,
-                String::new(),
-                MessageStatus::Streaming,
-            ),
-        ] {
-            chat.messages.push(ChatMessage {
-                id: String::new(),
-                conversation_id: id.clone(),
-                sequence: next + offset,
-                role,
-                content: value,
-                status,
-                model_id: None,
-                created_at: String::new(),
-                updated_at: String::new(),
-            });
-        }
-        chat.parse_markdown();
-        chat.sent();
-        let end = self.reading.go_to_end();
+        chat.post(&content);
+        let end = match self.side.side_chat.reading_mut(&id) {
+            Some(reading) => reading.go_to_end(),
+            None => self.reading.go_to_end(),
+        };
         self.now = SystemTime::now();
         let run = Run {
             sent: content.clone(),
@@ -1997,7 +2054,9 @@ impl App {
             reply: None,
         };
         self.running.insert(id.clone(), run);
-        self.attention.started(&id);
+        if !self.is_side(&id) {
+            self.attention.started(&id);
+        }
         let put_back = self.put_back(&id);
         let run = Task::stream(run_agent(core, id, content, model, permission, directory));
         Task::batch([end, run].into_iter().chain(put_back))
@@ -2069,9 +2128,9 @@ impl App {
         Subscription::batch(subscriptions)
     }
 
-    /// The open conversation's streaming reply has text not parsed as markdown yet.
+    /// The streaming reply of a conversation on screen has text not parsed as markdown yet.
     pub fn markdown_pending(&self) -> bool {
-        self.chat.as_ref().is_some_and(|chat| chat.pending() > 0)
+        self.chat.iter().chain(self.side_chat()).any(|chat| chat.pending() > 0)
     }
 
     /// The app with the `mode` palette instead of the default (dark).
@@ -2460,7 +2519,7 @@ impl App {
         bottom = bottom.extend(self.request_view(chat));
         bottom = bottom.push(self.composer_view());
         column![
-            self.scroll_view(motion::glide(
+            self.scroll_view(&self.reading, motion::glide(
                 centered(container(messages).id("messages").padding(Padding {
                     top: 12.0,
                     right: 0.0,
@@ -2784,6 +2843,7 @@ impl App {
     /// A text of a reply as markdown; `item` is its place in its turn.
     fn prose_view<'a>(
         &'a self,
+        chat: &Chat,
         message: usize,
         item: usize,
         items: &'a [markdown::Item],
@@ -2792,7 +2852,7 @@ impl App {
             palette: self.palette,
             message,
             item,
-            copied: self.reading.copied(),
+            copied: self.reading_of(chat).copied(),
             blocks: Cell::new(0),
         };
         container(markdown::view_with(items, markdown_settings(self.palette), &prose))
@@ -2835,7 +2895,7 @@ impl App {
                 .align_right(Length::FillPortion(4)),
             ]
             .into(),
-            Body::Markdown(items) => self.prose_view(index, 0, items),
+            Body::Markdown(items) => self.prose_view(chat, index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         });
         let body = if self.is_silent(chat, message) {
@@ -2864,12 +2924,15 @@ impl App {
             return body;
         }
         // The button has its place under the message, and is seen with the pointer on it.
-        let footer = container(label).height(FOOTER).align_y(Center);
+        let give = (copies && matches!(message.role, MessageRole::Assistant))
+            .then(|| self.give_button(&chat.conversation.id, &message.content))
+            .flatten();
+        let footer = container(row![label, give].spacing(8).align_y(Center)).height(FOOTER).align_y(Center);
         let whole = column![body, footer].spacing(4);
         if !copies {
             return whole.into();
         }
-        let copy = copy_button(p, CopyKey::Message(index), self.reading.copied(), || {
+        let copy = copy_button(p, CopyKey::Message(index), self.reading_of(chat).copied(), || {
             message.content.clone()
         });
         iced::widget::hover(whole, container(copy).align_right(Fill).align_bottom(Fill))
@@ -2878,30 +2941,47 @@ impl App {
     /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below, the permission
     /// level on the left and on the right the model and the round send button, which is a red stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
+        self.field_view(Field {
+            content: &self.composer,
+            ids: [FIELD, "composer", "composer-field", "composer-action"],
+            placeholder: PLACEHOLDER,
+            lines: 2.0,
+            haze: self.has_haze(),
+            enabled: self.composer_enabled(),
+            action: self.composer_action(),
+            creating: self.creating.is_some() && self.chat.is_none(),
+            sent: self.chat.as_ref().and_then(Chat::sent_at),
+            controls: [self.level_view(), self.model_view()],
+        })
+    }
+
+    fn field_view<'a>(&self, view: Field<'a>) -> Element<'a, Message> {
         let p = self.palette;
         // `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
         // (light) over the haze; in dark, as an opacity for iced's linear blending.
-        let haze = self.has_haze();
+        let haze = view.haze;
+        let [field_id, card_id, place_id, action_id] = view.ids;
+        let [start, end] = view.controls;
         let composer_haze_fill = if self.mode == theme::Mode::Dark {
             haze::linear_alpha(0.18)
         } else {
             0.72
         };
-        let mut field = iced::widget::text_editor(&self.composer)
-            .id(FIELD)
-            .placeholder(PLACEHOLDER)
+        let mut field = iced::widget::text_editor(view.content)
+            .id(field_id)
+            .placeholder(view.placeholder)
             .size(14)
             .line_height(BODY_LINE_HEIGHT)
             .padding(0)
-            .min_height(2.0 * 14.0 * BODY_LINE)
+            .min_height(view.lines * 14.0 * BODY_LINE)
             .max_height(208)
             .style(styles::composer(p, haze))
             .key_binding(composer_binding);
-        if self.composer_enabled() {
+        if view.enabled {
             field = field.on_action(Message::Edit);
         }
         // The stop glyph fills 20 of its icon's 24 units: a square of 8 px.
-        let (glyph, size, color, on_press) = match self.composer_action() {
+        let (glyph, size, color, on_press) = match view.action {
             ComposerAction::Stop => (Icon::Stop, 9.6, iced::Color::WHITE, Some(Message::Stop)),
             ComposerAction::Send { enabled } => (
                 Icon::ArrowUp,
@@ -2911,24 +2991,23 @@ impl App {
             ),
         };
         // The first message waits for its conversation.
-        let glyph = if self.creating.is_some() && self.chat.is_none() {
+        let glyph = if view.creating {
             ring::spinner(size, color, self.moves())
         } else {
             // `Stop` takes the place of the arrow.
-            let sent = self.chat.as_ref().and_then(Chat::sent_at);
-            let sent = sent.filter(|_| self.moves() && glyph == Icon::Stop);
+            let sent = view.sent.filter(|_| self.moves() && glyph == Icon::Stop);
             motion::pop(icon(glyph, size, color), sent)
         };
         let circle = container(glyph).center(32);
-        let action = if self.composer_action() == ComposerAction::Stop {
+        let action = if view.action == ComposerAction::Stop {
             button(circle).style(styles::stop(p))
         } else {
             button(circle).style(styles::send(p))
         };
-        let action = container(action.padding(0).on_press_maybe(on_press)).id("composer-action");
-        let field = container(field_keys::message_field(field)).id("composer-field");
-        container(column![field, row![self.level_view(), space::horizontal(), self.model_view(), action].spacing(8).align_y(Center)].spacing(8))
-            .id("composer")
+        let action = container(action.padding(0).on_press_maybe(on_press)).id(action_id);
+        let field = container(field_keys::message_field(field)).id(place_id);
+        container(column![field, row![start, space::horizontal(), end, action].spacing(8).align_y(Center)].spacing(8))
+            .id(card_id)
             .padding(12)
             .width(Fill)
             .style(styles::composer_card(p, haze.then_some(composer_haze_fill)))
