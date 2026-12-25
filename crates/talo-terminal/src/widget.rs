@@ -6,7 +6,7 @@
 //! several can live in one window. The app owns the sessions and routes
 //! each [`Event`] back with [`TerminalSession::update`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -118,7 +118,8 @@ pub struct TerminalSession {
     /// The widget's size in logical points, once it is laid out.
     size: Option<Size>,
     wheel: Wheel,
-    closed: bool,
+    /// The name of the shell, the title until a program sets one.
+    program: String,
     /// Only a focused session gets keys.
     focused: bool,
     /// Text waiting for the user's answer.
@@ -150,6 +151,8 @@ impl TerminalSession {
         for warning in &config.warnings {
             session.on_output(format!("\x1b[33m{warning}\x1b[0m\r\n").as_bytes());
         }
+        let program = Path::new(&options.shell).file_name().unwrap_or(options.shell.as_ref());
+        let program = program.to_string_lossy().into_owned();
         let fonts = Fonts::new(&config.font_family.value, config.font_size.value);
         let terminal = TerminalSession {
             id,
@@ -163,7 +166,7 @@ impl TerminalSession {
             grid: (cols, rows),
             size: None,
             wheel: Wheel::default(),
-            closed: false,
+            program,
             focused: true,
             pending_paste: None,
             withheld: Vec::new(),
@@ -186,7 +189,28 @@ impl TerminalSession {
 
     /// The shell exited and all its output was shown.
     pub fn is_closed(&self) -> bool {
-        self.closed
+        self.session.exit_code().is_some()
+    }
+
+    /// What the shell exited with, once all its output was shown.
+    pub fn exit_code(&self) -> Option<u32> {
+        self.session.exit_code()
+    }
+
+    /// The shell could not start: the screen says why.
+    pub fn failed_to_start(&self) -> bool {
+        self.session.failed_to_start()
+    }
+
+    /// The title a program set (OSC 0 or 2), or the name of the shell.
+    pub fn title(&self) -> String {
+        self.session.title().unwrap_or_else(|| self.program.clone())
+    }
+
+    /// The program that the shell started and waits for, such as `npm`; `None` when the shell
+    /// itself waits for a command. It asks the system, so do not call it to draw.
+    pub fn program_in_front(&self) -> Option<String> {
+        self.session.program_in_front()
     }
 
     /// Whether the session gets keys. A new session is focused; with
@@ -226,9 +250,8 @@ impl TerminalSession {
                     self.session.on_output(&batch.bytes);
                     self.refresh();
                 }
-                if batch.closed {
-                    self.closed = true;
-                    self.session.end();
+                if let Some(code) = batch.closed {
+                    self.session.end(code);
                     self.pending_paste = None;
                 }
                 // More than one budget is waiting: take the rest in the

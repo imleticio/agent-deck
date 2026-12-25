@@ -5,16 +5,19 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+use crate::processes;
 
 /// What the reader thread reports.
 #[derive(Debug, Clone)]
 pub enum PtyEvent {
     /// Bytes the shell wrote.
     Output(Vec<u8>),
-    /// The shell side closed (the shell exited).
-    Closed,
+    /// The shell exited with this code.
+    Closed(u32),
 }
 
 /// Bytes the app feeds to the emulator per update (S11). Feeding 1 MiB
@@ -34,7 +37,7 @@ pub struct OutputQueue(Arc<Mutex<Pending>>);
 #[derive(Default)]
 struct Pending {
     bytes: Vec<u8>,
-    closed: bool,
+    closed: Option<u32>,
     /// A wake-up was sent and the app has not drained the queue yet.
     scheduled: bool,
 }
@@ -45,8 +48,8 @@ pub struct Batch {
     pub bytes: Vec<u8>,
     /// Bytes remain: the app must take again (no new wake-up comes).
     pub more: bool,
-    /// The shell closed and every byte before that was taken.
-    pub closed: bool,
+    /// The shell exited with this code, and every byte before that was taken.
+    pub closed: Option<u32>,
 }
 
 impl OutputQueue {
@@ -56,7 +59,7 @@ impl OutputQueue {
         let mut p = self.0.lock().unwrap();
         match event {
             PtyEvent::Output(bytes) => p.bytes.extend_from_slice(&bytes),
-            PtyEvent::Closed => p.closed = true,
+            PtyEvent::Closed(code) => p.closed = Some(code),
         }
         !std::mem::replace(&mut p.scheduled, true)
     }
@@ -78,7 +81,7 @@ impl OutputQueue {
         Batch {
             bytes,
             more,
-            closed: !more && p.closed,
+            closed: p.closed.filter(|_| !more),
         }
     }
 }
@@ -101,8 +104,14 @@ pub struct Pty {
     master: Box<dyn MasterPty + Send>,
     /// To the writer thread, which ends when this is dropped.
     input: mpsc::Sender<Vec<u8>>,
-    child: Box<dyn Child + Send + Sync>,
+    child: SharedChild,
 }
+
+/// The reader thread waits for its end, and dropping the [`Pty`] stops it.
+type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
+
+/// Between two looks at whether a shell that closed its terminal ended, which takes it no time.
+const EXIT_LOOK: Duration = Duration::from_millis(5);
 
 /// The user's shell: `$SHELL`, or `/bin/sh` when it is unset.
 pub fn user_shell() -> String {
@@ -112,7 +121,7 @@ pub fn user_shell() -> String {
 impl Pty {
     /// Spawns `program args…` in a new PTY of `cols`×`rows`, in `$HOME`,
     /// and starts the reader thread, which calls `on_event` for every chunk
-    /// of output and once with [`PtyEvent::Closed`] at the end.
+    /// of output and once with [`PtyEvent::Closed`] at the end, when the program exited.
     pub fn spawn(
         program: &str,
         args: &[&str],
@@ -167,12 +176,14 @@ impl Pty {
         cmd.env("TERM", "xterm-256color");
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| fail(format!("{e:#}")))?;
+        let child: SharedChild = Arc::new(Mutex::new(child));
         // Only the child keeps the slave open, so reads end when it exits.
         drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().map_err(|e| fail(format!("{e:#}")))?;
         let mut writer = pair.master.take_writer().map_err(|e| fail(format!("{e:#}")))?;
 
+        let ended = child.clone();
         std::thread::Builder::new()
             .name("pty-reader".into())
             .spawn(move || {
@@ -183,7 +194,7 @@ impl Pty {
                         Ok(n) => on_event(PtyEvent::Output(buf[..n].to_vec())),
                     }
                 }
-                on_event(PtyEvent::Closed);
+                on_event(PtyEvent::Closed(exit_code(&ended)));
             })
             .map_err(|e| fail(os_reason(&e)))?;
 
@@ -220,6 +231,20 @@ impl Pty {
             .map_err(|e| io::Error::other(format!("{e:#}")))
     }
 
+    /// The name of the program in front, that the shell started and waits for; `None` when the
+    /// shell itself is.
+    pub fn program_in_front(&self) -> Option<String> {
+        let shell = {
+            let mut child = self.child.lock().unwrap();
+            if !matches!(child.try_wait(), Ok(None)) {
+                return None;
+            }
+            child.process_id()?
+        };
+        let group = self.master.process_group_leader()?;
+        (u32::try_from(group) != Ok(shell)).then(|| processes::name_of_group(group)).flatten()
+    }
+
     /// Sends bytes to the shell (keyboard input, terminal replies), in order and without waiting
     /// for it to read them. An error means the shell is gone.
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -231,7 +256,24 @@ impl Pty {
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        let mut child = self.child.lock().unwrap();
+        // Once it ended, its pid may be of another process.
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// Waits for the end of `child` without keeping it from whoever stops it.
+fn exit_code(child: &SharedChild) -> u32 {
+    loop {
+        match child.lock().unwrap().try_wait() {
+            Ok(Some(status)) => return status.exit_code(),
+            Ok(None) => {}
+            // Nobody else waits for it, so this does not happen.
+            Err(_) => return 1,
+        }
+        std::thread::sleep(EXIT_LOOK);
     }
 }
 

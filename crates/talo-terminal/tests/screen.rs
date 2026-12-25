@@ -22,7 +22,7 @@ fn pump_until(
         let left = end.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(PtyEvent::Output(bytes)) => session.on_output(&bytes),
-            Ok(PtyEvent::Closed) | Err(_) => return done(session),
+            Ok(PtyEvent::Closed(_)) | Err(_) => return done(session),
         }
     }
     true

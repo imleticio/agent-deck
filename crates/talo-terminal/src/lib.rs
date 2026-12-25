@@ -10,6 +10,7 @@ pub mod config;
 pub mod keys;
 pub mod paste;
 pub mod pointer;
+mod processes;
 pub mod pty;
 pub mod render;
 pub mod session;

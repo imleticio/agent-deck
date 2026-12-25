@@ -16,6 +16,8 @@ name = "talo_terminal"
 # the first build), so no Zig is needed.
 ghostty-vt = "=0.9.0"
 portable-pty = "0.9.0"
+# The name of the program in front of a terminal; already in Cargo.lock for portable-pty.
+libc = "0.2"
 # "thread-pool" gives iced an executor for the PTY output stream.
 iced = { version = "0.14.0", default-features = false, features = ["wgpu", "advanced", "crisp", "thread-pool"] }
 # cryoglyph: iced's glyphon fork on wgpu 27, the wgpu iced 0.14 uses.

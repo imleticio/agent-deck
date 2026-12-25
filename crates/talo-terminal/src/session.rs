@@ -18,8 +18,8 @@ pub struct Session {
     grid: Grid,
     /// `None` when the shell failed to start; the error is on screen.
     pty: Option<Pty>,
-    /// The shell exited.
-    ended: bool,
+    /// The shell exited with this code.
+    ended: Option<u32>,
     /// Reused for every key event.
     key_event: ghostty_vt::key::Event,
 }
@@ -69,7 +69,7 @@ impl Session {
             term,
             grid: Grid::default(),
             pty: None,
-            ended: false,
+            ended: None,
             key_event: ghostty_vt::key::Event::new().expect("libghostty-vt key event"),
         };
         let dir = cwd.map(expand_home);
@@ -154,14 +154,34 @@ impl Session {
         self.sync();
     }
 
-    /// The shell exited: nothing is sent any more, whatever modes it left on.
-    pub fn end(&mut self) {
-        self.ended = true;
+    /// The shell exited with `code`: nothing is sent any more, whatever modes it left on.
+    pub fn end(&mut self, code: u32) {
+        self.ended = Some(code);
+    }
+
+    /// What the shell exited with, once it did.
+    pub fn exit_code(&self) -> Option<u32> {
+        self.ended
+    }
+
+    /// The shell could not start; why is on screen.
+    pub fn failed_to_start(&self) -> bool {
+        self.pty.is_none()
+    }
+
+    /// The program that the shell waits for, as [`Pty::program_in_front`].
+    pub fn program_in_front(&self) -> Option<String> {
+        self.pty.as_ref()?.program_in_front()
+    }
+
+    /// The title a program gave the terminal (OSC 0 or 2), if it has one.
+    pub fn title(&self) -> Option<String> {
+        self.term.title()
     }
 
     /// The shell started and has not exited.
     pub fn is_live(&self) -> bool {
-        self.pty.is_some() && !self.ended
+        self.pty.is_some() && self.ended.is_none()
     }
 
     /// Whether pasting `text` could run a command by itself: it has a line break and the program
