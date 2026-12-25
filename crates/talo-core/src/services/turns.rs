@@ -3,6 +3,7 @@
 //! at `last_event`, so it applies the later events only, whatever arrives first.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,8 @@ pub struct ThreadSnapshot {
     /// run, and has every event up to `last_event`. The replies from before turns were saved have
     /// none.
     pub turns: Vec<TurnSnapshot>,
+    /// The files of the images of each message that has some, by its id.
+    pub images: HashMap<String, Vec<PathBuf>>,
 }
 
 impl From<Vec<Message>> for ThreadSnapshot {
@@ -310,6 +313,7 @@ impl ThreadSnapshot {
             messages,
             last_event,
             turns,
+            images: HashMap::new(),
         }
     }
 }

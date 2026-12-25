@@ -222,6 +222,7 @@ fn loaded(thread: &str, text: &str, last_event: u64, activity: &[AgentEvent]) ->
                 not_saved: None,
                 model: None,
             }],
+            ..ThreadSnapshot::default()
         }),
     }
 }

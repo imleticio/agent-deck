@@ -122,6 +122,11 @@ impl Database {
         })
     }
 
+    /// The data directory, where the database is.
+    pub(crate) fn directory(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new(""))
+    }
+
     pub fn initialize(directory: &Path) -> AppResult<Self> {
         fs::create_dir_all(directory)
             .map_err(|error| AppError::new("storage", error.to_string()))?;

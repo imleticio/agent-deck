@@ -19,6 +19,7 @@ latest`, the threads' states, the agent's work and Claude's mark.
 | `bot.svg`, `list-checks.svg` | Lucide | a subagent, the agent's tasks |
 | `pin.svg` | Lucide | a pinned thread, by project |
 | `plus.svg` | Lucide | a new thread in a project |
+| `image.svg` | Lucide | attach images |
 | `square.svg` | Lucide | stop (drawn filled) |
 | `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
 | `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |

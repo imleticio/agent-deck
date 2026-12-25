@@ -70,11 +70,13 @@ pub enum Icon {
     Pin,
     /// `Plus`: a new thread in a project.
     Plus,
+    /// `Image`: attach images.
+    Image,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 28] = [
+    pub const ALL: [Icon; 29] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -103,6 +105,7 @@ impl Icon {
         Icon::Claude,
         Icon::Pin,
         Icon::Plus,
+        Icon::Image,
     ];
 }
 
@@ -153,6 +156,7 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Claude => (asset!("claude-mark.svg"), Look::AsIs),
         Icon::Pin => (asset!("pin.svg"), Look::AsIs),
         Icon::Plus => (asset!("plus.svg"), Look::AsIs),
+        Icon::Image => (asset!("image.svg"), Look::AsIs),
     }
 }
 

@@ -9,6 +9,7 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{AppError, AppResult};
+use crate::services::images::Image;
 
 pub type EventStream = Pin<Box<dyn Stream<Item = AppResult<AgentUpdate>> + Send>>;
 
@@ -297,6 +298,8 @@ pub struct PromptContext {
     pub files: Vec<String>,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(skip)]
+    pub images: Vec<Image>,
     /// `None`: the one stored with the thread.
     #[serde(default)]
     pub permission: Option<PermissionLevel>,
@@ -308,6 +311,7 @@ pub struct PromptAttachments {
     pub directory: Option<String>,
     pub files: Vec<(String, String)>,
     pub instructions: Vec<String>,
+    pub images: Vec<Image>,
     /// What this message's run may do without asking, to its end.
     pub permission: PermissionLevel,
 }
@@ -319,6 +323,7 @@ impl Default for PromptAttachments {
             directory: None,
             files: Vec::new(),
             instructions: Vec::new(),
+            images: Vec::new(),
             permission: PermissionLevel::AskFirst,
         }
     }
@@ -336,6 +341,10 @@ pub trait AgentAdapter: Send + Sync {
     }
     /// Whether the user can choose the model of a thread, from [`AgentAdapter::models`].
     fn picks_models(&self) -> bool {
+        false
+    }
+    /// Whether its models see the images of a message.
+    fn takes_images(&self) -> bool {
         false
     }
     /// The levels it can enforce, for the user to choose from; empty if none.

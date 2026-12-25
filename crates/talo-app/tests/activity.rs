@@ -89,6 +89,7 @@ impl Thread {
                 messages: self.messages.clone(),
                 last_event,
                 turns: vec![self.turn.clone()],
+                ..ThreadSnapshot::default()
             }),
         };
         self.window.send(loaded).await;
@@ -860,6 +861,7 @@ async fn hu32_ca6_what_expired_is_not_asked_again_under_a_later_message() {
             messages: thread.messages.clone(),
             last_event: 100,
             turns: vec![thread.turn.clone()],
+            ..ThreadSnapshot::default()
         }),
     };
     thread.window.send(loaded).await;

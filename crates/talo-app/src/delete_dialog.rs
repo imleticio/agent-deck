@@ -200,6 +200,7 @@ impl App {
         self.background.remove(id);
         self.terminals.remove(id);
         self.unsent.remove(&Some(id.to_owned()));
+        self.attachments.forget(id);
         self.loading.remove(id);
         // talo-core refused a message that was on its way.
         let sending = self.running.remove(id).is_some();
@@ -210,6 +211,7 @@ impl App {
         let draft = if self.selected() == Some(id) {
             self.chat = None;
             self.composer = Default::default();
+            self.attachments.show(&None);
             self.open_draft()
         } else {
             Task::none()
