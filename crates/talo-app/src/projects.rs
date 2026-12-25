@@ -54,13 +54,19 @@ pub fn already_added(root: &str) -> String {
     format!("Project already added: {}", repository_label(root, None))
 }
 
-/// What is asked before removing a project with `agents` running.
-pub fn removal(agents: usize) -> String {
+/// What is asked before removing a project with `agents` running or with `scripts`.
+pub fn removal(agents: usize, scripts: usize) -> String {
+    let scripts = match scripts {
+        0 => String::new(),
+        1 => " Its script is deleted.".to_owned(),
+        many => format!(" Its {many} scripts are deleted."),
+    };
     let (agents, keep) = match agents {
+        0 => return format!("Remove this project?{scripts}"),
         1 => ("1 agent is".to_owned(), "The agent keeps"),
         many => (format!("{many} agents are"), "The agents keep"),
     };
-    format!("{agents} running in this project. Remove it anyway? {keep} running.")
+    format!("{agents} running in this project. Remove it anyway? {keep} running.{scripts}")
 }
 
 /// The control of a menu with the projects.
@@ -99,8 +105,10 @@ pub enum Event {
     /// With a menu open.
     Key(Key),
     Pick(Pick),
-    /// `Remove project`: asks first if agents are running in it.
+    /// `Remove project`: asks first if agents are running in it or if it has scripts.
     Remove(String),
+    /// How many scripts it has, or why they could not be read.
+    Counted { project: String, result: Result<usize, String> },
     CancelRemove,
     ConfirmRemove,
     /// It was removed, or why not.
@@ -141,8 +149,8 @@ pub(crate) struct Projects {
     missing: HashSet<String>,
     /// The icon of each project whose folder was looked at, or is being looked at, with that folder.
     icons: HashMap<String, (String, Option<Art>)>,
-    /// The project whose removal is asked.
-    removing: Option<String>,
+    /// The project whose removal is asked, and how many scripts go with it.
+    removing: Option<(String, usize)>,
     /// Folders being taken and projects being removed.
     storing: usize,
     /// The projects that got a folder and the ones removed since the app started: a list read before
@@ -225,8 +233,8 @@ impl App {
 
     /// What is asked before removing a project, while it is asked.
     pub fn removal_question(&self) -> Option<String> {
-        let project = self.projects.removing.as_deref()?;
-        Some(removal(self.running_in(project)))
+        let (project, scripts) = self.projects.removing.as_ref()?;
+        Some(removal(self.running_in(project), *scripts))
     }
 
     /// The projects with a folder, for [`missing_folders`].
@@ -338,16 +346,40 @@ impl App {
                 if self.has_dialog() || self.project(&project).is_none() {
                     return Task::none();
                 }
-                if self.running_in(&project) == 0 {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                // Its scripts were written by hand and go with it.
+                return Task::perform(
+                    async move {
+                        let scripts = core.project_scripts(project.clone()).await;
+                        let result = scripts.map(|scripts| scripts.len());
+                        (project, result.map_err(|error| error.to_string()))
+                    },
+                    |(project, result)| Message::Projects(Event::Counted { project, result }),
+                );
+            }
+            Event::Counted { project, result } => {
+                if self.has_dialog() || self.project(&project).is_none() {
+                    return Task::none();
+                }
+                let scripts = match result {
+                    Ok(scripts) => scripts,
+                    Err(error) => {
+                        self.notice = Some(format!("Could not remove the project: {error}"));
+                        return Task::none();
+                    }
+                };
+                if self.running_in(&project) == 0 && scripts == 0 {
                     return self.remove_project(project);
                 }
                 self.projects.menu = None;
-                self.projects.removing = Some(project);
+                self.projects.removing = Some((project, scripts));
                 return self.release_keyboard();
             }
             Event::CancelRemove => self.projects.removing = None,
             Event::ConfirmRemove => {
-                if let Some(project) = self.projects.removing.take() {
+                if let Some((project, _)) = self.projects.removing.take() {
                     return self.remove_project(project);
                 }
             }

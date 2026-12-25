@@ -76,6 +76,13 @@ async fn rest(window: &mut Window) {
     panic!("it never rests");
 }
 
+/// What moves is at its place.
+fn settle(window: &mut Window) {
+    let start = std::time::Instant::now();
+    window.next_frame(start);
+    window.next_frame(start + Duration::from_secs(1));
+}
+
 fn panel(window: &mut Window) -> Option<Rectangle> {
     window.visible(id("side-panel"))
 }
@@ -297,7 +304,7 @@ async fn s12_the_terminal_under_the_messages_unfolds_and_folds() {
     let (data, repo) = (tempdir().unwrap(), repo());
     let (mut window, ..) = two_threads(data.path(), repo.path()).await;
     rest(&mut window).await;
-    let over = |window: &mut Window| window.visible(id("place")).expect("it is over the field").y;
+    let over = |window: &mut Window| window.visible(id("composer")).expect("it is over the terminal").y;
     let low = over(&mut window);
 
     for opens in [true, false] {
@@ -324,4 +331,95 @@ async fn s12_the_terminal_under_the_messages_unfolds_and_folds() {
     drop(window.app.update(Message::ToggleTerminal));
     window.next_frame(std::time::Instant::now());
     assert!(low - over(&mut window) > 280.0, "at once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s2_over_the_whole_chat_its_edge_is_not_dragged_and_it_follows_the_window_at_once() {
+    let (data, repo) = (tempdir().unwrap(), repo());
+    let (mut window, ..) = two_threads(data.path(), repo.path()).await;
+    window.send(Message::SidePanel(Event::Toggle)).await;
+    window.press(id("side-panel-maximize")).await;
+    rest(&mut window).await;
+    let place = panel(&mut window).unwrap();
+    let grip = Point::new(place.x + 2.0, 400.0);
+    window.mouse(grip, mouse::Event::ButtonPressed(mouse::Button::Left)).await;
+    window.send(Message::SidePanel(Event::Dragged(grip.x + 30.0))).await;
+    window.send(Message::SidePanel(Event::Released)).await;
+    window.resize(Size::new(1400.0, 800.0)).await;
+    let main = window.visible(id("main")).unwrap();
+    assert_eq!(panel(&mut window).unwrap().width, main.width, "at once");
+    window.press(id("side-panel-maximize")).await;
+    rest(&mut window).await;
+    assert_eq!(panel(&mut window).unwrap().width, 540.0, "as it was");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_the_plus_stays_with_many_tabs() {
+    let (data, repo) = (tempdir().unwrap(), repo());
+    let (mut window, ..) = two_threads(data.path(), repo.path()).await;
+    window.send(Message::SidePanel(Event::Open(Kind::Files))).await;
+    rest(&mut window).await;
+    let one = window.visible(id("side-panel-launcher")).unwrap();
+    let place = panel(&mut window).unwrap();
+    assert!(one.x < place.x + 150.0, "after the only tab");
+    for _ in 0..8 {
+        window.send(Message::SidePanel(Event::Open(Kind::Browser))).await;
+    }
+    let plus = window.visible(id("side-panel-launcher")).expect("it has its room");
+    let maximize = window.visible(id("side-panel-maximize")).unwrap();
+    assert_eq!(plus.width, 32.0);
+    assert!(plus.x > one.x && plus.x + plus.width <= maximize.x);
+    window.click(plus.center()).await;
+    assert!(window.app.launcher_shown());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_the_letters_typed_in_the_terminal_under_the_chat_open_nothing() {
+    let (data, repo) = (tempdir().unwrap(), repo());
+    let (mut window, ..) = two_threads(data.path(), repo.path()).await;
+    window.send(Message::SidePanel(Event::Toggle)).await;
+    assert!(window.app.launcher_has_keys());
+    window.send(Message::ToggleTerminal).await;
+    assert!(window.app.launcher_shown() && !window.app.launcher_has_keys());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s12_the_terminal_under_the_chat_is_seen_when_it_opens() {
+    let (data, repo) = (tempdir().unwrap(), repo());
+    let (mut window, ..) = two_threads(data.path(), repo.path()).await;
+    window.send(Message::SidePanel(Event::Toggle)).await;
+    window.send(Message::SidePanel(Event::Maximize)).await;
+    window.send(Message::ToggleTerminal).await;
+    // A terminal without a screen asks for frames all the time.
+    settle(&mut window);
+    assert_eq!(panel(&mut window).unwrap().width, 540.0, "beside it again");
+    window.send(Message::ToggleTerminal).await;
+    window.resize(Size::new(900.0, 700.0)).await;
+    window.send(Message::ToggleTerminal).await;
+    settle(&mut window);
+    assert!(panel(&mut window).is_none() && window.app.terminal_visible());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s6_the_terminal_of_a_new_thread_follows_its_folder_until_it_is_used() {
+    env();
+    let data = tempdir().unwrap();
+    let (one, two) = (repo(), repo());
+    let mut window = Window::open(boot(data.path().to_owned()).await, SIZE).await;
+    let choose = async |window: &mut Window, folder: &Path| {
+        let found = talo_core::git::git_repository(folder.to_str().unwrap().to_owned()).await;
+        window.send(Message::RepositoryResolved(found.map(Into::into))).await;
+    };
+    choose(&mut window, one.path()).await;
+    window.send(Message::SidePanel(Event::Open(Kind::Terminal))).await;
+    let (tab, _) = window.app.side_tab().unwrap();
+    let first = window.app.side_terminal(tab).unwrap().id();
+    choose(&mut window, two.path()).await;
+    let session = window.app.side_terminal(tab).unwrap();
+    assert!(session.id() != first && session.is_focused(), "another one, there");
+    let second = session.id();
+    let kind = talo_terminal::EventKind::Key(pressed("x", Modifiers::empty()));
+    window.send(Message::Terminal(talo_terminal::Event { id: second, kind })).await;
+    choose(&mut window, one.path()).await;
+    assert_eq!(window.app.side_terminal(tab).unwrap().id(), second, "it is used");
 }

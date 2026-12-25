@@ -18,6 +18,7 @@ use talo_core::worktrees::{self, Branches, Head, NOT_A_REPOSITORY, Worktree};
 use crate::by_project::{self, CURRENT_CHECKOUT, head_label};
 use crate::icons::{Icon, icon};
 use crate::popover::{Key, dropdown};
+use crate::split::{self, Room};
 use crate::{
     App, CHOOSE_REPOSITORY, Message, Screen, TOP_BAR, folder_name, off_thread, ring, styles, truncate,
 };
@@ -60,8 +61,10 @@ const CHEVRON: f32 = 28.0;
 /// The characters of a text that ends before a chevron.
 const CHARS: usize = 29;
 
-/// In a narrower chat the card would cover most of it.
-pub const ROOM: f32 = 560.0;
+/// In a narrower chat what is beside the card would have too little.
+pub const ROOM: f32 = 720.0;
+/// Between the card and the messages.
+const APART: f32 = 16.0;
 
 /// How long a read may take before it is said.
 const PATIENCE: Duration = Duration::from_millis(400);
@@ -362,6 +365,14 @@ impl App {
         self.window_size.width - sidebar - self.side_widths().beside >= ROOM
     }
 
+    /// `content`, a [`crate::centered`] column of the chat, which goes aside for the card. Asked for where
+    /// it has no room, the card is over it.
+    pub(crate) fn beside_card<'a>(&self, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        let room = Room { taken: WIDTH + EDGE + APART - crate::CHAT_SIDE, column: crate::CHAT_WIDTH };
+        let open = self.details_visible() && self.has_details_room();
+        split::aside(content, room, open, self.moves())
+    }
+
     /// The project of what is shown, whose scripts the card has.
     pub(crate) fn details_project(&self) -> Option<&str> {
         let project = match &self.chat {
@@ -390,8 +401,10 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Reads what the row over the message field shows, when the card does not. `None`: it has no folder.
+    /// Reads what the row over the message field of a new thread shows, when the card does not. `None`:
+    /// there is none, or it has no folder.
     pub(crate) fn place_shown(&mut self) -> Option<Task<Message>> {
+        self.draft()?;
         let folder = self.shown_folder()?.to_owned();
         Some(self.read_folder(&folder))
     }
@@ -550,12 +563,19 @@ impl App {
 
     /// Whether an agent works in `folder`, or a thread that will is being created.
     fn agent_works_in(&self, folder: &str) -> bool {
-        let open = self.chat.iter().chain(self.background.values());
-        let threads = open.map(|chat| &chat.conversation).chain(self.sidebar.recent_chats());
-        let mut threads = threads.filter(|thread| self.running.contains_key(&thread.id));
+        let threads = self.chats().map(|chat| &chat.conversation).chain(self.sidebar.recent_chats());
+        let sides = &self.side.side_chat;
+        let works = |id: &String| self.running.contains_key(id) || sides.is_creating_for(id);
+        let mut threads = threads.filter(|thread| works(&thread.id));
         let draft = self.draft.as_ref().and_then(|draft| draft.repository.as_ref());
         threads.any(|thread| thread.repository_path.as_deref() == Some(folder))
             || self.creating.is_some() && draft.is_some_and(|it| it.path == folder)
+    }
+
+    /// The branch of the folder that is shown is being changed: an agent would begin in the middle.
+    pub(crate) fn is_switching(&self) -> bool {
+        let switching = self.details.switching.as_ref().map(|(folder, _)| folder.as_str());
+        switching.is_some() && switching == self.shown_folder()
     }
 
     /// The card, under the bar at the right of the chat.

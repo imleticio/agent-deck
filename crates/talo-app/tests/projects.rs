@@ -556,10 +556,32 @@ async fn ca7_removing_a_project_asks_only_with_agents_running() {
     assert!(place.root.join("dev/api/.git").is_dir());
 }
 
+#[tokio::test]
+async fn ca7_removing_a_project_with_scripts_asks_first() {
+    let place = Place::new();
+    let mut app = place.boot().await;
+    place.add(&mut app, "dev/api").await;
+    let api = id_of(&app, "api");
+    let core = place.core();
+    for name in ["Test", "Build"] {
+        core.add_project_script(api.clone(), name.into(), "true".into()).await.unwrap();
+    }
+    tell(&mut app, Event::Remove(api.clone())).await;
+    let question = "Remove this project? Its 2 scripts are deleted.";
+    assert_eq!(app.removal_question().as_deref(), Some(question));
+    tell(&mut app, Event::CancelRemove).await;
+    assert_eq!(core.project_scripts(api.clone()).await.unwrap().len(), 2);
+    tell(&mut app, Event::Remove(api)).await;
+    tell(&mut app, Event::ConfirmRemove).await;
+    assert_eq!(listed(&app), ["-: "]);
+}
+
 #[test]
 fn ca7_one_agent_is_said_in_singular() {
     let question = "1 agent is running in this project. Remove it anyway? The agent keeps running.";
-    assert_eq!(talo_app::projects::removal(1), question);
+    assert_eq!(talo_app::projects::removal(1, 0), question);
+    let with_script = format!("{question} Its script is deleted.");
+    assert_eq!(talo_app::projects::removal(1, 1), with_script);
 }
 
 #[tokio::test]

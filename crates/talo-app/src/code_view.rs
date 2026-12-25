@@ -301,6 +301,11 @@ impl<L: Lines, Message> Widget<Message, Theme, Renderer> for CodeView<'_, L, Mes
     }
 }
 
+/// How many characters wide a line is: some letters take the room of two.
+pub(crate) fn width(line: &str) -> usize {
+    line.chars().map(|letter| if letter < '\u{1100}' { 1 } else { 2 }).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,9 +357,4 @@ mod tests {
         assert_eq!(at(290.0, LINE + 5.0), Some(101), "past the end of the text");
         assert_eq!(at(5.0, 500.0), None);
     }
-}
-
-/// How many characters wide a line is: some letters take the room of two.
-pub(crate) fn width(line: &str) -> usize {
-    line.chars().map(|letter| if letter < '\u{1100}' { 1 } else { 2 }).sum()
 }

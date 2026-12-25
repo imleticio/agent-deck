@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use iced::widget::{button, column, container, row, text};
 use iced::{Center, Element, Fill, Task};
 use talo_terminal::config::{self as terminal_config, Paths};
-use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
+use talo_terminal::{EventKind, SessionOptions, TerminalSession, terminal_view};
 
 use super::{At, Kind, TabId};
 use crate::{App, Message, paste_dialog, styles};
@@ -17,12 +17,33 @@ pub const ENDED: &str = "The terminal ended.";
 pub const RESTART: &str = "Restart";
 
 impl App {
-    /// Starts its shell the first time.
+    /// Starts its shell the first time, and again in another folder if the new thread changed to it and
+    /// nothing was typed.
     pub(super) fn terminal_shown(&mut self, at: &At) -> Task<Message> {
-        if self.side.terminals.contains_key(&at.tab) {
-            return Task::none();
+        let moved = at.thread.is_none()
+            && self.side.unused.get(&at.tab).is_some_and(|folder| *folder != at.folder);
+        let had_keyboard = match self.side.terminals.get(&at.tab) {
+            Some(_) if !moved => return Task::none(),
+            session => session.is_some_and(TerminalSession::is_focused),
+        };
+        let start = self.start_terminal(at);
+        if had_keyboard {
+            self.focus_terminal(at.tab);
         }
-        self.start_terminal(at)
+        if at.thread.is_none() {
+            self.side.unused.insert(at.tab, at.folder.clone());
+        }
+        start
+    }
+
+    /// What is typed in a terminal keeps it as it is.
+    pub(crate) fn follow_typing(&mut self, event: &talo_terminal::Event) {
+        if matches!(event.kind, EventKind::Key(_) | EventKind::Paste(_) | EventKind::ConfirmPaste) {
+            let used = self.side.terminals.iter().find(|(_, session)| session.id() == event.id);
+            if let Some(tab) = used.map(|(tab, _)| *tab) {
+                self.side.unused.remove(&tab);
+            }
+        }
     }
 
     /// Gives the keyboard to the terminal of `tab`, if it is one.
@@ -65,11 +86,13 @@ impl App {
         if let Some(session) = self.side.terminals.get_mut(&tab) {
             session.input(format!("{command}\r").as_bytes());
         }
+        self.side.unused.remove(&tab);
         open
     }
 
     /// Ends its shell.
     pub(super) fn terminal_closed(&mut self, tab: TabId) {
+        self.side.unused.remove(&tab);
         self.side.terminals.remove(&tab);
     }
 

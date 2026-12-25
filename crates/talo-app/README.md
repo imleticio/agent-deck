@@ -96,7 +96,8 @@ black, almost black on white) that suits any background picture.
   - `All projects`, over them, lists only the threads of one project (`No threads in this
     project` without any), and a new thread proposes it. It is not kept after a restart.
   - `Remove project`, over its row, takes it out of the list: its threads stay without a project and
-    nothing on disk changes. With agents at work it asks first, and they go on.
+    nothing on disk changes. With agents at work it asks first, and they go on; also with scripts, which
+    are deleted with it.
   - A project whose folder is gone is gray, `Folder not found`, until it is back (it is looked for
     every 2 seconds). Its threads can be read, and new ones cannot be started in it.
   - One from before projects had a folder says `No folder`, and `Choose folder…` gives it one. It is
@@ -186,10 +187,11 @@ black, almost black on white) that suits any background picture.
   line. The 52 px top bar has the thread's title and the buttons of the details card, the terminal and
   the side panel, shares its row with the macOS window buttons, and moves the window (a double click
   zooms it).
-- <a id="over-the-field"></a>**Over the message field**: at the left, the branch of the thread's folder,
+- <a id="over-the-field"></a>**Over the message field** of a new thread: at the left, the branch of its folder,
   which opens the menu of branches of the [details card](#details-card); at the right, the name of its
   repository's main checkout, with GitHub's mark if `origin` is there, and its path in the tooltip. Both
-  are read from the folder, without the network.
+  are read from the folder, without the network. As the first message is sent, the row goes under the field
+  on its way to the end; from then on they are in the details card.
 - **Glass** (macOS, dark palette): off by default. With `Translucent window` on in Settings, the
   window opens transparent over an `NSVisualEffectView` and the sidebar is black at 85 %, so the
   blurred desktop shows through it. With "Reducir transparencia" on (read at launch), in the light
@@ -384,13 +386,13 @@ black, almost black on white) that suits any background picture.
   preference (a slider not released, or a write running) is written before the exit.
 - <a id="details-card"></a>**Details card.** The first button at the right of the bar shows a card over the thread with where it works:
   this computer, its checkout, the editor to open the folder in, the scripts of its project, its branch and
-  what changed. It is remembered, and hides while the thread has less than 560 px, unless it is asked for
-  there. Another checkout starts a new thread in it; a new thread just moves. The editors are the ones
+  what changed. It is remembered, and hides while the thread has less than 720 px, unless it is asked for
+  there. The messages and the field go aside for it, and are narrower only if they have no room. Another checkout starts a new thread in it; a new thread just moves. The editors are the ones
   installed, with their own icons, and the last one chosen is kept in `preferences.json` (`"editor"`). A
   script has a name and a command, is kept with its project, and runs in a terminal of the side panel. The
   branch menu searches the local branches and those only in origin, and creates one if none is found. It never
   forces nor stashes: if git refuses, its reason is shown, and the branch cannot be changed while an agent
-  works in that folder. What changed opens the diff. The code is in `src/details/`; its tests, in
+  works in that folder, also in a side chat, nor is a message sent while it changes. What changed opens the diff. The code is in `src/details/`; its tests, in
   `tests/details.rs`, use fake `open` and `scutil` programs.
 - <a id="side-panel"></a>**Side panel**. The last button of the bar, or `Cmd+Option+B`, opens a panel at the right of the thread, 540
   px wide at first; its edge drags it, and it can cover the thread, as it does in a window without room for

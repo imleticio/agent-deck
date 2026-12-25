@@ -893,9 +893,16 @@ impl App {
         // The agent may have changed the folder, or another program while the window was behind.
         let changed = match &message {
             Message::WindowFocused(focused) => *focused,
-            Message::Finished { conversation_id, .. } => shown.as_ref() == Some(conversation_id),
+            // Also one beside a thread.
+            Message::Finished { conversation_id, .. } => {
+                let mut chats = self.chats().map(|chat| &chat.conversation);
+                shown.as_ref() == Some(conversation_id)
+                    || folder.is_some()
+                        && chats.any(|it| it.id == *conversation_id && it.repository_path == folder)
+            }
             _ => false,
         };
+        self.follow_use(&message);
         let put_back = self.put_back_if_asked(&message);
         let mut task = self.handle(message);
         if let Some(put_back) = put_back {
@@ -1039,6 +1046,9 @@ impl App {
                 }
                 if self.title_field().is_some() && !self.terminal_focused() {
                     return self.rename(rename::Event::Cancel);
+                }
+                if !self.terminal_focused() && let Some(escape) = self.side_escape() {
+                    return escape;
                 }
                 // Esc in a focused terminal belongs to its shell (vim, less, …), and with text in
                 // the field it must not stop a long reply by accident.
@@ -1259,6 +1269,7 @@ impl App {
                 }
                 self.terminal_visible = !self.terminal_visible;
                 if self.terminal_visible {
+                    self.uncover_chat();
                     return self.show_terminal(true);
                 }
                 for session in self.sessions_mut() {
@@ -1266,6 +1277,7 @@ impl App {
                 }
             }
             Message::ToggleSidebar => {
+                self.follow_width();
                 self.sidebar_drag = None;
                 return self.change_background(|preference| {
                     preference.sidebar_visible = !preference.sidebar_visible;
@@ -1275,6 +1287,7 @@ impl App {
             Message::SidebarDragged(x) => {
                 if let Some(drag) = &mut self.sidebar_drag {
                     *drag = Some(x);
+                    self.follow_width();
                 }
             }
             Message::SidebarReleased => {
@@ -1291,6 +1304,7 @@ impl App {
             }
             Message::WindowResized(id, size) => {
                 self.window_size = size;
+                self.follow_width();
                 // AppKit puts its buttons back when the window changes size.
                 return iced::window::run(id, title_bar::center_buttons).discard();
             }
@@ -1432,7 +1446,10 @@ impl App {
             Message::TogglePreview => self.preview_conversation = !self.preview_conversation,
             Message::CardResized(size) => self.card_size = Some(size),
             Message::PreviewResized(size) => self.preview_size = Some(size),
-            Message::ScaleFactor(scale) => self.scale_factor = Some(scale),
+            Message::ScaleFactor(scale) => {
+                self.scale_factor = Some(scale);
+                return self.center_buttons();
+            }
             Message::SidebarResized(size) => self.sidebar_size = Some(size),
             Message::CloseRequested(_) | Message::QuitRequested => return self.request_close(),
             Message::CancelClose => {
@@ -1458,10 +1475,12 @@ impl App {
             Message::Tick(now) => self.now = now,
             Message::WindowFocused(focused) => {
                 self.attention.focus(focused);
+                let center = self.center_buttons();
                 // It may have changed in System Settings.
                 if let Some(id) = self.window_id.filter(|_| focused) {
-                    return by_project::ask_motion(id);
+                    return Task::batch([center, by_project::ask_motion(id)]);
                 }
+                return center;
             }
             Message::ToggleWorking => self.attention.toggle_working(),
             Message::Organize(event) => return self.organize(event),
@@ -1548,6 +1567,7 @@ impl App {
                 self.haze_cache.truncate(HAZE_CACHE);
             }
             Message::Terminal(event) => {
+                self.follow_typing(&event);
                 if let Some(session) = self
                     .sessions_mut()
                     .find(|session| session.id() == event.id)
@@ -1659,6 +1679,13 @@ impl App {
             || self.deletion.has_dialog()
             || self.projects.has_dialog()
             || self.details.has_dialog()
+    }
+
+    /// AppKit may put them back without another size: after a panel of its own, or in another screen.
+    fn center_buttons(&self) -> Task<Message> {
+        self.window_id.map_or_else(Task::none, |id| {
+            iced::window::run(id, title_bar::center_buttons).discard()
+        })
     }
 
     /// Esc and the rest of the keys are for the question that opens.
@@ -2135,7 +2162,7 @@ impl App {
         if self.side.is_dragged() {
             subscriptions.push(iced::event::listen_with(side_panel::drag_event));
         }
-        if self.launcher_shown() {
+        if self.launcher_has_keys() {
             subscriptions.push(iced::event::listen_with(side_panel::launcher_key));
         }
         subscriptions.extend(self.checks_watch());
@@ -2429,9 +2456,9 @@ impl App {
             container(center)
                 .padding(Padding {
                     top: 0.0,
-                    right: 24.0,
+                    right: CHAT_SIDE,
                     bottom: 16.0,
-                    left: 24.0,
+                    left: CHAT_SIDE,
                 })
                 .height(Fill)
         ];
@@ -2523,20 +2550,21 @@ impl App {
         }
         bottom = bottom.extend(self.working_view(&chat.conversation.id));
         bottom = bottom.extend(self.request_view(chat));
-        bottom = bottom.push(self.field_with_place());
+        let born = chat.born().filter(|_| self.moves());
+        bottom = bottom.push(self.field_without_place(born));
         column![
             self.scroll_view(&self.reading, motion::glide(
-                centered(container(messages).id("messages").padding(Padding {
+                self.beside_card(centered(container(messages).id("messages").padding(Padding {
                     top: 12.0,
                     right: 0.0,
                     bottom: 24.0,
                     left: 0.0,
-                })),
+                }))),
                 motion::Way::Scroll(chat.sent_at().filter(|_| self.moves())),
             )),
             motion::glide(
-                centered(bottom),
-                motion::Way::To(self.field_place.clone(), chat.born().filter(|_| self.moves())),
+                self.beside_card(centered(bottom)),
+                motion::Way::To(self.field_place.clone(), born),
             ),
         ]
         .spacing(12)
@@ -2586,7 +2614,7 @@ impl App {
             self.field_with_place(),
             motion::Way::From(self.field_place.clone()),
         ));
-        centered(content).center_y(Fill).into()
+        self.beside_card(centered(content).center_y(Fill))
     }
 
     /// Talo's `settings-page.tsx`: `Appearance` and its `Haze background` section
@@ -3087,6 +3115,7 @@ impl App {
         self.core.is_some()
             && self.close.is_none()
             && self.agent_error.is_none()
+            && !self.is_switching()
             && match (&self.chat, &self.draft) {
                 (Some(chat), _) => {
                     !self.is_running() && !self.loading.contains_key(&chat.conversation.id)
@@ -3727,6 +3756,8 @@ fn nav_button<'a>(
 
 /// Max width of the message column and of the message field.
 pub const CHAT_WIDTH: f32 = 736.0;
+/// At its sides, at least.
+const CHAT_SIDE: f32 = 24.0;
 
 /// What goes under a message: its status and its `Copy`.
 const FOOTER: f32 = 20.0;

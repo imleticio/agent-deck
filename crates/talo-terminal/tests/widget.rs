@@ -71,3 +71,18 @@ fn s2_widget_resizes_the_grid_and_pty_to_its_bounds_not_the_window() {
     assert!(ok, "{:?}", (0..4).map(|y| session.grid().row_text(y)).collect::<Vec<_>>());
     assert_eq!(session.grid().row_text(1), format!("{rows} {cols}"));
 }
+
+#[test]
+fn s6_another_session_at_the_same_place_is_told_its_size() {
+    let (one, two) = (spawn(), spawn());
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(500.0, 300.0));
+    let mut state = ViewState::default();
+    for session in [&one, &two] {
+        let view = TermView::new(session);
+        let _ = publish(&view, &mut state, IcedEvent::Window(window::Event::Rescaled(2.0)), bounds);
+        let resized = publish(&view, &mut state, redraw(), bounds).expect("it is told its size");
+        assert_eq!(resized.id, session.id());
+        assert!(matches!(resized.kind, EventKind::Resized { .. }));
+        assert!(publish(&view, &mut state, redraw(), bounds).is_none());
+    }
+}

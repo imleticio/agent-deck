@@ -1,6 +1,8 @@
-//! The row over the message field (S14): the branch, with the menu of the card's, and the repository.
+//! The row over the message field of a new thread (S14): the branch, with the menu of the card's, and the repository.
 
-use iced::widget::{button, column, container, row, text, tooltip};
+use std::time::Instant;
+
+use iced::widget::{button, column, container, row, space, text, tooltip};
 use iced::{Center, Element, Fill, Padding};
 
 use super::menus::Menu;
@@ -8,10 +10,12 @@ use super::{Event, Repository, Under};
 use crate::icons::{Icon, icon};
 use crate::popover::popover;
 use crate::{
-    App, CHOOSE_REPOSITORY, Message, folder_name, medium, projects, repository_label, ring, styles, truncate,
+    App, CHOOSE_REPOSITORY, Message, folder_name, medium, motion, projects, repository_label, ring, styles, truncate,
 };
 
 const HEIGHT: f32 = 32.0;
+/// Between it and the field.
+const UNDER: Padding = Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 0.0 };
 /// From the edges of the message field, where its round corners end.
 const SIDE: f32 = 8.0;
 /// The characters of each name before it is cut.
@@ -21,25 +25,32 @@ const NAME_CHARS: usize = 32;
 impl App {
     /// The message field with the row over it.
     pub(crate) fn field_with_place(&self) -> Element<'_, Message> {
-        column![self.place_view(), self.composer_view()].spacing(4).into()
+        column![self.place_view(), self.composer_view()].into()
     }
 
-    /// Where the thread works. Nothing for one without a folder, which has none for good.
-    fn place_view(&self) -> Option<Element<'_, Message>> {
+    /// The message field of a thread. The row stays with the new ones: as the first message is sent, it
+    /// goes under the field, which is on its way to the end.
+    pub(crate) fn field_without_place(&self, born: Option<Instant>) -> Element<'_, Message> {
+        let place = born.map_or_else(|| space().into(), |_| self.place_view());
+        column![motion::tuck(place, born), self.composer_view()].into()
+    }
+
+    /// Where the thread works.
+    fn place_view(&self) -> Element<'_, Message> {
         let Some(folder) = self.shown_folder() else {
-            return self.draft().map(|_| self.choose_place());
+            return self.choose_place();
         };
         let known = self.details.repositories.get(folder);
         let repository = known.and_then(|known| known.as_ref().ok());
         let place = row![
             container(self.place_branch(folder, repository)).width(Fill).clip(true),
             known.map(|_| self.place_name(folder, repository)),
-            self.draft().map(|_| self.leave_place()),
+            self.leave_place(),
         ];
         let place = container(place.spacing(4).align_y(Center)).height(HEIGHT);
         let trouble = self.details.menu_over_field || !self.details_shown_now();
         let trouble = trouble.then(|| self.trouble_view(Under::Branch)).flatten();
-        Some(container(column![trouble, place]).id("place").into())
+        container(column![trouble, place]).id("place").padding(UNDER).into()
     }
 
     fn place_branch<'a>(
@@ -131,6 +142,6 @@ impl App {
         });
         let repository = choice(Icon::Branch, CHOOSE_REPOSITORY, Message::PickRepository);
         let choices = row![project, repository].spacing(4).align_y(Center);
-        container(choices).id("place").height(HEIGHT).align_y(Center).into()
+        container(choices).id("place").height(HEIGHT + UNDER.bottom).align_y(Center).padding(UNDER).into()
     }
 }

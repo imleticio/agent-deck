@@ -10,10 +10,11 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use common::claude::{fake, start};
+use common::claude::{fake, outputs, start};
 use common::window::Window;
 use common::{boot, claude};
 use iced::keyboard::{self, Key, Location, Modifiers, key};
+use iced::widget::text_editor;
 use iced::{Point, Rectangle, Size};
 use iced_test::selector::{Candidate, id};
 use iced_test::Selector;
@@ -592,14 +593,19 @@ fn on_github(place: &Place) {
     git(&place.api(), &["remote", "set-url", "origin", "git@github.com:acme/Talo.git"]);
 }
 
+/// A new thread in `folder`, with the row over its message field read.
+async fn new_thread(place: &Place, folder: &str) -> Window {
+    let mut window = place.window().await;
+    window.send(Message::FolderPicked(Some(place.root.join(folder)))).await;
+    ready(&mut window, |window| window.visible(id("place-name")).is_some()).await;
+    window
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn s14_the_branch_and_the_repository_are_at_the_ends_of_a_row_over_the_field() {
     let place = Place::new();
     on_github(&place);
-    let project = place.project().await;
-    let thread = place.thread(Some(&project), Some("api")).await;
-    let mut window = place.window().await;
-    window.send(Message::Open(thread)).await;
+    let mut window = new_thread(&place, "api").await;
     // Without the card, too.
     assert!(!window.app.details_visible());
     ready(&mut window, |window| on_place(window, "Talo").is_some()).await;
@@ -608,33 +614,76 @@ async fn s14_the_branch_and_the_repository_are_at_the_ends_of_a_row_over_the_fie
     let name = on_place(&mut window, "Talo").unwrap();
     assert!(branch.x - field.x < 48.0 && branch.y + branch.height <= field.y, "{branch:?} {field:?}");
     let right = |it: Rectangle| it.x + it.width;
-    assert!((right(field) - right(name)).abs() < 16.0, "{name:?} {field:?}");
+    let leave = window.visible(id("remove-repository")).unwrap();
+    assert!((right(field) - right(leave)).abs() < 1.0 && leave.x - right(name) < 16.0, "{name:?} {field:?}");
     assert_eq!(name.center_y(), branch.center_y());
-    // It is not said again by the title.
-    let bar = window.visible(id("top-bar")).unwrap();
-    assert!(seen_in(&mut window, "top-bar", "main").is_none(), "{bar:?}");
     assert!(!window.moves());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn s14_a_repository_out_of_github_has_the_name_of_its_main_folder() {
     let place = Place::new();
-    let project = place.project().await;
-    let thread = place.thread(Some(&project), Some("docs")).await;
-    let mut window = place.window().await;
-    window.send(Message::Open(thread)).await;
+    let mut window = new_thread(&place, "docs").await;
     ready(&mut window, |window| on_place(window, "api").is_some()).await;
     assert!(on_place(&mut window, "docs").is_some(), "its branch");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn s14_its_menu_changes_the_branch_and_says_why_it_cannot() {
+async fn s14_the_row_goes_under_the_field_as_the_first_message_is_sent() {
+    let place = Place::new();
+    let project = place.project().await;
+    let thread = place.thread(Some(&project), Some("api")).await;
+    let mut window = new_thread(&place, "api").await;
+    let paste = text_editor::Edit::Paste(std::sync::Arc::new("go".to_owned()));
+    window.send(Message::Edit(text_editor::Action::Edit(paste))).await;
+    let mut sending = outputs(window.app.update(Message::Send));
+    let created = window.next(&mut sending).await.expect("it is created");
+    let run = outputs(window.app.update(created));
+    assert!(window.app.chat().is_some());
+    assert!(window.moves(), "the field and the row are on their way");
+    // Its agent is at work, so something moves from here on.
+    window.wait(Duration::from_millis(500)).await;
+    assert!(window.visible(id("composer")).is_some());
+    assert!(window.visible(id("place")).is_none());
+    drop(run);
+    // Nor is it in one that was there.
+    window.send(Message::Open(thread)).await;
+    assert!(window.visible(id("place")).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s11_the_messages_and_the_field_go_aside_for_the_card() {
     let place = Place::new();
     let project = place.project().await;
     let thread = place.thread(Some(&project), Some("api")).await;
     let mut window = place.window().await;
     window.send(Message::Open(thread)).await;
-    ready(&mut window, |window| on_place(window, "api").is_some()).await;
+    rest(&mut window).await;
+    let whole = window.visible(id("composer")).unwrap();
+    for sidebar in [true, false] {
+        if !sidebar {
+            window.send(Message::ToggleSidebar).await;
+        }
+        for shown in [true, false] {
+            window.press(id("details-toggle")).await;
+            assert!(window.moves(), "with the card");
+            rest(&mut window).await;
+            let field = window.visible(id("composer")).unwrap();
+            if let Some(card) = card(&mut window) {
+                assert!(shown && field.x + field.width + 16.0 <= card.x + 0.5, "{field:?} {card:?}");
+                assert!(field.width >= 380.0);
+            } else {
+                assert!(!shown);
+                assert_eq!(field.width, whole.width, "it is back");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s14_its_menu_changes_the_branch_and_says_why_it_cannot() {
+    let place = Place::new();
+    let mut window = new_thread(&place, "api").await;
     window.press(id("place-branch")).await;
     assert_eq!(window.app.details_menu(), Some(Menu::Branches));
     window.wait(Duration::from_millis(300)).await;

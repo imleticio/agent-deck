@@ -368,4 +368,169 @@ mod tests {
         assert_eq!((sides.panel.now, sides.beside.now), (430.0, 430.0));
         assert!(!sides.advance(start + SLIDE));
     }
+
+    #[test]
+    fn s11_a_centered_column_ends_before_the_card_and_is_narrower_only_without_room() {
+        let room = super::Room { taken: 284.0, column: 736.0 };
+        for (full, width) in [(1600.0, 736.0), (1200.0, 736.0), (1020.0, 736.0), (800.0, 516.0)] {
+            let inner = room.beside(full);
+            let column = inner.min(room.column);
+            assert_eq!(column, width, "in {full}");
+            assert!((inner + column) / 2.0 <= full - room.taken, "in {full}");
+        }
+        assert_eq!(room.beside(1600.0), 1600.0, "it does not touch it");
+    }
+}
+
+/// The room that something over the chat takes at its right.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Room {
+    pub(crate) taken: f32,
+    /// How wide what is centered gets.
+    pub(crate) column: f32,
+}
+
+impl Room {
+    /// The width in which a centered column ends before what is over the chat, `full` wide: it goes to
+    /// the left while it can, and is narrower only then.
+    fn beside(self, full: f32) -> f32 {
+        let free = full - self.taken;
+        if free >= self.column { (2.0 * free - self.column).min(full) } else { free.max(0.0) }
+    }
+}
+
+struct Aside<'a, Message> {
+    content: Element<'a, Message>,
+    room: Room,
+    open: bool,
+    moves: bool,
+}
+
+/// `content`, as wide as it can, which leaves `room` at its right while that is `open`. Another width of
+/// the window is followed at once.
+pub(crate) fn aside<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    room: Room,
+    open: bool,
+    moves: bool,
+) -> Element<'a, Message> {
+    Element::new(Aside { content: content.into(), room, open, moves })
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Aside<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Slide>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Slide::at(f32::from(u8::from(self.open))))
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let open = f32::from(u8::from(self.open));
+        tree.state.downcast_mut::<Slide>().turn(open, self.moves);
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, self.content.as_widget().size().height)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let full = limits.max().width;
+        let out = tree.state.downcast_ref::<Slide>().now;
+        let width = full + (self.room.beside(full) - full) * out;
+        let content = self.content.as_widget_mut();
+        let content = content.layout(&mut tree.children[0], renderer, &limits.max_width(width));
+        layout::Node::with_children(Size::new(full, content.size().height), vec![content])
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        for inside in layout.children() {
+            let content = self.content.as_widget_mut();
+            content.operate(&mut tree.children[0], inside, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event
+            && tree.state.downcast_mut::<Slide>().advance(*now)
+        {
+            shell.invalidate_layout();
+            shell.request_redraw_at(*now + SHORT_FRAME);
+        }
+        for inside in layout.children() {
+            let content = self.content.as_widget_mut();
+            let tree = &mut tree.children[0];
+            content.update(tree, event, inside, cursor, renderer, clipboard, shell, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        layout.children().next().map_or_else(mouse::Interaction::default, |inside| {
+            let content = self.content.as_widget();
+            content.mouse_interaction(&tree.children[0], inside, cursor, viewport, renderer)
+        })
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for inside in layout.children() {
+            let content = self.content.as_widget();
+            content.draw(&tree.children[0], renderer, theme, style, inside, cursor, viewport);
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let inside = layout.children().next()?;
+        let content = self.content.as_widget_mut();
+        content.overlay(&mut tree.children[0], inside, renderer, viewport, translation)
+    }
 }

@@ -1106,10 +1106,15 @@ const FOLD: Duration = Duration::from_millis(240);
 /// The most that is seen of it on its way.
 const TALL: f32 = 1_600.0;
 
+/// The size of what is tucked away as it is gone.
+const TUCKED: f32 = 0.9;
+
 struct Unfold<'a, Message> {
     content: Element<'a, Message>,
     open: bool,
     moves: bool,
+    /// Since when it goes under what is below it, which is on its way too ([`GLIDE`]).
+    leaves: Option<Instant>,
 }
 
 /// How much of it is out.
@@ -1120,9 +1125,20 @@ struct Out {
     from: f32,
     begins: bool,
     start: Option<Instant>,
+    leaves: Option<Instant>,
 }
 
 impl Out {
+    /// It was whole until `since`.
+    fn leave(&mut self, since: Instant) {
+        if self.leaves != Some(since) {
+            let gone = since.elapsed() >= GLIDE;
+            let now = f32::from(u8::from(!gone));
+            let start = (!gone).then_some(since);
+            *self = Self { open: false, now, from: now, begins: false, start, leaves: Some(since) };
+        }
+    }
+
     fn turn(&mut self, open: bool, moves: bool) {
         if self.open != open {
             self.open = open;
@@ -1146,7 +1162,8 @@ impl Out {
         let Some(start) = self.start else {
             return false;
         };
-        let passed = now.saturating_duration_since(start).as_secs_f32() / FOLD.as_secs_f32();
+        let takes = if self.leaves.is_some() { GLIDE } else { FOLD };
+        let passed = now.saturating_duration_since(start).as_secs_f32() / takes.as_secs_f32();
         let end = f32::from(u8::from(self.open));
         self.now = self.from + (end - self.from) * eased(passed.min(1.0));
         if passed >= 1.0 {
@@ -1168,6 +1185,21 @@ pub(crate) fn unfold<'a, Message: 'a>(
         content: content.into(),
         open,
         moves,
+        leaves: None,
+    })
+}
+
+/// `content` that is not there any more: from `since` on it goes under what is below it. `None`: it is
+/// gone.
+pub(crate) fn tuck<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    since: Option<Instant>,
+) -> Element<'a, Message> {
+    Element::new(Unfold {
+        content: content.into(),
+        open: false,
+        moves: since.is_some(),
+        leaves: since,
     })
 }
 
@@ -1178,13 +1210,18 @@ impl<Message> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
 
     fn state(&self) -> tree::State {
         let now = f32::from(u8::from(self.open));
-        tree::State::new(Out {
+        let mut out = Out {
             open: self.open,
             now,
             from: now,
             begins: false,
             start: None,
-        })
+            leaves: None,
+        };
+        if let Some(since) = self.leaves {
+            out.leave(since);
+        }
+        tree::State::new(out)
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -1192,7 +1229,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.state.downcast_mut::<Out>().turn(self.open, self.moves);
+        let out = tree.state.downcast_mut::<Out>();
+        match self.leaves {
+            Some(since) => out.leave(since),
+            None => out.turn(self.open, self.moves),
+        }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
@@ -1287,14 +1328,27 @@ impl<Message> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
         let (Some(inside), Some(seen)) = (inside, layout.bounds().intersection(viewport)) else {
             return;
         };
-        let whole = tree.state.downcast_ref::<Out>().now == 1.0;
+        let now = tree.state.downcast_ref::<Out>().now;
+        let whole = now == 1.0;
         let content = self.content.as_widget();
         let tree = &tree.children[0];
         if whole {
             return content.draw(tree, renderer, theme, style, inside, cursor, viewport);
         }
         renderer.with_layer(seen, |renderer| {
-            content.draw(tree, renderer, theme, style, inside, cursor, &seen);
+            if self.leaves.is_none() {
+                return content.draw(tree, renderer, theme, style, inside, cursor, &seen);
+            }
+            // Smaller and smaller around the middle of its end.
+            let size = TUCKED + (1.0 - TUCKED) * now;
+            let bounds = layout.bounds();
+            let middle = Vector::new(bounds.center_x(), bounds.y + bounds.height);
+            let smaller = Transformation::translate(middle.x, middle.y)
+                * Transformation::scale(size)
+                * Transformation::translate(-middle.x, -middle.y);
+            renderer.with_transformation(smaller, |renderer| {
+                content.draw(tree, renderer, theme, style, inside, cursor, &inside.bounds());
+            });
         });
     }
 
@@ -1423,7 +1477,7 @@ mod tests {
 
     #[test]
     fn what_folds_goes_on_from_where_it_is() {
-        let mut out = Out { open: true, now: 1.0, from: 1.0, begins: false, start: None };
+        let mut out = Out { open: true, now: 1.0, from: 1.0, begins: false, start: None, leaves: None };
         let now = Instant::now();
         assert!(!out.advance(now));
         out.turn(false, true);

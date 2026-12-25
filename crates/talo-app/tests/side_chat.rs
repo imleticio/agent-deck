@@ -15,7 +15,7 @@ use iced::Size;
 use iced_test::selector::id;
 use talo_app::side_panel::side_chat::{self, Action, EMPTY, GIVE};
 use talo_app::side_panel::{self, Kind, TabId};
-use talo_app::{ANSWER_PAUSE, App, Message, close_dialog, delete_dialog};
+use talo_app::{ANSWER_PAUSE, App, Message, close_dialog, delete_dialog, details};
 use talo_core::models::MessageStatus;
 use tempfile::TempDir;
 
@@ -29,7 +29,11 @@ struct Setup {
 
 /// A and B, with A open and answered once, and the panel on its side tab.
 async fn beside() -> Setup {
-    let (dir, mut app, ids) = chats(&["A", "B"]).await;
+    let (dir, app, ids) = chats(&["A", "B"]).await;
+    beside_first(dir, app, ids).await
+}
+
+async fn beside_first(dir: TempDir, mut app: App, ids: Vec<String>) -> Setup {
     open(&mut app, &ids[0]).await;
     let run = start(&mut app, "hola");
     let mut window = Window::open(app, SIZE).await;
@@ -287,6 +291,81 @@ async fn s10_stop_and_esc_stop_only_what_is_beside() {
         assert_eq!(last, ("Pensando".to_owned(), MessageStatus::Interrupted), "{stop}");
         assert!(!beside.window.app.is_busy());
     }
+}
+
+#[tokio::test]
+async fn s10_esc_without_a_field_is_for_the_one_used_last() {
+    let mut beside = beside().await;
+    let mut main = start(&mut beside.window.app, "lento");
+    beside.until(&mut main, "Delta").await;
+    let mut run = beside.start("lento").await;
+    beside.until(&mut run, "Delta").await;
+    let side = beside.side_id();
+    // A press out of its field takes the keyboard from it.
+    let messages = beside.window.visible(id("side-panel")).unwrap();
+    let at = iced::Point::new(messages.center_x(), messages.y + 300.0);
+    beside.window.click(at).await;
+    beside.window.send(Message::Escape).await;
+    beside.window.finish(run).await;
+    assert_eq!(beside.said().pop().unwrap().1, MessageStatus::Interrupted);
+    assert!(beside.window.app.is_running(), "the thread goes on");
+    assert_eq!(beside.side_id(), side);
+    beside.window.send(Message::Edit(text_editor::Action::SelectAll)).await;
+    beside.window.send(Message::Escape).await;
+    beside.window.finish(main).await;
+    assert!(!beside.window.app.is_running(), "the thread was used last");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s10_the_folder_knows_what_works_beside_the_thread() {
+    fake();
+    let (dir, repo) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").args(args).current_dir(repo.path()).status();
+        assert!(done.unwrap().success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c", "user.name=Talo", "-c", "user.email=talo@example.com", "-c", "commit.gpgsign=false",
+        "commit", "-q", "--allow-empty", "-m", "first",
+    ]);
+    git(&["branch", "other"]);
+    let core = talo_core::Core::initialize(dir.path().to_path_buf()).unwrap();
+    let folder = repo.path().to_str().unwrap().to_owned();
+    let thread = core.create_conversation(None, "A".into(), Some(folder)).await.unwrap().id;
+    drop(core);
+    let app = common::boot(dir.path().to_path_buf()).await;
+    let mut beside = beside_first(dir, app, vec![thread]).await;
+    assert_eq!(beside.window.app.branch_block(), None);
+    beside.window.send(Message::Details(details::Event::Toggle)).await;
+
+    // Created, and then at work.
+    beside.write("lento").await;
+    let mut sending = outputs(beside.window.app.update(beside.say(Action::Send)));
+    assert!(beside.window.app.branch_block().is_some());
+    let created = beside.window.next(&mut sending).await.expect("it is created");
+    let mut run = outputs(beside.window.app.update(created));
+    beside.until(&mut run, "Delta").await;
+    assert!(beside.window.app.branch_block().is_some());
+    git(&["switch", "-q", "-c", "made-beside"]);
+    beside.window.send(beside.say(Action::Stop)).await;
+    beside.window.finish(run).await;
+    assert_eq!(beside.window.app.branch_block(), None);
+    for _ in 0..100 {
+        if beside.window.count("made-beside") > 0 {
+            break;
+        }
+        beside.window.wait(Duration::from_millis(20)).await;
+    }
+    assert!(beside.window.count("made-beside") > 0, "it is read again");
+
+    // And no agent begins while the branch changes.
+    assert!(beside.window.app.can_send());
+    let pick = details::Event::Pick(details::Pick::Branch("other".into()));
+    let switch = outputs(beside.window.app.update(Message::Details(pick)));
+    assert!(!beside.window.app.can_send());
+    beside.window.finish(switch).await;
+    assert!(beside.window.app.can_send());
 }
 
 #[tokio::test]

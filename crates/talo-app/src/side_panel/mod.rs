@@ -12,8 +12,8 @@
 use std::collections::HashMap;
 
 use iced::widget::{
-    Column, button, column, container, mouse_area, row, rule, scrollable, space, stack, text,
-    tooltip,
+    Column, button, column, container, mouse_area, responsive, row, rule, scrollable, space,
+    stack, text, tooltip,
 };
 use iced::{Center, Element, Fill, Length, Padding, Task, keyboard, mouse};
 use talo_terminal::TerminalSession;
@@ -172,8 +172,12 @@ pub(crate) struct SidePanel {
     drag: Option<Option<f32>>,
     /// It was opened, closed or maximized in the thread that is shown: only that is seen moving.
     moves: bool,
+    /// The side conversation was used after the main one: Esc is for it.
+    beside: bool,
     /// The shells of its terminals.
     pub(crate) terminals: HashMap<TabId, TerminalSession>,
+    /// Those of the new thread where nothing was typed, with the folder they are in.
+    unused: HashMap<TabId, Option<String>>,
     pub(crate) browser: browser::Browsers,
     pub(crate) diff: diff::Diffs,
     pub(crate) files: files::Folders,
@@ -335,6 +339,32 @@ impl App {
             panel: if covers || maximized { main } else { width },
             beside: if covers { 0.0 } else { width },
         }
+    }
+
+    /// The chat is under the panel.
+    pub(crate) fn covers_chat(&self) -> bool {
+        self.side_panel_open() && self.side_widths().panel >= self.main_width()
+    }
+
+    /// Something of the chat was asked for: it is seen, also if the panel has to close.
+    pub(crate) fn uncover_chat(&mut self) {
+        if self.covers_chat() {
+            self.side.moves = true;
+            self.tabs_mut().maximized = false;
+            if self.covers_chat() {
+                self.tabs_mut().open = false;
+            }
+        }
+    }
+
+    /// The window or the sidebar has another width: the panel is at its place at once.
+    pub(crate) fn follow_width(&mut self) {
+        self.side.moves = false;
+    }
+
+    /// The letters open the views of the launcher: no terminal has the keyboard.
+    pub fn launcher_has_keys(&self) -> bool {
+        self.launcher_shown() && !self.terminal_focused()
     }
 
     /// Whether the panel is seen moving to its width.
@@ -554,28 +584,37 @@ impl App {
         let line = || rule::vertical(1).style(styles::divider(styles::over(p.background, p.border)));
         let panel = column![self.side_bar(tabs), container(view).width(Fill).height(Fill)];
         let panel = container(row![line(), panel]).id("side-panel").style(styles::pane(p));
-        let grip = mouse_area(space().width(GRIP).height(Fill))
-            .interaction(mouse::Interaction::ResizingHorizontally)
-            .on_press(Message::SidePanel(Event::Grabbed))
-            // As the sidebar's.
-            .on_release(Message::SidePanel(Event::Released));
-        stack![panel, grip].into()
+        // Over the whole chat it has no width of its own to change.
+        let grip = (!self.covers_chat()).then(|| {
+            mouse_area(space().width(GRIP).height(Fill))
+                .interaction(mouse::Interaction::ResizingHorizontally)
+                .on_press(Message::SidePanel(Event::Grabbed))
+                // As the sidebar's.
+                .on_release(Message::SidePanel(Event::Released))
+                .into()
+        });
+        stack([panel.into()].into_iter().chain(grip)).into()
     }
 
     fn side_bar<'a>(&'a self, tabs: &'a Tabs) -> Element<'a, Message> {
         let p = self.palette;
-        let chips = tabs.tabs.iter().map(|(tab, kind)| self.tab_view(tabs, *tab, *kind));
-        let chips = scrollable(row(chips).spacing(4))
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::hidden(),
-            ));
-        let plus = self.bar_button(
-            "side-panel-launcher",
-            Icon::Plus,
-            OPEN_A_VIEW,
-            false,
-            tabs.chosen.is_some().then_some(Message::SidePanel(Event::Launcher)),
-        );
+        // The `+` is after the last tab; the tabs scroll in the room it leaves.
+        let start = responsive(move |size| {
+            let chips = tabs.tabs.iter().map(|(tab, kind)| self.tab_view(tabs, *tab, *kind));
+            let chips = scrollable(row(chips).spacing(4))
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::hidden(),
+                ));
+            let plus = self.bar_button(
+                "side-panel-launcher",
+                Icon::Plus,
+                OPEN_A_VIEW,
+                false,
+                tabs.chosen.is_some().then_some(Message::SidePanel(Event::Launcher)),
+            );
+            let chips = container(chips).max_width((size.width - 36.0).max(0.0));
+            row![chips, plus].spacing(4).height(Fill).align_y(Center).into()
+        });
         let (kind, name) = if tabs.maximized {
             (Icon::Minimize, "Restore")
         } else {
@@ -588,7 +627,6 @@ impl App {
             false,
             Some(Message::SidePanel(Event::Maximize)),
         );
-        let start = container(row![chips, plus].spacing(4).align_y(Center)).width(Fill).clip(true);
         let bar = row![start, maximize, self.panel_buttons()].spacing(4).align_y(Center);
         // It covers the window's buttons when it takes the whole window.
         let under = self.sidebar_width().is_none()

@@ -111,6 +111,11 @@ impl SideChats {
         Some(&mut self.get_mut(id)?.composer)
     }
 
+    /// The first message of one beside `thread` is on its way.
+    pub(crate) fn is_creating_for(&self, thread: &str) -> bool {
+        self.open.values().any(|side| side.creating.is_some() && side.thread == thread)
+    }
+
     /// How many have a first message on its way.
     pub(crate) fn creating(&self) -> usize {
         self.open.values().filter(|side| side.creating.is_some()).count()
@@ -161,10 +166,7 @@ impl App {
                 if let Some(cancel) = cancel {
                     return self.handle(cancel);
                 }
-                // As in the main one, not with something written.
-                if let Some(id) = id.filter(|_| !self.side_has_text(tab)) {
-                    return self.stop(&id);
-                }
+                return self.escape_beside(tab);
             }
             Action::Reading(event) => return side.reading.read(event).map(of_tab),
             Action::Activity(event) => {
@@ -252,16 +254,40 @@ impl App {
         };
         self.composer = text_editor::Content::with_text(&text);
         self.composer.perform(text_editor::Action::Move(Motion::DocumentEnd));
-        // The field is under the panel.
-        let covers = |app: &Self| app.side_widths().panel >= app.main_width();
-        if covers(self) {
-            self.side.moves = true;
-            self.tabs_mut().maximized = false;
-            if covers(self) {
-                self.tabs_mut().open = false;
-            }
-        }
+        self.side.beside = false;
+        self.uncover_chat();
         operation::focus(FIELD)
+    }
+
+    /// Stops the reply of `tab`; as in the main one, not with something written.
+    fn escape_beside(&self, tab: TabId) -> Task<Message> {
+        let side = self.side.side_chat.open.get(&tab).filter(|_| !self.side_has_text(tab));
+        let chat = side.and_then(|side| side.chat.as_ref());
+        chat.map_or_else(Task::none, |chat| self.stop(&chat.conversation.id))
+    }
+
+    /// Esc when no field took it, if it is for the conversation beside the thread: it was used last, or
+    /// the thread is under it.
+    pub(crate) fn side_escape(&self) -> Option<Task<Message>> {
+        let tab = self.shown_side_tab()?;
+        (self.side.beside || self.covers_chat()).then(|| self.escape_beside(tab))
+    }
+
+    /// Keeps which of the two conversations is being used.
+    pub(crate) fn follow_use(&mut self, message: &Message) {
+        match message {
+            Message::SideChat(event) => match event.action {
+                Action::Created(_) | Action::Reading(_) => {}
+                _ => self.side.beside = true,
+            },
+            Message::Respond { conversation_id, .. } => {
+                self.side.beside = self.is_side(conversation_id);
+            }
+            Message::Edit(_) | Message::Send | Message::Activity(_) | Message::Link(_) => {
+                self.side.beside = false;
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn side_chat_shown(&mut self, at: &At) -> Task<Message> {
@@ -309,8 +335,9 @@ impl App {
     }
 
     /// Gives the keyboard to its message field, if it is what the panel shows.
-    pub(super) fn focus_side_chat(&self) -> Option<Task<Message>> {
-        self.shown_side_tab().map(|_| operation::focus(SIDE_FIELD))
+    pub(super) fn focus_side_chat(&mut self) -> Option<Task<Message>> {
+        self.side.beside = self.shown_side_tab().is_some();
+        self.side.beside.then(|| operation::focus(SIDE_FIELD))
     }
 
     fn shown_side_tab(&self) -> Option<TabId> {
@@ -399,6 +426,7 @@ impl App {
         self.core.is_some()
             && self.close.is_none()
             && self.agent_error.is_none()
+            && !self.is_switching()
             && side.creating.is_none()
             && side.chat.as_ref().is_none_or(ready)
     }
