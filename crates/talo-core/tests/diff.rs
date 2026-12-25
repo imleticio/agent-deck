@@ -341,3 +341,29 @@ async fn s4_says_why_there_is_nothing_to_read() {
     let error = read(dir.path().join("gone"), Scope::Uncommitted).await.unwrap_err();
     assert_eq!(error.message, "The repository folder is no longer available.");
 }
+
+#[tokio::test]
+async fn s4_the_prefixes_of_the_settings_hide_nothing() {
+    let (_dir, root) = with_origin();
+    git(&root, &["config", "diff.srcPrefix", "old/"]);
+    git(&root, &["config", "diff.dstPrefix", "new/"]);
+    fs::write(root.join("a.txt"), "one\n2\nthree\n").unwrap();
+    assert_eq!(list(&uncommitted(&root).await), ["M a.txt +1 -1"]);
+}
+
+#[tokio::test]
+async fn s4_the_totals_have_every_file_and_not_the_lines_of_a_huge_new_one() {
+    let (_dir, root) = with_origin();
+    for file in 0..5_010 {
+        fs::write(root.join(format!("{file}.txt")), "x\n").unwrap();
+    }
+    commit(&root, "many");
+    fs::write(root.join("new.txt"), "x\n").unwrap();
+    let huge = fs::File::create(root.join("huge.txt")).unwrap();
+    std::io::Write::write_all(&mut &huge, &[b'x'; 10_000]).unwrap();
+    huge.set_len(1 << 40).unwrap();
+    let start = std::time::Instant::now();
+    let Totals { added, removed, .. } = totals(root).await.unwrap().unwrap();
+    assert_eq!((added, removed), (5_011, 0));
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}

@@ -19,6 +19,12 @@ pub(crate) fn git(path: &str, args: &[&str]) -> Result<String, String> {
     git_raw(path, args).map(|output| output.trim().to_owned())
 }
 
+/// The branch that is checked out, whole: the short name that git gives has `heads/` if a tag has it too.
+pub(crate) fn head_branch(path: &str) -> Result<String, String> {
+    let name = git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
+    Ok(name.strip_prefix("refs/heads/").unwrap_or(&name).to_owned())
+}
+
 fn git_raw(path: &str, args: &[&str]) -> Result<String, String> {
     let output = search_path::blocking_command("git")
         .arg("-C")
@@ -191,7 +197,7 @@ fn workspace(path: &str) -> AppResult<GitWorkspace> {
     .ok();
     let mut counts = counts.as_deref().unwrap_or("").split_whitespace();
     Ok(GitWorkspace {
-        branch: git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok(),
+        branch: head_branch(&root).ok(),
         commits: recent_commits(&root)?,
         ahead: counts.next().and_then(|count| count.parse().ok()),
         behind: counts.next().and_then(|count| count.parse().ok()),
@@ -320,11 +326,11 @@ fn repository(path: &str) -> Result<Repository, String> {
         return Err("The repository folder is no longer available.".into());
     }
     let root = git(path, &["rev-parse", "--show-toplevel"])?;
-    let branch = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let branch = head_branch(&root).ok();
     let revision = git(&root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     let branches = git(
         &root,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+        &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"],
     )?
     .lines()
     .map(str::to_owned)
@@ -370,7 +376,8 @@ fn new_branch(path: &str, branch: &str, of_origin: bool) -> Result<Repository, S
         return Err(format!("'{branch}' is not a valid branch name."));
     }
     let origin = format!("refs/remotes/origin/{branch}");
-    let mut args = vec!["switch", "--no-guess", "-c", branch];
+    // Without that option git loses the ignored files, as `.env`, that the other branch has.
+    let mut args = vec!["switch", "--no-overwrite-ignore", "--no-guess", "-c", branch];
     if of_origin {
         args.extend(["--track", &origin]);
     }
@@ -383,7 +390,7 @@ fn switch_branch(path: &str, branch: &str) -> Result<Repository, String> {
     if !current.branches.iter().any(|name| name == branch) {
         return Err("Choose an existing local branch.".into());
     }
-    git(&current.path, &["switch", "--no-guess", "--", branch])?;
+    git(&current.path, &["switch", "--no-overwrite-ignore", "--no-guess", "--", branch])?;
     repository(&current.path)
 }
 

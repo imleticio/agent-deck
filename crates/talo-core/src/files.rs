@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::errors::{AppError, AppResult};
 use crate::search_path;
-use crate::worktrees::{LIMIT, NOT_A_REPOSITORY, git};
+use crate::worktrees::{LIMIT, NOT_A_REPOSITORY, git_bytes};
 
 /// The error kind of a folder that is not there any more.
 pub const FOLDER_GONE: &str = "folder_gone";
@@ -77,9 +77,9 @@ pub async fn list_at_most(folder: &Path, most: usize) -> AppResult<Listing> {
 }
 
 async fn listed_by_git(folder: PathBuf, most: usize) -> AppResult<Vec<String>> {
-    let tracked = git(&folder, &["ls-files", "-z", "-t", "--stage"], LIMIT).await?;
-    let new = git(&folder, &["ls-files", "-z", "--others", "--exclude-standard"], LIMIT).await?;
-    let deleted = git(&folder, &["ls-files", "-z", "--deleted"], LIMIT).await?;
+    let tracked = git_bytes(&folder, &["ls-files", "-z", "-t", "--stage"], LIMIT).await?;
+    let new = git_bytes(&folder, &["ls-files", "-z", "--others", "--exclude-standard"], LIMIT).await?;
+    let deleted = git_bytes(&folder, &["ls-files", "-z", "--deleted"], LIMIT).await?;
     let place = folder.clone();
     let (mut files, repositories) = blocking(move || {
         let deleted: HashSet<_> = names(&deleted).collect();
@@ -88,7 +88,8 @@ async fn listed_by_git(folder: PathBuf, most: usize) -> AppResult<Vec<String>> {
             let Some((about, path)) = entry.split_once('\t') else {
                 continue;
             };
-            if deleted.contains(path) {
+            // A submodule whose data is broken: git answered about the repository around it.
+            if deleted.contains(path) || path == "./" {
                 continue;
             }
             if about.contains(" 160000 ") {
@@ -125,8 +126,10 @@ async fn listed_by_git(folder: PathBuf, most: usize) -> AppResult<Vec<String>> {
     Ok(files)
 }
 
-fn names(list: &str) -> impl Iterator<Item = &str> {
-    list.split('\0').filter(|name| !name.is_empty())
+/// The names that are text: the others cannot be shown, and do not hide the rest.
+fn names(list: &[u8]) -> impl Iterator<Item = &str> {
+    let names = list.split(|byte| *byte == 0).filter(|name| !name.is_empty());
+    names.filter_map(|name| std::str::from_utf8(name).ok())
 }
 
 /// The files under `folder`, those nearest to it first, without following links.

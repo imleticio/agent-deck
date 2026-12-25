@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::errors::{AppError, AppResult};
-use crate::git::{git, recent_commits};
+use crate::git::{git, head_branch, recent_commits};
 use crate::search_path;
 
 const PR_FIELDS: &str = "number,title,body,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,isCrossRepository";
@@ -256,7 +256,7 @@ pub async fn repository_name(folder: &Path) -> Option<String> {
 async fn context(path: String) -> AppResult<(String, String)> {
     blocking(move || {
         let repository = origin(&path)?;
-        let branch = git(&path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| {
+        let branch = head_branch(&path).map_err(|_| {
             AppError::new(DETACHED, "Check out a branch to see its pull request.")
         })?;
         Ok((repository, branch))
@@ -851,9 +851,16 @@ fn reviews(list: &[Value]) -> Vec<Review> {
 }
 
 /// A check is a `CheckRun` of an app or a `StatusContext` that somebody posted, with other names for the
-/// same. Of one that ran again only the last time counts.
+/// same. Of one that ran again only the last time counts. One may also run twice for the same commit, for
+/// the push and for the pull request: of those, the one that keeps it from being merged.
 fn checks(list: &[Value]) -> Vec<Check> {
-    let mut checks: Vec<(String, Check)> = Vec::new();
+    struct Ran {
+        start: String,
+        run: Option<String>,
+        blocks: u8,
+        check: Check,
+    }
+    let mut checks: Vec<Ran> = Vec::new();
     for value in list {
         let text = |key: &str| value[key].as_str().filter(|text| !text.is_empty());
         let (name, state, url) = if value["__typename"] == "StatusContext" || value["context"].is_string()
@@ -879,17 +886,31 @@ fn checks(list: &[Value]) -> Vec<Check> {
             state,
             url: url.map(str::to_owned),
         };
+        let blocks = match state {
+            // The next run of a workflow may cancel the one before.
+            CheckState::Failed if text("conclusion") != Some("CANCELLED") => 2,
+            CheckState::Running => 1,
+            _ => 0,
+        };
+        let run = url.and_then(|url| url.split_once("/actions/runs/"));
+        let run = run.map(|(_, run)| run.chars().take_while(char::is_ascii_digit).collect());
         let start = text("startedAt").unwrap_or_default().to_owned();
-        let same = |(_, there): &&mut (String, Check)| {
-            there.name == check.name && there.workflow == check.workflow
+        let ran = Ran { start, run, blocks, check };
+        let same = |there: &&mut Ran| {
+            there.check.name == ran.check.name && there.check.workflow == ran.check.workflow
         };
         match checks.iter_mut().find(same) {
-            Some(there) if there.0 <= start => *there = (start, check),
-            Some(_) => {}
-            None => checks.push((start, check)),
+            Some(there) => {
+                let apart = there.run.is_some() && ran.run.is_some() && there.run != ran.run;
+                let by = |ran: &Ran| (if apart { ran.blocks } else { 0 }, ran.start.clone());
+                if by(there) <= by(&ran) {
+                    *there = ran;
+                }
+            }
+            None => checks.push(ran),
         }
     }
-    checks.into_iter().map(|(_, check)| check).collect()
+    checks.into_iter().map(|ran| ran.check).collect()
 }
 
 /// Reads the folder for what a new pull request of `branch` would say. Blocking.
@@ -904,10 +925,10 @@ fn proposal(folder: &str, repository: String, branch: String, base: String) -> P
         .iter()
         .find_map(|base| {
             let range = format!("{base}..HEAD");
-            git(folder, &["log", "--reverse", "--format=%s", "--max-count=50", &range]).ok()
+            git(folder, &["log", "--no-show-signature", "--reverse", "--format=%s", "--max-count=50", &range]).ok()
         })
         .unwrap_or_default();
-    let title = git(folder, &["log", "-1", "--format=%s"]).unwrap_or_default();
+    let title = git(folder, &["log", "--no-show-signature", "-1", "--format=%s"]).unwrap_or_default();
     let title: String = title.chars().take(MAX_TITLE).collect();
     let subjects = || {
         let lines = subjects.lines().map(|subject| format!("- {subject}"));
@@ -1351,5 +1372,28 @@ esac
                 .kind,
             "not_installed"
         );
+    }
+
+    #[test]
+    fn s8_a_check_that_fails_is_not_hidden_by_another_run_of_its_workflow() {
+        let run = |run: u32, second: u32, conclusion: &str| {
+            serde_json::json!({
+                "__typename": "CheckRun", "name": "test", "workflowName": "CI",
+                "status": "COMPLETED", "conclusion": conclusion,
+                "startedAt": format!("2026-01-01T10:00:{second:02}Z"),
+                "detailsUrl": format!("https://github.com/acme/api/actions/runs/{run}/job/{second}"),
+            })
+        };
+        let state = |list: &[Value]| {
+            let checks = checks(list);
+            assert_eq!(checks.len(), 1);
+            checks[0].state
+        };
+        // One for the push and one for the pull request, in any order.
+        let apart = [run(1, 10, "FAILURE"), run(2, 11, "SUCCESS")];
+        assert_eq!(state(&apart), CheckState::Failed);
+        assert_eq!(state(&[apart[1].clone(), apart[0].clone()]), CheckState::Failed);
+        assert_eq!(state(&[run(1, 10, "FAILURE"), run(1, 20, "SUCCESS")]), CheckState::Passed);
+        assert_eq!(state(&[run(1, 10, "CANCELLED"), run(2, 20, "SUCCESS")]), CheckState::Passed);
     }
 }

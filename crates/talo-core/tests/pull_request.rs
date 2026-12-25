@@ -175,6 +175,12 @@ async fn s8_without_one_it_says_what_a_new_one_would_be() {
     assert_eq!((proposal.base.as_str(), &proposal.bases[..]), ("main", &["main".to_owned()][..]));
     assert_eq!(proposal.title, "test the thing");
     assert_eq!(proposal.body, "- add the thing\n- test the thing");
+    // The commits are not signed, but git says so with this.
+    git(&folder, &["config", "log.showSignature", "true"]);
+    assert_eq!(missing().await.title, "test the thing");
+    git(&folder, &["tag", "feat/x"]);
+    assert_eq!(missing().await.branch, "feat/x");
+    git(&folder, &["tag", "-d", "feat/x"]);
     assert!(!proposal.pushed);
 
     fs::create_dir(folder.join(".github")).unwrap();

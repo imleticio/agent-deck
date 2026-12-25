@@ -7,10 +7,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::errors::{AppError, AppResult};
@@ -26,6 +26,8 @@ const MAX_ALL: usize = 24 * MAX_FILE;
 const MAX_LINES: usize = 400_000;
 /// The most files that are given.
 pub const MAX_FILES: usize = 5_000;
+/// The most that is read of a file that git does not have, to count its lines.
+const MAX_READ: u64 = 64_000_000;
 
 /// Where git looks for a null to say that a file is binary.
 const HEAD: usize = 8_000;
@@ -169,7 +171,7 @@ pub async fn totals(folder: PathBuf) -> AppResult<Option<Totals>> {
 pub async fn read(folder: PathBuf, scope: Scope) -> AppResult<Diff> {
     blocking(move || {
         let git = Git::new(&folder, LIMIT)?.at_root()?;
-        let branch = git.ask(&["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+        let branch = git.branch();
         let (base, from) = match scope {
             Scope::Uncommitted => (None, git.head()?),
             Scope::Branch | Scope::All => {
@@ -258,14 +260,19 @@ impl Git {
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // Ended with what it starts: a filter of the files may outlive it.
+            .process_group(0);
         let mut child =
             command.spawn().map_err(|error| failed(format!("Could not run Git: {error}")))?;
         let output = child.stdout.take();
         let errors = child.stderr.take();
-        let child = Mutex::new(child);
+        let group = i32::try_from(child.id()).ok();
         let kill = || {
-            let _ = child.lock().unwrap_or_else(PoisonError::into_inner).kill();
+            if let Some(group) = group {
+                // SAFETY: a plain call. It is waited for after this, so the number is still its own.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
         };
         let (ended, end) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
@@ -299,7 +306,7 @@ impl Git {
                 let limit = self.limit.as_secs();
                 return Err(failed(format!("Git did not answer in {limit} s.")));
             }
-            let status = child.lock().unwrap_or_else(PoisonError::into_inner).wait();
+            let status = child.wait();
             let answer = answer.map_err(|error| failed(format!("Could not read Git: {error}")))?;
             match status {
                 Ok(status) if status.success() => Ok(answer),
@@ -317,6 +324,12 @@ impl Git {
         let words = String::from_utf8(words)
             .map_err(|_| failed("Git returned a non-UTF-8 path or message."))?;
         Ok(words.trim_end_matches('\n').to_owned())
+    }
+
+    /// The branch that is checked out, whole also if a tag has its name.
+    fn branch(&self) -> Option<String> {
+        let name = self.ask(&["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+        Some(name.strip_prefix("refs/heads/").unwrap_or(&name).to_owned())
     }
 
     fn commit(&self, name: &str) -> Option<String> {
@@ -364,6 +377,8 @@ impl Git {
             // Git would be started in them, without what is said to it here.
             "--ignore-submodules=dirty",
             "--submodule=short",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
         ];
         if lines {
             args.extend(["--patch", "--unified=3", "--inter-hunk-context=0"]);
@@ -374,7 +389,8 @@ impl Git {
         let mut room = Room { bytes: MAX_ALL, lines: MAX_LINES };
         let files = self.run(&args, |output| parse(output, lines, &mut room))?;
         let mut changes = Changes { files, left_out: 0 };
-        if changes.files.len() > MAX_FILES {
+        // Without their lines they are only counted, all of them.
+        if lines && changes.files.len() > MAX_FILES {
             changes.left_out = changes.files.len() - MAX_FILES;
             changes.files.truncate(MAX_FILES);
         }
@@ -387,10 +403,11 @@ impl Git {
     /// The files that git does not have, but the ignored ones.
     fn add_new(&self, changes: &mut Changes, lines: bool, room: &mut Room) -> AppResult<()> {
         let list = ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"];
+        let known = if lines { 0 } else { changes.files.len() };
         let mut paths = Vec::new();
         self.run(&list, |output| output.read_to_end(&mut paths))?;
         for path in paths.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
-            if changes.files.len() >= MAX_FILES || Instant::now() > self.deadline {
+            if changes.files.len() - known >= MAX_FILES || Instant::now() > self.deadline {
                 changes.left_out += 1;
                 continue;
             }
@@ -483,6 +500,10 @@ fn new_file(root: &Path, path: &[u8], lines: bool, room: &mut Room) -> io::Resul
         let start = input.fill_buf()?;
         if start[..start.len().min(HEAD)].contains(&0) {
             file.content = Content::Binary;
+            return Ok(file);
+        }
+        if input.get_ref().metadata()?.len() > MAX_READ {
+            file.content = Content::TooLarge;
             return Ok(file);
         }
         let mut line = Vec::new();
@@ -740,6 +761,18 @@ mod tests {
             Ok(())
         });
         assert_eq!(error.unwrap_err().message, "Git did not answer in 0 s.");
+    }
+
+    #[test]
+    fn s4_what_git_started_is_ended_with_it() {
+        let git = Git::new(Path::new("/"), Duration::from_millis(300)).unwrap();
+        let start = Instant::now();
+        // It keeps the errors open, as a filter of the files may.
+        let error = git.run(&["-c", "alias.slow=!sleep 20", "slow"], |output| {
+            output.read_to_end(&mut Vec::new())
+        });
+        assert!(error.unwrap_err().message.starts_with("Git did not answer"));
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

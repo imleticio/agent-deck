@@ -138,3 +138,38 @@ async fn s5_says_why_a_file_is_not_shown() {
     assert_eq!(read("mine").await, Content::NoPermission);
     assert_eq!(read("pipe").await, Content::NotAFile);
 }
+
+#[tokio::test]
+async fn s5_a_name_that_is_not_text_does_not_hide_the_others() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_dir, root) = place();
+    write(&root, &["a.txt"]);
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    // The disk of a Mac does not take that name, but the index does.
+    let entry = b"100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,\xff.txt";
+    let status = Command::new("git")
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(std::ffi::OsStr::from_bytes(entry))
+        .current_dir(&root)
+        .status();
+    assert!(status.unwrap().success());
+    assert_eq!(list(&root).await.unwrap().files, ["a.txt"]);
+}
+
+#[tokio::test]
+async fn s5_a_submodule_with_broken_data_is_left_out() {
+    let (_dir, root) = place();
+    let (api, lib) = (root.join("api"), root.join("lib"));
+    for folder in [&api, &lib] {
+        write(folder, &["a.txt"]);
+        git(folder, &["init", "-q", "-b", "main"]);
+        git(folder, &["add", "."]);
+        git(folder, &["commit", "-q", "-m", "first"]);
+    }
+    git(&api, &["submodule", "--quiet", "add", lib.to_str().unwrap(), "lib"]);
+    fs::remove_file(api.join("lib/.git")).unwrap();
+    fs::create_dir(api.join("lib/.git")).unwrap();
+    let listing = tokio::time::timeout(Duration::from_secs(20), list(&api)).await;
+    assert_eq!(listing.expect("it ends").unwrap().files, [".gitmodules", "a.txt"]);
+}

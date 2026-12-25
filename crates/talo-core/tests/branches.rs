@@ -85,3 +85,29 @@ async fn s11_a_new_branch_is_of_the_folder_or_follows_the_one_of_origin() {
     assert_eq!(fs::read_to_string(api.join("far.txt")).unwrap(), "mine too");
     assert_eq!(git(&api, 5, &["branch", "--show-current"]), "main");
 }
+
+#[tokio::test]
+async fn s11_an_ignored_file_that_the_other_branch_has_is_not_lost() {
+    let (_dir, root) = place();
+    let api = root.join("api");
+    let path = || api.to_str().unwrap().to_owned();
+    fs::write(api.join(".gitignore"), "far.txt\n").unwrap();
+    fs::write(api.join("far.txt"), "secret").unwrap();
+    let new = git_new_branch(path(), "far".into(), true).await.err().unwrap();
+    git(&api, 5, &["branch", "-q", "far", "origin/far"]);
+    let switch = git_switch_branch(path(), "far".into()).await.err().unwrap();
+    for error in [new, switch] {
+        assert!(error.contains("far.txt"), "{error}");
+    }
+    assert_eq!(fs::read_to_string(api.join("far.txt")).unwrap(), "secret");
+}
+
+#[tokio::test]
+async fn s11_a_tag_with_the_name_of_a_branch_does_not_change_it() {
+    let (_dir, root) = place();
+    let api = root.join("api");
+    let path = || api.to_str().unwrap().to_owned();
+    git(&api, 5, &["tag", "old", "main"]);
+    let old = git_switch_branch(path(), "old".into()).await.unwrap();
+    assert_eq!(old.branch.as_deref(), Some("old"));
+}

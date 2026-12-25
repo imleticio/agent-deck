@@ -276,6 +276,12 @@ pub fn resolved(path: &Path) -> PathBuf {
 /// asked for it, so it runs nothing that the repository says to and downloads nothing. Only the filters
 /// of its files (git-lfs, git-crypt) are left: without them what is the same would seem changed.
 pub(crate) async fn git(folder: &Path, args: &[&str], limit: Duration) -> AppResult<String> {
+    String::from_utf8(git_bytes(folder, args, limit).await?)
+        .map_err(|_| git_error("Git returned a non-UTF-8 path or message."))
+}
+
+/// [`git`], with an answer that may have names in any encoding.
+pub(crate) async fn git_bytes(folder: &Path, args: &[&str], limit: Duration) -> AppResult<Vec<u8>> {
     // Waiting for the `PATH` is not git's time.
     let mut command = search_path::command("git").await;
     command
@@ -304,8 +310,7 @@ pub(crate) async fn git(folder: &Path, args: &[&str], limit: Duration) -> AppRes
         };
         return Err(AppError::new(kind, error));
     }
-    String::from_utf8(output.stdout)
-        .map_err(|_| git_error("Git returned a non-UTF-8 path or message."))
+    Ok(output.stdout)
 }
 
 fn git_error(message: impl Into<String>) -> AppError {
