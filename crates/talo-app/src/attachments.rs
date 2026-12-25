@@ -6,21 +6,31 @@ use std::time::{Duration, Instant};
 
 use iced::futures::{StreamExt, stream};
 use iced::widget::image::Handle;
-use iced::widget::{button, column, container, row, space, stack, text, tooltip};
-use iced::{Element, Task};
-use talo_core::services::images::{INVALID, Image, MAX_IMAGES, UNSUPPORTED, too_many};
+use iced::widget::{button, column, container, mouse_area, row, stack, text, tooltip};
+use iced::{Element, Size, Task, mouse};
+use talo_core::services::images::{self, INVALID, Image, MAX_IMAGES, UNSUPPORTED, too_many};
 
 use crate::icons::{Icon, icon};
+use crate::viewer::{self, What};
 use crate::{App, Chat, Message, Screen, motion, off_thread, pasteboard, styles};
 
 /// The tooltip of the button that chooses images.
 pub const ATTACH: &str = "Attach images";
 
-/// The side of a thumbnail in the message field, and in a message.
+/// The side of a thumbnail in the message field.
 const SMALL: f32 = 56.0;
-const LARGE: f32 = 96.0;
-/// The side it is decoded at, in pixels: `LARGE` on a Retina screen.
-const PIXELS: u32 = 192;
+const SQUARE: Size = Size::new(SMALL, SMALL);
+/// The most that an image takes in a message, alone and with others.
+const ALONE: Size = Size::new(300.0, 300.0);
+const AMONG: Size = Size::new(200.0, 140.0);
+/// The least: one much longer than high is cut.
+const LEAST: f32 = 40.0;
+/// The most pixels of a side of a preview: `ALONE` on a Retina screen.
+const PREVIEW: u32 = 600;
+/// The same of the whole image, on screen; what is sent may have more.
+const WHOLE: u32 = 4096;
+/// The most pixels of a side that the agent takes.
+const SENT: u32 = 8000;
 
 /// Files dropped together come one by one: what they say stays together.
 const TOGETHER: Duration = Duration::from_secs(1);
@@ -46,8 +56,42 @@ pub enum Event {
     Loaded {
         conversation_id: String,
         sequence: i64,
-        thumbnails: Vec<Option<Handle>>,
+        previews: Vec<Option<Handle>>,
     },
+}
+
+/// Where the whole image is.
+#[derive(Debug, Clone)]
+pub(crate) enum Origin {
+    Sent(Image),
+    File(PathBuf),
+}
+
+/// An image as it is seen.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    /// In pixels, as it is seen: a photo may be stored on its side.
+    pub(crate) size: Size,
+    /// `None` until it is loaded.
+    pub(crate) preview: Option<Handle>,
+    pub(crate) origin: Origin,
+}
+
+impl Picture {
+    pub fn is_loaded(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    fn image(&self) -> Option<(Handle, Size)> {
+        self.preview.clone().map(|preview| (preview, self.size))
+    }
+
+    /// The size it is seen at, in points.
+    fn shown(&self, most: Size) -> Size {
+        let Size { width, height } = self.size;
+        let scale = (most.width / width).min(most.height / height).min(1.0);
+        Size::new((width * scale).max(LEAST), (height * scale).max(LEAST))
+    }
 }
 
 /// Where an image comes from.
@@ -63,7 +107,7 @@ pub enum Source {
 pub struct Attached {
     id: u64,
     image: Image,
-    thumbnail: Handle,
+    picture: Picture,
     /// When it came, for its motion.
     since: Instant,
 }
@@ -88,9 +132,8 @@ impl Outgoing {
         self.images.iter().map(|attached| attached.image.clone()).collect()
     }
 
-    pub fn thumbnails(&self) -> Vec<Option<Handle>> {
-        let thumbnails = self.images.iter();
-        thumbnails.map(|attached| Some(attached.thumbnail.clone())).collect()
+    pub fn pictures(&self) -> Vec<Picture> {
+        self.images.iter().map(|attached| attached.picture.clone()).collect()
     }
 }
 
@@ -106,7 +149,7 @@ pub(crate) struct Attachments {
     notices: Vec<String>,
     noticed: Option<Instant>,
     /// What was last there, while its place folds.
-    left: (Vec<Handle>, Vec<String>),
+    left: (Vec<Picture>, Vec<String>),
     picking: bool,
     next: u64,
 }
@@ -114,6 +157,12 @@ pub(crate) struct Attachments {
 impl Attachments {
     pub fn is_empty(&self) -> bool {
         self.open.is_empty()
+    }
+
+    /// The one of the message field with `id`.
+    pub fn picture(&self, id: u64) -> Option<&Picture> {
+        let found = self.open.iter().find(|attached| attached.id == id);
+        found.map(|attached| &attached.picture)
     }
 
     /// Takes the images of the message field.
@@ -125,8 +174,8 @@ impl Attachments {
 
     fn leave(&mut self) {
         if !self.open.is_empty() || !self.notices.is_empty() {
-            let thumbnails = self.open.iter().map(|attached| attached.thumbnail.clone());
-            self.left = (thumbnails.collect(), self.notices.clone());
+            let pictures = self.open.iter().map(|attached| attached.picture.clone());
+            self.left = (pictures.collect(), self.notices.clone());
         }
     }
 
@@ -176,34 +225,104 @@ pub(crate) fn is_image(path: &Path) -> bool {
     ["png", "jpg", "jpeg", "gif", "webp"].contains(&extension.as_str())
 }
 
-/// The middle square of an image, small.
-fn thumbnail(bytes: &[u8]) -> Option<Handle> {
+/// An image that is being read, and how it has to be turned to be seen.
+fn open<'a>(
+    bytes: impl std::io::BufRead + std::io::Seek + 'a,
+) -> Option<(impl image::ImageDecoder + 'a, image::metadata::Orientation)> {
     use image::ImageDecoder;
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    let mut decoder = reader.with_guessed_format().ok()?.into_decoder().ok()?;
+    let reader = image::ImageReader::new(bytes).with_guessed_format().ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
     let turned = decoder.orientation().ok()?;
-    let whole = image::DynamicImage::from_decoder(decoder).ok()?;
-    let side = whole.width().min(whole.height());
-    let (x, y) = ((whole.width() - side) / 2, (whole.height() - side) / 2);
-    let mut square = whole.crop_imm(x, y, side, side).thumbnail_exact(PIXELS, PIXELS);
-    square.apply_orientation(turned);
-    Some(Handle::from_rgba(PIXELS, PIXELS, square.into_rgba8().into_raw()))
+    Some((decoder, turned))
+}
+
+fn pixels(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let (decoder, turned) = open(std::io::Cursor::new(bytes))?;
+    let mut whole = image::DynamicImage::from_decoder(decoder).ok()?;
+    whole.apply_orientation(turned);
+    Some(whole)
+}
+
+/// The size of the image in `file`, of which only the start is read.
+fn measure(file: &Path) -> Option<Size> {
+    use image::ImageDecoder;
+    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    let (decoder, turned) = open(std::io::BufReader::new(std::fs::File::open(file).ok()?))?;
+    let (width, height) = decoder.dimensions();
+    let on_its_side = matches!(turned, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH);
+    let (width, height) = if on_its_side { (height, width) } else { (width, height) };
+    (width > 0 && height > 0).then(|| Size::new(width as f32, height as f32))
+}
+
+/// `image` with no side longer than `most`; a smaller one stays as it is.
+fn within(image: image::DynamicImage, most: u32) -> image::DynamicImage {
+    if image.width().max(image.height()) <= most {
+        return image;
+    }
+    image.thumbnail(most, most)
+}
+
+fn handle(image: image::DynamicImage) -> Handle {
+    let image = image.into_rgba8();
+    Handle::from_rgba(image.width(), image.height(), image.into_raw())
+}
+
+/// A whole image, to be seen large.
+pub(crate) fn decode(bytes: &[u8]) -> Option<Handle> {
+    Some(handle(within(pixels(bytes)?, WHOLE)))
+}
+
+fn preview(bytes: &[u8]) -> Option<Handle> {
+    Some(handle(within(pixels(bytes)?, PREVIEW)))
+}
+
+/// `image` as a JPEG that can be sent. It loses pixels only if it does not fit with all of them.
+fn compress(image: &image::DynamicImage) -> Option<Vec<u8>> {
+    use image::codecs::jpeg::JpegEncoder;
+    // A JPEG is not transparent: what is, is seen on white.
+    let image = image.to_rgba8();
+    let mut flat = image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        let on_white = |tone: u8| ((u32::from(tone) * u32::from(a) + 255 * (255 - u32::from(a))) / 255) as u8;
+        image::Rgb([on_white(r), on_white(g), on_white(b)])
+    });
+    for _ in 0..8 {
+        let mut bytes = Vec::new();
+        let encoder = JpegEncoder::new_with_quality(&mut bytes, 90);
+        flat.write_with_encoder(encoder).ok()?;
+        if bytes.len() <= images::MAX_SIZE {
+            return Some(bytes);
+        }
+        let less = |side: u32| (side * 3 / 4).max(1);
+        flat = image::imageops::thumbnail(&flat, less(flat.width()), less(flat.height()));
+    }
+    None
 }
 
 fn read(source: Source) -> Result<Attached, String> {
     const PASTED: &str = "Pasted image.png";
-    let image = match source {
-        Source::File(path) => Image::read(&path),
-        Source::Png(bytes) => Image::new(PASTED, bytes),
-        Source::Tiff(bytes) => {
-            let png = pasteboard::png(&bytes).ok_or(INVALID)?;
-            Image::new(PASTED, png)
-        }
-    }
-    .map_err(|error| error.to_string())?;
+    let (name, bytes) = match source {
+        Source::File(path) => images::read_file(&path).map_err(|error| error.to_string())?,
+        Source::Png(bytes) => (PASTED.to_owned(), bytes),
+        Source::Tiff(bytes) => (PASTED.to_owned(), pasteboard::png(&bytes).ok_or(INVALID)?),
+    };
+    let whole = pixels(&bytes).ok_or(INVALID)?;
+    let is_large = bytes.len() > images::MAX_SIZE || whole.width().max(whole.height()) > SENT;
+    let whole = within(whole, SENT);
+    let image = if is_large {
+        let bytes = compress(&whole).ok_or_else(|| format!("{name} is too large."))?;
+        Image::new("compressed.jpg", bytes)
+    } else {
+        Image::new(&name, bytes)
+    };
+    let image = image.map_err(|error| error.to_string())?;
     Ok(Attached {
         id: 0,
-        thumbnail: thumbnail(image.bytes()).ok_or(INVALID)?,
+        picture: Picture {
+            size: Size::new(whole.width() as f32, whole.height() as f32),
+            preview: Some(handle(within(whole, PREVIEW))),
+            origin: Origin::Sent(image.clone()),
+        },
         image,
         since: Instant::now(),
     })
@@ -226,8 +345,8 @@ fn read_all(sources: Vec<Source>) -> Vec<Result<Attached, String>> {
 }
 
 impl Chat {
-    /// The thumbnails of message `index`; `None` in place of one not loaded.
-    pub fn pictures(&self, index: usize) -> &[Option<Handle>] {
+    /// The images of message `index`.
+    pub fn pictures(&self, index: usize) -> &[Picture] {
         let sequence = self.messages.get(index).map(|message| message.sequence);
         let pictures = sequence.and_then(|sequence| self.pictures.get(&sequence));
         pictures.map_or(&[], Vec::as_slice)
@@ -238,12 +357,24 @@ impl Chat {
     pub(crate) fn load_pictures(&mut self, mut files: HashMap<String, Vec<PathBuf>>) -> Task<Message> {
         let mut missing = Vec::new();
         for message in &self.messages {
-            if let Some(files) = files.remove(&message.id)
-                && !self.pictures.contains_key(&message.sequence)
-            {
-                self.pictures.insert(message.sequence, vec![None; files.len()]);
-                missing.push((message.sequence, files));
+            let Some(files) = files.remove(&message.id) else {
+                continue;
+            };
+            if let Some(there) = self.pictures.get_mut(&message.sequence) {
+                // They are stored now: their bytes are not needed.
+                for (picture, file) in there.iter_mut().zip(files) {
+                    picture.origin = Origin::File(file);
+                }
+                continue;
             }
+            // Their size is known at once, so nothing moves when they come.
+            let pictures = files.iter().map(|file| Picture {
+                size: measure(file).unwrap_or(Size::new(400.0, 300.0)),
+                preview: None,
+                origin: Origin::File(file.clone()),
+            });
+            self.pictures.insert(message.sequence, pictures.collect());
+            missing.push((message.sequence, files));
         }
         // What is seen first is at the end.
         missing.reverse();
@@ -251,16 +382,14 @@ impl Chat {
         Task::stream(stream::iter(missing).then(move |(sequence, files)| {
             let conversation_id = id.clone();
             async move {
-                let count = files.len();
                 let load = move || {
-                    let load = |file| thumbnail(&std::fs::read(file).ok()?);
+                    let load = |file| preview(&std::fs::read(file).ok()?);
                     files.into_iter().map(load).collect()
                 };
-                let thumbnails = off_thread(load).await;
                 Message::Attach(Event::Loaded {
                     conversation_id,
                     sequence,
-                    thumbnails: thumbnails.unwrap_or_else(|| vec![None; count]),
+                    previews: off_thread(load).await.unwrap_or_default(),
                 })
             }
         }))
@@ -344,10 +473,12 @@ impl App {
             Event::Loaded {
                 conversation_id,
                 sequence,
-                thumbnails,
+                previews,
             } => {
-                if let Some(chat) = self.chat_mut(&conversation_id) {
-                    chat.pictures.insert(sequence, thumbnails);
+                let chat = self.chat_mut(&conversation_id);
+                let pictures = chat.and_then(|chat| chat.pictures.get_mut(&sequence));
+                for (picture, preview) in pictures.into_iter().flatten().zip(previews) {
+                    picture.preview = preview;
                 }
             }
         }
@@ -453,7 +584,7 @@ impl App {
             all.open.iter().map(|attached| self.attached_tile(attached)).collect()
         } else {
             let left = all.left.0.iter();
-            left.map(|thumbnail| tile(p, Some(thumbnail), SMALL)).collect()
+            left.map(|picture| viewer::thumbnail(p, picture.image(), SQUARE, false)).collect()
         };
         let notices: Vec<_> = if is_open {
             notices
@@ -471,7 +602,6 @@ impl App {
     }
 
     fn attached_tile<'a>(&self, attached: &'a Attached) -> Element<'a, Message> {
-        let p = self.palette;
         let remove = button(container(text("×").size(14)).center(18))
             .padding(0)
             .style(styles::remove_image())
@@ -479,36 +609,77 @@ impl App {
         let remove = container(container(remove).id("remove-image"))
             .padding(3)
             .align_right(SMALL);
-        let whole = stack![tile(p, Some(&attached.thumbnail), SMALL), remove];
+        let whole = stack![self.openable(&attached.picture, What::Field(attached.id), SQUARE), remove];
         let whole = container(whole).id("attached");
         motion::pop(whole, self.moves().then_some(attached.since))
     }
 
-    /// The thumbnails of message `index`, if it has images.
+    /// The images of message `index`, if it has some.
     pub(crate) fn pictures_view<'a>(&self, chat: &'a Chat, index: usize) -> Option<Element<'a, Message>> {
         let pictures = chat.pictures(index);
-        let tiles = pictures.iter().map(|picture| {
-            let tile = tile(self.palette, picture.as_ref(), LARGE);
-            container(tile).id("picture").into()
+        let sequence = chat.messages.get(index)?.sequence;
+        let most = if pictures.len() == 1 { ALONE } else { AMONG };
+        let tiles = pictures.iter().enumerate().map(|(index, picture)| {
+            let what = What::Sent {
+                conversation_id: chat.conversation.id.clone(),
+                sequence,
+                index,
+            };
+            container(self.openable(picture, what, picture.shown(most))).id("picture").into()
         });
-        let tiles = row(tiles).spacing(8).wrap().vertical_spacing(8);
-        (!pictures.is_empty()).then(|| tiles.into())
+        let tiles = row(tiles).spacing(6).wrap().vertical_spacing(6);
+        (!pictures.is_empty()).then(|| tiles.align_x(iced::Right).into())
+    }
+
+    /// The thumbnail of `what`: a click opens it.
+    fn openable<'a>(&self, picture: &Picture, what: What, size: Size) -> Element<'a, Message> {
+        let id = what.id();
+        let tile = viewer::thumbnail(self.palette, picture.image(), size, self.is_out(&what));
+        let tile = container(tile).id(id);
+        if !picture.is_loaded() {
+            return tile.into();
+        }
+        let open = Message::Viewer(viewer::Event::Open(what));
+        mouse_area(tile).interaction(mouse::Interaction::Pointer).on_press(open).into()
     }
 }
 
-/// A square with a thumbnail, or its empty place.
-fn tile<'a>(
-    p: &'static crate::theme::Palette,
-    thumbnail: Option<&Handle>,
-    side: f32,
-) -> Element<'a, Message> {
-    let picture: Element<'a, Message> = match thumbnail {
-        Some(thumbnail) => iced::widget::image(thumbnail.clone())
-            .width(side)
-            .height(side)
-            .border_radius(8)
-            .into(),
-        None => space().width(side).height(side).into(),
-    };
-    container(picture).style(styles::picture(p)).into()
+#[cfg(test)]
+mod tests {
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+
+    use super::*;
+
+    #[test]
+    fn what_is_too_large_becomes_a_jpeg_with_all_its_pixels_and_what_is_clear_is_white() {
+        let mut seed = 7u32;
+        let image = RgbaImage::from_fn(1600, 1000, |x, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let [r, g, b, _] = seed.to_le_bytes();
+            Rgba(if x < 100 { [0, 0, 0, 0] } else { [r, g, b, 255] })
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        DynamicImage::from(image).write_to(&mut png, ImageFormat::Png).unwrap();
+        // Bytes after its end, up to more than what can be sent.
+        let mut png = png.into_inner();
+        png.resize(png.len().max(images::MAX_SIZE + 1), 0);
+        let sent = read(Source::Png(png)).unwrap();
+        assert_eq!(sent.image.media_type(), "image/jpeg");
+        assert!(sent.image.bytes().len() <= images::MAX_SIZE);
+        let seen = pixels(sent.image.bytes()).unwrap().into_rgb8();
+        assert_eq!(seen.dimensions(), (1600, 1000));
+        assert!(seen.get_pixel(20, 500).0.iter().all(|tone| *tone > 240));
+    }
+
+    #[test]
+    fn one_that_fits_is_sent_as_it_is() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(30, 20).write_to(&mut png, ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let sent = read(Source::Png(png.clone())).unwrap();
+        assert_eq!((sent.image.media_type(), sent.image.bytes()), ("image/png", &png[..]));
+        assert_eq!(sent.picture.size, Size::new(30.0, 20.0));
+    }
 }

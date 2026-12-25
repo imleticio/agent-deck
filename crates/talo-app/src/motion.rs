@@ -427,7 +427,7 @@ fn scaled(renderer: &mut Renderer, center: Point, size: f32, draw: impl FnOnce(&
     });
 }
 
-/// It is only drawn: it gets no events.
+/// It gets events as what is in it.
 struct Entrance<'a, Message> {
     content: Element<'a, Message>,
     style: container::Style,
@@ -497,12 +497,12 @@ impl<Message> Widget<Message, Theme, Renderer> for Entrance<'_, Message> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        _: Layout<'_>,
-        _: mouse::Cursor,
-        _: &Renderer,
-        _: &mut dyn Clipboard,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
-        _: &Rectangle,
+        viewport: &Rectangle,
     ) {
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             let passed = since(self.start, *now);
@@ -511,6 +511,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Entrance<'_, Message> {
                 shell.request_redraw_at(*now + SHORT_FRAME);
             }
         }
+        let content = self.content.as_widget_mut();
+        let tree = &mut tree.children[0];
+        content.update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let content = self.content.as_widget();
+        content.mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
 
     fn draw(

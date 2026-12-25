@@ -12,7 +12,7 @@ use talo_core::agents::claude::ClaudeAdapter;
 use talo_core::agents::opencode::OpenCodeAdapter;
 use talo_core::database::Database;
 use talo_core::services::agent::AgentService;
-use talo_core::services::images::{Image, MAX_SIZE};
+use talo_core::services::images::{Image, MAX_FILE, MAX_SIZE, read_file};
 use talo_core::services::persistence;
 use tempfile::{TempDir, tempdir};
 
@@ -157,10 +157,14 @@ fn ca6_only_the_four_formats_up_to_5_mb() {
 
     let dir = tempdir().unwrap();
     let path = dir.path().join("grande.png");
+    std::fs::write(&path, &large).unwrap();
+    // Whoever reads it makes it smaller.
+    assert_eq!(read_file(&path).unwrap(), ("grande.png".to_owned(), large.clone()));
+    large.resize(MAX_FILE + 1, 0);
     std::fs::write(&path, large).unwrap();
-    let read = Image::read(&path).unwrap_err().to_string();
-    assert_eq!(read, "grande.png is larger than 5 MB.");
-    let gone = Image::read(&dir.path().join("gone.png")).unwrap_err();
+    let read = read_file(&path).unwrap_err().to_string();
+    assert_eq!(read, "grande.png is larger than 50 MB.");
+    let gone = read_file(&dir.path().join("gone.png")).unwrap_err();
     assert_eq!(gone.to_string(), "Could not read gone.png.");
 }
 

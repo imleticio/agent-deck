@@ -14,8 +14,10 @@ use crate::errors::{AppError, AppResult};
 
 /// How many images a message may have.
 pub const MAX_IMAGES: usize = 10;
-/// How many bytes an image may have.
+/// How many bytes an image may have to be sent.
 pub const MAX_SIZE: usize = 5 * 1024 * 1024;
+/// How many a file may have to be read.
+pub const MAX_FILE: usize = 50 * 1024 * 1024;
 pub const UNSUPPORTED: &str = "This model does not support images.";
 pub const INVALID: &str = "Only PNG, JPEG, GIF and WebP images can be attached.";
 
@@ -55,21 +57,6 @@ impl Image {
         })
     }
 
-    /// Reads the image in `path`, and never more of it than an image may have.
-    pub fn read(path: &Path) -> AppResult<Self> {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        extension(&name)?;
-        // Opening a pipe would wait for ever.
-        if !path.is_file() {
-            return Err(AppError::new("validation", format!("Could not read {name}.")));
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(path)
-            .and_then(|file| file.take(MAX_SIZE as u64 + 1).read_to_end(&mut bytes))
-            .map_err(|_| AppError::new("validation", format!("Could not read {name}.")))?;
-        Self::new(&name, bytes)
-    }
-
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -82,6 +69,28 @@ impl Image {
             _ => "image/jpeg",
         }
     }
+}
+
+/// The name and the bytes of the image in `path`, which may have to be made smaller to be sent.
+pub fn read_file(path: &Path) -> AppResult<(String, Vec<u8>)> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let extension = extension(&name)?;
+    let unread = || AppError::new("validation", format!("Could not read {name}."));
+    // Opening a pipe would wait for ever.
+    if !path.is_file() {
+        return Err(unread());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| unread())?;
+    if bytes.len() > MAX_FILE {
+        return Err(AppError::new("validation", format!("{name} is larger than 50 MB.")));
+    }
+    if !valid_image(extension, &bytes) {
+        return Err(invalid());
+    }
+    Ok((name.into_owned(), bytes))
 }
 
 fn invalid() -> AppError {

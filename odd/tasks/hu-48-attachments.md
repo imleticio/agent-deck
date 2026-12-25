@@ -6,11 +6,13 @@ Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`. No push, PR o
 ## Specs
 
 - **S1** CA5 to CA8 of the issue (images). First: it is what the user asked for.
+- **S3** (L6, over CA6 and CA7) An image over 5 MB is made to fit. In a thread the images are whole, over the bubble, as in T3 Code. A click makes one large.
 - **S2** CA1 to CA4 and the `@` part of CA8 (files).
 
 ## Tasks
 
 - T1 (S1) images: core, message field, bubble. Inline. Done: see its commit.
+- T3 (S3) compression, look and viewer. Inline. Done: see its commit.
 - T2 (S2) files with `@`. Inline.
 
 ## Log
@@ -22,3 +24,5 @@ Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`. No push, PR o
 - L3 (2026-12-25) T1 done. `cargo test -p talo-core -p talo-app`: all pass. Not checked by hand in the app.
 - L4 (2026-12-25) `origin/main` (19139a0, the side panel) merged here. The side chat shares the field's view: it does not attach pasted images. A file dropped with the panel over the chat uncovers it. `cargo test --workspace`: 1026 pass, 7 ignored, 1 failed (`s11_the_card_comes_out...`, it does not wait for the changes to be read; alone it passes 3 of 3). Clippy is clean.
 - **L5** (2026-12-25, the user, verbatim): "dale", to installing it on this Mac.
+- **L6** (2026-12-25, the user, verbatim, the last with an image of T3 Code): "no me deja subir la captura dice que tiene un pero de 5mb y solo hice una captura del escritorio"; "no me gusta como se ve cuando se madnan las fotos, lo mismo que si le doy a la foto no se hace grande"; "quiero algo mas como se ve en t3code". Their first image got to the real Claude, which described it.
+- L7 (2026-12-25) T3 done. `cargo test --workspace` passes whole. Seen drawn by the headless renderer: the field, the message and the viewer.
