@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::agents::claude::ClaudeAdapter;
 use crate::agents::opencode::{self, OpenCodeAdapter};
 use crate::agents::{AgentAdapter, AgentModelChoice, PermissionLevel};
-use crate::database::Database;
+use crate::database::{Database, ProjectScript};
 use crate::errors::{AppError, AppResult};
 use crate::git;
 use crate::models::{
@@ -160,6 +160,38 @@ impl Core {
     pub async fn delete_project(&self, project_id: String) -> AppResult<()> {
         self.run(move |db| persistence::delete_project(&db, project_id))
             .await
+    }
+
+    /// The commands that a project offers, in the order they were added.
+    pub async fn project_scripts(&self, project_id: String) -> AppResult<Vec<ProjectScript>> {
+        self.run(move |db| db.list_scripts(&project_id)).await
+    }
+
+    pub async fn add_project_script(
+        &self,
+        project_id: String,
+        name: String,
+        command: String,
+    ) -> AppResult<()> {
+        self.run(move |db| db.add_script(&project_id, &name, &command)).await
+    }
+
+    pub async fn change_project_script(
+        &self,
+        script_id: String,
+        name: String,
+        command: String,
+    ) -> AppResult<()> {
+        self.run(move |db| db.change_script(&script_id, &name, &command)).await
+    }
+
+    pub async fn delete_project_script(&self, script_id: String) -> AppResult<()> {
+        self.run(move |db| db.delete_script(&script_id)).await
+    }
+
+    /// The threads of `folder` are on `branch` from now on.
+    pub async fn move_to_branch(&self, folder: String, branch: String) -> AppResult<()> {
+        self.run(move |db| db.move_to_branch(&folder, &branch)).await
     }
 
     /// Creates a conversation. With `repository_path`, the repository root and current branch

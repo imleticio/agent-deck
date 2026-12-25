@@ -1,4 +1,5 @@
 mod projects;
+mod scripts;
 mod turns;
 
 use std::fs;
@@ -20,6 +21,7 @@ use crate::models::{
     RunResult,
 };
 
+pub use scripts::ProjectScript;
 pub(crate) use turns::{StoredTurn, TurnChanges, TurnRow};
 
 #[derive(Debug, Clone, serde::Serialize)]
