@@ -310,6 +310,9 @@ pub struct PromptAttachments {
     pub instructions: Vec<String>,
     /// What this message's run may do without asking, to its end.
     pub permission: PermissionLevel,
+    /// It is of a side conversation: it changes no file without asking, whatever the settings of its
+    /// agent allow.
+    pub side: bool,
 }
 
 impl Default for PromptAttachments {
@@ -320,6 +323,7 @@ impl Default for PromptAttachments {
             files: Vec::new(),
             instructions: Vec::new(),
             permission: PermissionLevel::AskFirst,
+            side: false,
         }
     }
 }
@@ -349,6 +353,18 @@ pub trait AgentAdapter: Send + Sync {
     async fn skills(&self, directory: Option<&str>) -> AppResult<Vec<AgentSkill>>;
     async fn files(&self, directory: &str, query: &str) -> AppResult<Vec<String>>;
     async fn create_session(&self, title: &str) -> AppResult<String>;
+    /// Whether [`AgentAdapter::fork_session`] works.
+    fn forks(&self) -> bool {
+        false
+    }
+    /// A new session that knows what was said in session `id`, which stays as it is, also while it
+    /// runs.
+    async fn fork_session(&self, _id: &str) -> AppResult<String> {
+        Err(AppError::new(
+            "unsupported",
+            format!("{} cannot copy a session", self.name()),
+        ))
+    }
     async fn get_session(&self, id: &str) -> AppResult<String>;
     async fn send_message(
         &self,

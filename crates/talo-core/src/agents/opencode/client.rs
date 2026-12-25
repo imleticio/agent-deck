@@ -98,6 +98,18 @@ impl OpenCodeClient {
         valid_id(session.id)
     }
 
+    /// A new session with the messages of `id`.
+    pub async fn fork_session(&self, id: &str) -> AppResult<String> {
+        let id = valid_id(id.to_owned())?;
+        let session: Session = self
+            .json(
+                self.request(reqwest::Method::POST, &format!("/session/{id}/fork"))
+                    .json(&json!({})),
+            )
+            .await?;
+        valid_id(session.id)
+    }
+
     pub async fn get_session(&self, id: &str) -> AppResult<String> {
         let session: Session = self
             .json(self.request(
@@ -177,6 +189,10 @@ impl OpenCodeClient {
             );
         }
         let mut payload = json!({"parts": parts});
+        if attachments.side {
+            // Nobody could approve them here.
+            payload["tools"] = json!({"bash": false, "edit": false, "patch": false, "write": false});
+        }
         if let Some(model) = model {
             payload["model"] = json!({"providerID": model.provider_id, "modelID": model.model_id});
             if let Some(variant) = &model.variant {

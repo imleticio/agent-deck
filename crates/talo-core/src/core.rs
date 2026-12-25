@@ -205,6 +205,24 @@ impl Core {
         .await
     }
 
+    /// A conversation beside `thread_id`: its first message starts from everything said in the thread,
+    /// and nothing of it changes the thread. It is in no list, always asks before changing something,
+    /// and is gone when it is ended ([`Core::end_side_conversation`]), its thread deleted or the app
+    /// started again.
+    pub async fn create_side_conversation(&self, thread_id: String) -> AppResult<Conversation> {
+        self.run(move |db| persistence::create_side_conversation(&db, thread_id))
+            .await
+    }
+
+    /// Stops what it does, if anything, and deletes it.
+    pub async fn end_side_conversation(&self, conversation_id: String) -> AppResult<()> {
+        let agents = self.agents.clone();
+        tokio::spawn(async move { agents.end_side_conversation(conversation_id).await })
+            .await
+            .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
+    }
+
+    /// Only the threads: not the conversations beside them.
     pub async fn list_conversations(
         &self,
         project_id: Option<String>,
