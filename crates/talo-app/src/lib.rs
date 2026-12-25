@@ -72,6 +72,7 @@ mod split;
 pub mod styles;
 mod tail;
 pub mod title_bar;
+pub mod web_view;
 
 use icons::{Icon, icon};
 use reading::{CopyKey, block_code, copy_button};
@@ -883,6 +884,9 @@ impl App {
             if self.details_visible() {
                 task = Task::batch([task, self.details_shown()]);
             }
+        }
+        if let Some(pages) = self.follow_pages() {
+            task = Task::batch([task, pages]);
         }
         quit::set_busy(self.is_busy());
         let mut more = self.request_haze();
@@ -2062,6 +2066,10 @@ impl App {
         }
         if self.launcher_shown() {
             subscriptions.push(iced::event::listen_with(side_panel::launcher_key));
+        }
+        subscriptions.push(Subscription::run(web_view::told));
+        if self.shown_browser().is_some() {
+            subscriptions.push(iced::event::listen_with(side_panel::browser::browser_key));
         }
         if self.title_field().is_some() {
             subscriptions.push(iced::event::listen_with(rename::title_key));
