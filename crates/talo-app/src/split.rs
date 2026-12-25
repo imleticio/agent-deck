@@ -46,20 +46,20 @@ pub(crate) fn split<'a, Message: 'a>(
 
 /// A width on its way to another one.
 #[derive(Debug, Clone, Copy)]
-struct Slide {
+pub(crate) struct Slide {
     to: f32,
-    now: f32,
+    pub(crate) now: f32,
     from: f32,
     begins: bool,
     start: Option<Instant>,
 }
 
 impl Slide {
-    fn at(width: f32) -> Self {
+    pub(crate) fn at(width: f32) -> Self {
         Self { to: width, now: width, from: width, begins: false, start: None }
     }
 
-    fn turn(&mut self, to: f32, moves: bool) {
+    pub(crate) fn turn(&mut self, to: f32, moves: bool) {
         if !moves {
             // Also what was on its way.
             *self = Self::at(to);
@@ -68,8 +68,13 @@ impl Slide {
         }
     }
 
+    /// It is where it goes.
+    pub(crate) fn is_still(&self) -> bool {
+        !self.begins && self.start.is_none()
+    }
+
     /// Goes on to `now`; whether it changed.
-    fn advance(&mut self, now: Instant) -> bool {
+    pub(crate) fn advance(&mut self, now: Instant) -> bool {
         if std::mem::take(&mut self.begins) {
             self.start = Some(now);
         }

@@ -3,9 +3,11 @@
 //! Extracted from Talo's original desktop shell so a native UI can call it directly.
 
 pub mod agents;
+pub mod computer;
 pub mod data_dir;
 pub mod database;
 pub mod diff;
+pub mod editors;
 pub mod errors;
 pub mod files;
 pub mod git;

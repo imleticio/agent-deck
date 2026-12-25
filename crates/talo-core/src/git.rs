@@ -349,6 +349,35 @@ pub async fn git_switch_branch(path: String, branch: String) -> Result<Repositor
         .map_err(|error| error.to_string())?
 }
 
+/// Creates `branch` where the folder is, or where it is in origin, which it follows then, and switches
+/// to it. As the rest, it loses no changes: git refuses.
+pub async fn git_new_branch(
+    path: String,
+    branch: String,
+    of_origin: bool,
+) -> Result<Repository, String> {
+    tokio::task::spawn_blocking(move || new_branch(&path, &branch, of_origin))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn new_branch(path: &str, branch: &str, of_origin: bool) -> Result<Repository, String> {
+    let current = repository(path)?;
+    // Not an option, nor `@{-1}`.
+    if branch.starts_with('-')
+        || git(&current.path, &["check-ref-format", &format!("refs/heads/{branch}")]).is_err()
+    {
+        return Err(format!("'{branch}' is not a valid branch name."));
+    }
+    let origin = format!("refs/remotes/origin/{branch}");
+    let mut args = vec!["switch", "--no-guess", "-c", branch];
+    if of_origin {
+        args.extend(["--track", &origin]);
+    }
+    git(&current.path, &args)?;
+    repository(&current.path)
+}
+
 fn switch_branch(path: &str, branch: &str) -> Result<Repository, String> {
     let current = repository(path)?;
     if !current.branches.iter().any(|name| name == branch) {

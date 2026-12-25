@@ -96,6 +96,52 @@ pub async fn changes(folder: &Path) -> AppResult<usize> {
     Ok(parse_status(&git(folder, &ask, LIMIT).await?)?.len())
 }
 
+/// A branch of the repository itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    /// The worktree it is checked out in.
+    pub checkout: Option<PathBuf>,
+}
+
+/// The branches of a repository, the last one with a commit first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Branches {
+    pub local: Vec<Branch>,
+    /// Those of origin that are not here, as they were when it was last asked, without `origin/`.
+    pub origin: Vec<String>,
+}
+
+/// The branches of the repository that `folder` is in.
+pub async fn branches(folder: &Path) -> AppResult<Branches> {
+    const LOCAL: &str = "refs/heads/";
+    const ORIGIN: &str = "refs/remotes/origin/";
+    let ask = [
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname)%09%(symref)%09%(worktreepath)",
+        LOCAL,
+        ORIGIN,
+    ];
+    let list = git(folder, &ask, LIMIT).await?;
+    let mut branches = Branches::default();
+    for line in list.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(name), Some(symbolic)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let checkout = parts.next().filter(|path| !path.is_empty()).map(PathBuf::from);
+        if let Some(name) = name.strip_prefix(LOCAL) {
+            branches.local.push(Branch { name: name.to_owned(), checkout });
+        } else if let Some(name) = name.strip_prefix(ORIGIN).filter(|_| symbolic.is_empty()) {
+            branches.origin.push(name.to_owned());
+        }
+    }
+    let Branches { local, origin } = &mut branches;
+    origin.retain(|name| !local.iter().any(|branch| branch.name == *name));
+    Ok(branches)
+}
+
 /// Lets `time` pass, for who looks again and again.
 pub async fn pause(time: Duration) {
     tokio::time::sleep(time).await;

@@ -795,3 +795,39 @@ pub fn segment(p: &'static Palette, active: bool) -> impl Fn(&Theme, button::Sta
         }
     }
 }
+
+/// A card over the messages: `card`, with a soft shadow.
+pub fn floating_card(p: &Palette) -> container::Style {
+    container::Style {
+        text_color: Some(p.foreground),
+        background: Some(p.card.into()),
+        border: border::rounded(RADIUS_XL).width(1).color(over(p.card, p.border)),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+            offset: iced::Vector::new(0.0, 6.0),
+            blur_radius: 20.0,
+        },
+        snap: true,
+    }
+}
+
+/// A row of a [`floating_card`], also with its menu `open`; `muted-foreground` when it cannot be pressed.
+pub fn card_row(p: &'static Palette, open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let wash = match status {
+            button::Status::Pressed => Some(over(p.card, mix(p.accent, p.foreground, 0.05))),
+            button::Status::Hovered => Some(over(p.card, p.accent)),
+            _ => open.then(|| over(p.card, p.accent)),
+        };
+        button::Style {
+            background: wash.map(Background::Color),
+            text_color: match status {
+                button::Status::Disabled => p.muted_foreground,
+                _ => p.foreground,
+            },
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}

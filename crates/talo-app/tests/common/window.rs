@@ -210,7 +210,16 @@ impl Window {
                         let task = self.app.update(message);
                         self.running.extend(iced_runtime::task::into_stream(task));
                     }
-                    Ok(Some(Action::Widget(mut operation))) => self.operate(&mut *operation),
+                    Ok(Some(Action::Widget(operation))) => {
+                        let mut next = Some(operation);
+                        while let Some(mut operation) = next.take() {
+                            self.operate(&mut *operation);
+                            // What it found is told, and may ask for another one.
+                            if let Outcome::Chain(chained) = operation.finish() {
+                                next = Some(chained);
+                            }
+                        }
+                    }
                     Ok(Some(Action::Clipboard(clipboard::Action::Write { contents, .. }))) => {
                         self.copied.push(contents);
                     }

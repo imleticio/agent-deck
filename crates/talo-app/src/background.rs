@@ -68,8 +68,8 @@ impl fmt::Display for Scope {
 
 /// The preferences as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity", "haze",
 /// "translucentWindow", "sidebarWidth", "sidebarVisible"}`, `"lastModels"` if there is one, and
-/// `"permissionLevel"`, `"byProject"`, `"panelWidth"` and `"detailsVisible"` if they are not the ones at
-/// first.
+/// `"permissionLevel"`, `"byProject"`, `"panelWidth"`, `"detailsVisible"` and `"editor"` if they
+/// are not the ones at first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
     /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
@@ -99,6 +99,8 @@ pub struct Preference {
     pub panel_width: u16,
     /// The card with the details of the thread is shown over the chat.
     pub details_visible: bool,
+    /// The editor that a folder was last opened in, by its id; `None`: the first one that is found.
+    pub editor: Option<String>,
 }
 
 impl Default for Preference {
@@ -117,6 +119,7 @@ impl Default for Preference {
             by_project: true,
             panel_width: PANEL_WIDTH,
             details_visible: false,
+            editor: None,
         }
     }
 }
@@ -209,6 +212,7 @@ pub fn load(data_dir: &Path) -> Preference {
             // As the sidebar's.
             .map_or(defaults.panel_width, |width| (width.round() as u16).max(PANEL_MIN)),
         details_visible: flag("detailsVisible"),
+        editor: stored.get("editor").and_then(Value::as_str).map(str::to_owned),
     }
 }
 
@@ -243,6 +247,9 @@ pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
     }
     if preference.details_visible {
         json.push_str(r#","detailsVisible":true"#);
+    }
+    if let Some(editor) = &preference.editor {
+        json.push_str(&format!(r#","editor":{}"#, Value::from(editor.as_str())));
     }
     json.push('}');
     let temporary = data_dir.join(format!("{FILE}.tmp"));
