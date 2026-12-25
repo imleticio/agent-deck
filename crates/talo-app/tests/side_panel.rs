@@ -290,3 +290,38 @@ async fn s1_the_details_button_is_remembered() {
     let saved = fs::read_to_string(data.path().join("preferences.json")).unwrap();
     assert!(saved.contains(r#""detailsVisible":true"#), "{saved}");
 }
+
+/// S12: the terminal under the messages also opens and closes with motion.
+#[tokio::test]
+async fn s12_the_terminal_under_the_messages_unfolds_and_folds() {
+    let (data, repo) = (tempdir().unwrap(), repo());
+    let (mut window, ..) = two_threads(data.path(), repo.path()).await;
+    rest(&mut window).await;
+    let over = |window: &mut Window| window.visible(id("place")).expect("it is over the field").y;
+    let low = over(&mut window);
+
+    for opens in [true, false] {
+        let before = over(&mut window);
+        // The shell may take a while to start.
+        drop(window.app.update(Message::ToggleTerminal));
+        assert!(window.moves());
+        let start = std::time::Instant::now();
+        window.next_frame(start + Duration::from_millis(120));
+        let middle = over(&mut window);
+        window.next_frame(start + Duration::from_secs(1));
+        let after = over(&mut window);
+        if opens {
+            assert!(before > middle && middle > after, "{before} {middle} {after}");
+            assert!(low - after > 280.0, "it is whole");
+        } else {
+            assert!(before < middle && middle < after, "{before} {middle} {after}");
+            assert_eq!(after, low);
+        }
+    }
+
+    let less = Message::ByProject(talo_app::by_project::Event::LessMotion(true));
+    drop(window.app.update(less));
+    drop(window.app.update(Message::ToggleTerminal));
+    window.next_frame(std::time::Instant::now());
+    assert!(low - over(&mut window) > 280.0, "at once");
+}

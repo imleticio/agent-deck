@@ -2435,15 +2435,12 @@ impl App {
                 })
                 .height(Fill)
         ];
-        let mut dialog = None;
-        if let Some(session) = self
-            .selected()
-            .filter(|_| {
-                self.terminal_visible && self.error.is_none() && self.screen == Screen::Chat
-            })
-            .and_then(|id| self.terminals.get(id))
-        {
-            dialog = paste_dialog::view(p, session);
+        // The terminal under it: always there, so that it can also fold.
+        let chat = self.error.is_none() && self.screen == Screen::Chat;
+        let shown = chat && self.terminal_visible;
+        let session = self.selected().and_then(|id| self.terminals.get(id));
+        let dialog = session.filter(|_| shown).and_then(|session| paste_dialog::view(p, session));
+        let terminal = session.map_or_else(|| column![], |session| {
             let mut terminal = column![].spacing(6);
             if session.is_closed() {
                 terminal = terminal.push(text(TERMINAL_CLOSED).size(12).color(p.muted_foreground));
@@ -2453,13 +2450,16 @@ impl App {
                     .height(280)
                     .width(Fill),
             );
-            panel = panel
-                .push(
-                    rule::horizontal(1)
-                        .style(styles::divider(styles::over(p.background, p.border))),
-                )
-                .push(container(terminal).padding([12, 18]));
-        }
+            column![
+                rule::horizontal(1).style(styles::divider(styles::over(p.background, p.border))),
+                container(terminal).padding([12, 18]),
+            ]
+        });
+        panel = panel.push(motion::unfold(
+            terminal,
+            shown && session.is_some(),
+            chat && self.moves(),
+        ));
         paste_dialog::over(panel.into(), dialog)
     }
 
