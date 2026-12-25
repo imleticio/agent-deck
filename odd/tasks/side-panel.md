@@ -19,6 +19,7 @@ Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`; whole suite `
 - **S12 Motion.** Everything opens, closes and changes with motion, stops with Reduce Motion or when the window cannot be seen, and nothing jumps.
 - **S13 Subagents** (issue #76, CA1 to CA10). As in the user's third image: a tab of the panel for a subagent or a workflow of the thread, with its state, how long it has worked and a stop button; for a workflow, its phases and its agents, each with its state and time; and inside one of them, what it says and does, live. Opened from its row in the thread.
 - **S14 Branch and repository over the message field.** As in the user's fourth image, a row right over the message field, as wide as it: at the left the branch icon, the branch and a chevron, which opens the branch menu of S11; at the right GitHub's mark and the name of the repository. "que la rama este del leado izquierdo y no en el medio y en lado derecho este el logo de github con el nombre del repo". It takes the place of the block in the middle of the new thread, and of the path and branch by the title of a thread.
+- **S15 Accent without violet** (L9). "no me gusta eso que está violeta, por que cuando pongo un fondo con una imagen, no se ve buen el color violeta es raro". The accent has no hue in either palette; links in replies are blue; the name of the project in a new thread is underlined.
 
 Assumptions (not said by the user): the keys above are the image's; the chevron of Browser lists local servers; the side chat forks the agent's session; a new worktree from the card is issue #8, and several terminals at the bottom issue #46.
 
@@ -26,13 +27,14 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 
 - T1 (S1, S2, S3, S6, S12) shell of the panel, launcher, terminal tabs, motion, preferences. Inline. Done: see the commit of the panel's shell.
 - T2 (S4) diff. Delegated: parallel units with their own files. Done, merged in d5e225b.
-- T3 (S5) files. Delegated, idem.
-- T4 (S7) browser. Delegated, idem.
+- T3 (S5) files. Delegated, idem. Done, merged in 5262010.
+- T4 (S7) browser. Delegated, idem. Done, merged in 48861e7.
 - T5 (S8, S9) pull request and linked items. Delegated, idem. Done, merged in 9d7a8ca.
-- T6 (S10) side chat. Delegated, idem.
-- T7 (S11) details card. Delegated, idem.
+- T6 (S10) side chat. Delegated, idem. Done, merged in a1a0433.
+- T7 (S11) details card. Delegated, idem. Done, merged in 472a034.
 - T9 (S13) subagents. After T6 is merged: both change the Claude adapter.
-- T10 (S14) row over the message field. Inline, after T7 is merged: it uses its branch menu.
+- T10 (S14) row over the message field. Inline, after T7 is merged: it uses its branch menu. Done, 5852019.
+- T11 (S15) accent. Inline. Done, c965572.
 - T8 (all) integration, whole suite, review, README.
 
 ## Log
@@ -45,3 +47,5 @@ Assumptions (not said by the user): the keys above are the image's; the chevron 
 - **L6** (2026-12-25, the user, verbatim): "crea la hu". Issue #76 created; its three open questions are answered with recorded traffic before T9 starts.
 - **L7** (2026-12-25, the user, verbatim, with an image of that row: `feat/github` with a chevron at the left, GitHub's mark and `Talo` at the right): "por que en estos cambios quiero que vayan tambien esto [image] que la rama este del leado izquierdo y no en el medio y en lado derecho este el logo de github con el nombre del repo". Assumptions: the name is that of the `origin` remote on GitHub, and that of the folder, with its icon, when there is none; in the new thread the repository can still be chosen and removed; the folder's path is seen by resting the pointer on the name.
 - L8 (2026-12-25) T2 and T5 merged: their tests pass together (talo-core 49, talo-app 60). The whole suite and the review wait for the rest.
+- **L9** (2026-12-25, the user, verbatim): "Sabes que no me gusta eso que está violeta, por que cuando pongo un fondo con una imagen, no se ve buen el color violeta es raro". Assumption: it is the accent, not the state color of a question nor of a merged pull request, which stay.
+- L10 (2026-12-25) T3, T4, T6, T7, T10 and T11 done. Also: the bottom terminal opens and closes with motion (f8ebe40), `lsof` and `scutil` are found without `/usr/sbin` in the search path (ba9267f), READMEs.

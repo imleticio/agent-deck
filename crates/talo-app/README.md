@@ -183,8 +183,13 @@ black, almost black on white) that suits any background picture.
   shows if it starts with the question open. Another error is `Could not delete the thread: <error>`,
   and the thread stays.
 - **Layout** (#26): flat. The chat (or Settings) fills everything right of the sidebar, after a 1 px
-  line. The 52 px top bar has the chat's title, repo and branch, shares its row with the macOS
-  window buttons, and moves the window (a double click zooms it).
+  line. The 52 px top bar has the thread's title and the buttons of the details card, the terminal and
+  the side panel, shares its row with the macOS window buttons, and moves the window (a double click
+  zooms it).
+- <a id="over-the-field"></a>**Over the message field**: at the left, the branch of the thread's folder,
+  which opens the menu of branches of the [details card](#details-card); at the right, the name of its
+  repository's main checkout, with GitHub's mark if `origin` is there, and its path in the tooltip. Both
+  are read from the folder, without the network.
 - **Glass** (macOS, dark palette): off by default. With `Translucent window` on in Settings, the
   window opens transparent over an `NSVisualEffectView` and the sidebar is black at 85 %, so the
   blurred desktop shows through it. With "Reducir transparencia" on (read at launch), in the light
@@ -296,8 +301,8 @@ black, almost black on white) that suits any background picture.
 - **New thread** ([#18](https://github.com/imleticio/agent-deck/issues/18), #27): the `New thread`
   row, the `+` of a project or Cmd+N open an empty thread, as does starting the app: `What do you want to work on?` and
   `Choose repository` over the message field, or with a repo `What do you want to work on in api?`,
-  whose name opens the projects (without any, the folder picker), and below it `~/dev/api · main`,
-  `Current checkout` and `×`, which removes it. With projects, the name is the project's, `Choose project` is next to
+  whose name opens the projects (without any, the folder picker). Its branch and its repository are
+  [over the message field](#over-the-field), with `×`, which removes it. With projects, the name is the project's, `Choose project` is next to
   `Choose repository`, and the thread starts in the folder of the one chosen.
   An untouched one proposes the project of the filter or the selected one, else the repo of the most
   recently updated thread that has one
@@ -377,8 +382,78 @@ black, almost black on white) that suits any background picture.
   `Interrupted` with its text; a message its agent had not taken yet is kept too. If the last agent
   ends while it asks, the app closes, unless it failed and gave its message back. A pending
   preference (a slider not released, or a write running) is written before the exit.
+- <a id="details-card"></a>**Details card.** The first button at the right of the bar shows a card over the thread with where it works:
+  this computer, its checkout, the editor to open the folder in, the scripts of its project, its branch and
+  what changed. It is remembered, and hides while the thread has less than 560 px, unless it is asked for
+  there. Another checkout starts a new thread in it; a new thread just moves. The editors are the ones
+  installed, with their own icons, and the last one chosen is kept in `preferences.json` (`"editor"`). A
+  script has a name and a command, is kept with its project, and runs in a terminal of the side panel. The
+  branch menu searches the local branches and those only in origin, and creates one if none is found. It never
+  forces nor stashes: if git refuses, its reason is shown, and the branch cannot be changed while an agent
+  works in that folder. What changed opens the diff. The code is in `src/details/`; its tests, in
+  `tests/details.rs`, use fake `open` and `scutil` programs.
+- <a id="side-panel"></a>**Side panel**. The last button of the bar, or `Cmd+Option+B`, opens a panel at the right of the thread, 540
+  px wide at first; its edge drags it, and it can cover the thread, as it does in a window without room for
+  both. Each thread has its own tabs, which are there until the app closes. Without any, `Open a view` lists
+  what can be opened: `Browser`, `Files`, `Terminal`, `Diff`, `Pull request`, `Linked items` and `Side chat`;
+  the `+` after the tabs opens the same list. What cannot be opened is dimmed and says why. The shell of the
+  panel is `src/side_panel/mod.rs`, and each view has a file beside it.
+  - **Diff.** The Diff view of the side panel (`Cmd+D`) shows what changed in the thread's folder:
+    `Uncommitted` (the index, the rest and the new files, against `HEAD`), `Branch` (its commits since it left
+    the default branch of `origin`) or `All changes` (both together). The files go one under another, each
+    with its letter, its path and its lines added and removed; a click on a heading folds its file, and the
+    heading stays at the top while its lines are read. `N files` lists them to go to one. It is read again
+    when a run ends, when the window gets the focus and with `Refresh`, and it keeps the scope, the place and
+    what is folded. Binary files are not shown, a file with more than 1,500 lines waits for `Show diff`, and
+    one whose diff is over 1 MB is only counted. Git is only asked: the index is not written, nothing goes to
+    the network, and nothing that the repository configures is run but the filters of its files. The reading
+    is in `talo-core/src/diff.rs`; the view is `src/side_panel/diff.rs`, over `src/code_view.rs`, which draws
+    only the lines on screen.
+  - **Files** (`side_panel/files.rs`) shows the files of the thread's folder as a tree: those that git tracks
+    and the new ones that are not ignored, or all of them if the folder is not in a repository. The field at
+    the top searches in their paths as you type, with words in any order or only some of their letters, the
+    best first. The arrows move over the lines, Enter opens one and Esc clears the search. A file opens over
+    the tree, or beside it when the panel is 760 px wide or more, with line numbers and the colors of its
+    language. From its heading you can copy its path or its contents, or reveal it in the Finder. Files over 1
+    MB, binary ones and links that go out of the folder are not shown, and it says why. The list and the open
+    file are read again when the agent ends or the window comes back to the front, without losing the open
+    folders, the search or the scroll. Only the lines on screen are laid out, and at most 100,000 files are
+    listed.
+  - **Browser.** A browser tab of the side panel shows a real web page, drawn by the WebKit of macOS, so Talo
+    does not carry a browser of its own. Write an address, or some words to search for them on DuckDuckGo;
+    `localhost`, IP addresses and `.local` names open with http, the others with https. A new tab lists the
+    servers that are listening on this computer, and so does the arrow beside Browser in the launcher: Talo
+    reads them with `lsof` and connects to none until you choose it. The bar goes back and forward, reloads or
+    stops, and opens the page in your default browser; with the keyboard in a page, the shortcuts of Talo
+    still work. Logins are kept between runs, apart from those of your browser. A page that cannot be loaded
+    says why and can be tried again. Pages cannot use the camera or the microphone, download files, choose
+    files to upload, or open other apps. The page is a native view above the window, so it is hidden while a
+    menu or a dialog is open and while the panel slides. `cargo run -p talo-app --example web_view` checks the
+    real WebKit, without a visible window and without the network.
+  - **Pull request** and **Linked items**. The side panel shows the pull request of the thread's branch, read
+    with the `gh` program and its own sign-in: its state, the checks (those that failed first, those that
+    passed folded), the reviews, the description and the last comments. It is read again when it is shown and,
+    while checks run and the window has the focus, every 20 seconds; what was there stays until the new answer
+    comes. Images in those texts are not loaded, and links open in the browser. Without a pull request there
+    is a form, filled in with the last commit and the repository's template or the subjects of the commits.
+    `Create pull request` asks first and says what it will publish; only then is the branch pushed, if origin
+    lacks commits of it and never by force, and the pull request opened. Talo does not merge or close pull
+    requests. `Linked items` keeps issues and pull requests with the thread: paste a link, `owner/repo#12`, or
+    `#12` for the thread's own repository, and each one shows its title and state. They are stored in the
+    database and go with the thread when it is deleted.
+  - **Side chat** (`side_panel/side_chat.rs`, S10). A second conversation in a tab of the side panel, beside
+    the open thread. Its agent session is a fork of the thread's, so it knows everything said there up to its
+    first message, and it changes nothing in the thread: not its messages, its session, its unseen mark nor
+    its place in the sidebar. It has the thread's folder, branch, model and effort, and always asks before it
+    changes a file. The row is dimmed until the thread has an agent session to start from. Its messages,
+    activity, requests and message field are drawn by the same functions as the thread's; each conversation
+    has its own `Reading` (scroll and copied marks). `Send to the thread` under a reply adds its text to the
+    thread's message field, without sending it. There is one per thread: it goes on while other threads are
+    open, counts as a working agent when the window closes, and closing its tab stops and deletes it. Those
+    left by a quit are deleted at the next start. In the database it is a conversation with `side_of`, which
+    no list of threads returns.
 - **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
-  `$HOME`). Each conversation keeps its own shell while the app runs, also when you switch to
+  `$HOME`), which unfolds and folds. More of them fit in tabs of the [side panel](#side-panel). Each conversation keeps its own shell while the app runs, also when you switch to
   another one. If the shell exits, Cmd+J twice starts a new one. Text is selected with the mouse and
   copied and pasted with Cmd+C and Cmd+V
   ([#45](https://github.com/imleticio/agent-deck/issues/45)); programs that ask for the mouse get it,
@@ -396,6 +471,8 @@ black, almost black on white) that suits any background picture.
 | Cmd+N | anywhere | new thread (like the `New thread` row) |
 | Cmd+O | anywhere | adds a project |
 | Cmd+J | anywhere | shows or hides the terminal |
+| Cmd+D | a thread or a new one | shows the diff in the side panel, or closes the panel if the diff is what it shows |
+| Cmd+Option+B | a thread or a new one | shows or hides the side panel |
 | Cmd+B | anywhere | hides or shows the sidebar |
 | Cmd+, | anywhere | opens or closes Settings |
 | Cmd+Shift+S | an open thread (not a focused terminal) | settles it |
@@ -435,6 +512,9 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - With OpenCode, the repo folder goes as an instruction in each message; its session does not run in
   that folder.
 - The text of the replies cannot be selected with the mouse: `Copy` takes a whole message or block.
+- Neither can the text of the diff and of the files in the side panel.
+- A side chat needs Claude Code: threads of OpenCode have none.
+- The pull request of a branch in a fork is not found.
 - What the agent did before the version that saves it (#32) is not there: those replies have only their
   text. If it cannot be saved while the app closes, nothing says so.
 - Claude itself replaces a very long output (one of 53,000 characters, for instance) with its start and
