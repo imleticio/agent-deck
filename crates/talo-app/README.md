@@ -253,9 +253,11 @@ black, almost black on white) that suits any background picture.
   text written. Esc stops the reply only when the field is empty (spaces do not count), so typing
   the next message cannot stop it by accident.
 - **Images** (#48): Cmd+V, dropping files on the window or `Attach images` add PNG, JPEG, GIF and WebP
-  images to the message, up to 10 of 5 MB each. Their thumbnails are over the text, with `×`, and then in
-  the message. They need some text to be sent, and belong to their thread, as the unsent text does. Those
-  sent are kept in `attachments/` of the data folder until their thread is deleted. The side chat takes none.
+  images to the message, up to 10. One over 5 MB, the most that the agent takes, is sent as a JPEG that
+  fits; a file over 50 MB is not read. Their thumbnails are over the text, with `×`, and in the thread
+  they are whole, over the bubble. A click on one makes it large, from its place; a click or Esc puts it
+  back. They need some text to be sent, and belong to their thread, as the unsent text does. Those sent
+  are kept in `attachments/` of the data folder until their thread is deleted. The side chat takes none.
 - **Model and effort** ([#33](https://github.com/imleticio/agent-deck/issues/33)): next to the
   button that sends, `Claude default` opens a panel. On its left are a search and the models that your Claude Code
   gives, each with Claude's logo and its shortcut; the ones that it calls older are under `Show more`, and a

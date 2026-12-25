@@ -756,15 +756,6 @@ pub fn preview(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The place of a thumbnail: `foreground` at 5 %, radius 8.
-pub fn picture(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(mix(p.background, p.foreground, 0.05).into()),
-        border: border::rounded(RADIUS),
-        ..container::Style::default()
-    }
-}
-
 /// The `×` over a thumbnail: dark in both themes, to be seen on any image.
 pub fn remove_image() -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {

@@ -37,6 +37,7 @@ use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 pub mod activity;
 pub mod attachments;
+pub mod viewer;
 pub mod background;
 pub mod by_project;
 pub mod failed_copy;
@@ -152,8 +153,8 @@ pub struct Chat {
     pub error: Option<String>,
     /// The parsed markdown of each message, by index (see [`Chat::body`]).
     markdown: Vec<Parsed>,
-    /// The thumbnails of each message with images, by `sequence` (HU #48).
-    pictures: HashMap<i64, Vec<Option<iced::widget::image::Handle>>>,
+    /// The images of each message with some, by `sequence` (HU #48).
+    pictures: HashMap<i64, Vec<attachments::Picture>>,
     live: live::Live,
 }
 
@@ -204,10 +205,10 @@ impl Chat {
     }
 
     /// Adds my message and the empty reply, at once; storage replaces them when the run ends.
-    fn post(&mut self, content: &str, thumbnails: Vec<Option<iced::widget::image::Handle>>) {
+    fn post(&mut self, content: &str, pictures: Vec<attachments::Picture>) {
         let next = self.messages.last().map_or(1, |message| message.sequence + 1);
         // One that failed may have left its own there.
-        self.pictures.insert(next, thumbnails);
+        self.pictures.insert(next, pictures);
         let mine = (0, MessageRole::User, content, MessageStatus::Completed);
         let reply = (1, MessageRole::Assistant, "", MessageStatus::Streaming);
         for (offset, role, content, status) in [mine, reply] {
@@ -356,6 +357,8 @@ pub enum Message {
     Edit(text_editor::Action),
     /// About the images of a message (HU #48).
     Attach(attachments::Event),
+    /// About the image seen large.
+    Viewer(viewer::Event),
     /// Enter or the send button.
     Send,
     /// The stop button: stops the reply of the open conversation.
@@ -636,6 +639,8 @@ pub struct App {
     unsent: HashMap<Option<String>, text_editor::Content>,
     /// The images not sent, of what is open and of the rest.
     attachments: attachments::Attachments,
+    /// The image seen large.
+    viewer: Option<viewer::Viewer>,
     /// How many loads of its messages each conversation has in flight; none is sent meanwhile,
     /// since a late load would replace the message and its streaming reply.
     loading: HashMap<String, usize>,
@@ -807,6 +812,7 @@ impl App {
             composer: text_editor::Content::new(),
             unsent: HashMap::new(),
             attachments: Default::default(),
+            viewer: None,
             loading: HashMap::new(),
             running: HashMap::new(),
             scratch: None,
@@ -1066,8 +1072,12 @@ impl App {
                 self.composer.perform(action);
             }
             Message::Attach(event) => return self.attach_event(event),
+            Message::Viewer(event) => return self.viewer_event(event),
             Message::Send => return self.send(),
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
+            Message::Escape if self.is_viewing() => {
+                return self.viewer_event(viewer::Event::Close);
+            }
             Message::Escape if self.choices.is_open() => return self.close_menu(),
             Message::Escape if self.projects.is_open() => self.projects.close(),
             Message::Escape if self.asks_to_publish() => self.cancel_publishing(),
@@ -1781,6 +1791,7 @@ impl App {
             || self.deletion.has_dialog()
             || self.projects.has_dialog()
             || self.details.has_dialog()
+            || self.is_viewing()
     }
 
     /// AppKit may put them back without another size: after a panel of its own, or in another screen.
@@ -2207,7 +2218,7 @@ impl App {
         let directory = chat.conversation.repository_path.clone();
         let model = chat.conversation.model.clone();
         let permission = chat.conversation.permission;
-        chat.post(&sent.text, sent.thumbnails());
+        chat.post(&sent.text, sent.pictures());
         let end = match self.side.side_chat.reading_mut(&id) {
             Some(reading) => reading.go_to_end(),
             None => self.reading.go_to_end(),
@@ -2416,7 +2427,8 @@ impl App {
             })
             .or_else(|| self.delete_view())
             .or_else(|| self.removal_view())
-            .or_else(|| self.script_dialog_view());
+            .or_else(|| self.script_dialog_view())
+            .or_else(|| self.viewer_view());
         paste_dialog::over(content.into(), dialog)
     }
 
@@ -3020,21 +3032,7 @@ impl App {
             Body::Bubble(content) => row![
                 // The bubble takes 4 of 5 parts of the column at most, whatever its width.
                 space().width(Length::FillPortion(1)),
-                container(
-                    container(motion::entrance(
-                        container(
-                            column![
-                                self.pictures_view(chat, index),
-                                text(content).size(14).line_height(BODY_LINE_HEIGHT)
-                            ]
-                            .spacing(8)
-                        )
-                        .padding(12),
-                        styles::bubble(p),
-                        chat.entrance(index).filter(|_| self.moves()),
-                    ))
-                    .id("bubble")
-                )
+                container(self.mine_view(chat, index, content))
                 .align_right(Length::FillPortion(4)),
             ]
             .into(),
@@ -3079,6 +3077,20 @@ impl App {
             message.content.clone()
         });
         iced::widget::hover(whole, container(copy).align_right(Fill).align_bottom(Fill))
+    }
+
+    /// What I said, in its bubble, under its images; it flies whole from the field.
+    fn mine_view<'a>(&self, chat: &'a Chat, index: usize, content: &'a str) -> Element<'a, Message> {
+        let p = self.palette;
+        let start = chat.entrance(index).filter(|_| self.moves());
+        let said = container(text(content).size(14).line_height(BODY_LINE_HEIGHT)).padding(12);
+        let Some(pictures) = self.pictures_view(chat, index) else {
+            let said = motion::entrance(said, styles::bubble(p), start);
+            return container(said).id("bubble").into();
+        };
+        let said = said.id("bubble").style(|_| styles::bubble(p));
+        let whole = column![pictures, said].spacing(6).align_x(iced::Right);
+        motion::entrance(whole, container::Style::default(), start)
     }
 
     /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below, the permission

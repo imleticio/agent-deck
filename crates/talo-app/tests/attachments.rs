@@ -13,6 +13,7 @@ use iced::Size;
 use iced_test::selector::id;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use talo_app::attachments::Event;
+use talo_app::viewer;
 use talo_app::{App, ComposerAction, Message};
 use tempfile::{TempDir, tempdir};
 
@@ -104,12 +105,12 @@ async fn ca6_what_cannot_be_attached_is_said_and_the_rest_stays() {
     open(&mut app, &ids[0]).await;
     let files = Files::new();
     let mut large = picture(ImageFormat::Png);
-    large.resize(8 * 1024 * 1024, 0);
+    large.resize(51 * 1024 * 1024, 0);
     drop_file(&mut app, files.png("foto.png")).await;
     drop_file(&mut app, files.with("video.mp4", b"video")).await;
     drop_file(&mut app, files.with("grande.png", &large)).await;
     assert_eq!(app.attached(), 1);
-    assert_eq!(app.attach_notices(), [ONLY, "grande.png is larger than 5 MB."]);
+    assert_eq!(app.attach_notices(), [ONLY, "grande.png is larger than 50 MB."]);
 
     // Another type under a known extension, and one that starts well and is broken.
     let gif = picture(ImageFormat::Gif);
@@ -148,7 +149,7 @@ async fn ca7_the_bubble_has_the_images_also_after_a_restart() {
     let run = start(&mut app, "mira esto-ca7");
     let shown = |app: &App| {
         let pictures = app.chat().unwrap().pictures(0);
-        pictures.iter().filter(|picture| picture.is_some()).count()
+        pictures.iter().filter(|picture| picture.is_loaded()).count()
     };
     assert_eq!(app.attached(), 0);
     assert_eq!(shown(&app), 2, "at once");
@@ -267,4 +268,85 @@ async fn a_file_dropped_over_the_side_panel_shows_the_field_it_goes_to() {
     window.wait(Duration::from_millis(50)).await;
     assert_eq!(window.app.attached(), 1);
     assert!(!covers(&mut window));
+}
+
+/// A picture of noise, that no format makes small.
+fn noise(width: u32, height: u32) -> DynamicImage {
+    let mut seed = 7u32;
+    let image = RgbImage::from_fn(width, height, |_, _| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let [r, g, b, _] = seed.to_le_bytes();
+        Rgb([r, g, b])
+    });
+    image.into()
+}
+
+fn smooth(width: u32, height: u32) -> DynamicImage {
+    RgbImage::from_fn(width, height, |x, y| Rgb([(x / 4) as u8, (y / 3) as u8, 160])).into()
+}
+
+/// A screenshot of a Retina screen is easily larger than what can be sent.
+#[tokio::test]
+async fn an_image_too_large_to_be_sent_is_made_smaller() {
+    let (_dir, mut app, ids) = chats(&["A"]).await;
+    open(&mut app, &ids[0]).await;
+    let mut png = Cursor::new(Vec::new());
+    noise(2000, 1300).write_to(&mut png, ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    assert!(png.len() > 5 * 1024 * 1024);
+    let files = Files::new();
+    drop_file(&mut app, files.with("screen.png", &png)).await;
+    assert!(app.attach_notices().is_empty());
+    assert_eq!(app.attached(), 1);
+}
+
+#[tokio::test]
+async fn a_click_makes_an_image_large_and_another_or_esc_puts_it_back() {
+    let (_dir, app, ids) = chats(&["A"]).await;
+    let mut window = Window::open(app, SIZE).await;
+    window.send(Message::Open(ids[0].clone())).await;
+    let files = Files::new();
+    let wide = files.with("wide.png", &{
+        let mut bytes = Cursor::new(Vec::new());
+        smooth(900, 600).write_to(&mut bytes, ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    });
+    window.send(Message::Attach(Event::Dropped(wide))).await;
+    rest(&mut window).await;
+    // From the message field.
+    window.press(id("attached")).await;
+    assert!(window.app.has_viewer());
+    window.press(id("viewer")).await;
+    rest(&mut window).await;
+    assert!(!window.app.has_viewer());
+
+    let run = start(&mut window.app, "mira");
+    finish(&mut window.app, run).await;
+    rest(&mut window).await;
+    // Whole, over its words and not in their bubble.
+    let picture = window.visible(id("picture")).unwrap();
+    let bubble = window.visible(id("bubble")).unwrap();
+    assert_eq!((picture.width, picture.height), (300.0, 200.0));
+    assert!(picture.y + picture.height < bubble.y);
+    assert_eq!(picture.x + picture.width, bubble.x + bubble.width);
+
+    window.press(id("picture")).await;
+    assert!(window.app.has_viewer());
+    // Esc is for it, and not for the reply.
+    window.send(Message::Escape).await;
+    rest(&mut window).await;
+    assert!(!window.app.has_viewer());
+    // One that is not there opens nothing.
+    let gone = viewer::What::Field(99);
+    window.send(Message::Viewer(viewer::Event::Open(gone))).await;
+    assert!(!window.app.has_viewer());
+}
+
+/// What moves gets to its place.
+async fn rest(window: &mut Window) {
+    window.wait(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    window.wait(Duration::from_millis(50)).await;
 }
