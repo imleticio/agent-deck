@@ -30,6 +30,8 @@ const NOTICE_CHARS: usize = 60;
 pub enum Event {
     /// The buttons of a thread's row.
     Settle(String),
+    /// `Settle all`: those of a place that ended.
+    SettleAll(Vec<String>),
     MoveToActive(String),
     Pin(String),
     Unpin(String),
@@ -54,7 +56,7 @@ pub(crate) struct Place {
     pub(crate) settled: Option<SystemTime>,
 }
 
-/// The thread settled last, to put it back as it was.
+/// A thread settled last, to put it back as it was.
 #[derive(Debug)]
 struct Undo {
     id: String,
@@ -71,7 +73,8 @@ pub(crate) struct Organized {
     /// after another and as they are then, so the last one always wins.
     unsaved: HashMap<String, Option<SystemTime>>,
     storing: bool,
-    undo: Option<Undo>,
+    /// Those settled together.
+    undo: Vec<Undo>,
     /// How many were settled, so an old timer does not end a newer notice.
     settled: u64,
     settled_open: bool,
@@ -86,7 +89,7 @@ impl Organized {
     pub(crate) fn forget(&mut self, id: &str) {
         self.places.remove(id);
         self.unsaved.remove(id);
-        self.undo.take_if(|undo| undo.id == id);
+        self.undo.retain(|undo| undo.id != id);
     }
 
     pub(crate) fn place(&self, conversation: &Conversation) -> Place {
@@ -104,19 +107,25 @@ impl App {
         !self.organized.settled_open
     }
 
-    /// `Settled "<title>"`, while it can be undone.
+    /// `Settled "<title>"`, or `Settled 12 threads`, while it can be undone.
     pub fn settled_notice(&self) -> Option<String> {
-        let title = &self.known(&self.organized.undo.as_ref()?.id)?.title;
+        let undo = match &self.organized.undo[..] {
+            [undo] => undo,
+            [] => return None,
+            several => return Some(format!("Settled {} threads", several.len())),
+        };
+        let title = &self.known(&undo.id)?.title;
         Some(format!("Settled \"{}\"", truncate(title, NOTICE_CHARS)))
     }
 
     pub(crate) fn organize(&mut self, event: Event) -> Task<Message> {
         let task = match event {
-            Event::Settle(id) => self.settle(&id),
+            Event::Settle(id) => self.settle(&[id]),
+            Event::SettleAll(ids) => self.settle(&ids),
             Event::MoveToActive(id) => self.put_back(&id),
             Event::Pin(id) => self.pin(&id),
             Event::Unpin(id) => self.unpin(&id),
-            Event::SettleOpen => self.shortcut_thread().and_then(|id| self.settle(&id)),
+            Event::SettleOpen => self.shortcut_thread().and_then(|id| self.settle(&[id])),
             Event::PinOpen => self.shortcut_thread().and_then(|id| {
                 if self.place_of(&id)?.pinned.is_some() {
                     self.unpin(&id)
@@ -124,15 +133,20 @@ impl App {
                     self.pin(&id)
                 }
             }),
-            Event::Undo => self.organized.undo.take().and_then(|undo| {
-                if let Some(unseen) = undo.unseen {
-                    self.attention.put_unseen(&undo.id, unseen);
+            Event::Undo => {
+                let undone = std::mem::take(&mut self.organized.undo);
+                let mut places = Vec::new();
+                for undo in undone {
+                    if let Some(unseen) = undo.unseen {
+                        self.attention.put_unseen(&undo.id, unseen);
+                    }
+                    places.push((undo.id, undo.before));
                 }
-                self.move_to(&undo.id, undo.before, false)
-            }),
+                self.move_all(places, false)
+            }
             Event::UndoEnded(settled) => {
                 if settled == self.organized.settled {
-                    self.organized.undo = None;
+                    self.organized.undo.clear();
                 }
                 None
             }
@@ -176,15 +190,17 @@ impl App {
             .is_some_and(|conversation| self.thread_activity(conversation).is_pending())
     }
 
-    fn place_of(&self, id: &str) -> Option<Place> {
+    pub(crate) fn place_of(&self, id: &str) -> Option<Place> {
         Some(self.organized.place(self.known(id)?))
     }
 
-    /// Settles `id` unless it works or waits for me. Its result counts as seen.
-    fn settle(&mut self, id: &str) -> Option<Task<Message>> {
-        let conversation = self.known(id)?;
-        let before = self.organized.place(conversation);
-        if before.settled.is_some() || self.is_pending(id) {
+    /// Settles `ids` but those that work or wait for me. Their results count as seen.
+    fn settle(&mut self, ids: &[String]) -> Option<Task<Message>> {
+        let before = ids.iter().filter_map(|id| Some((id.clone(), self.place_of(id)?)));
+        let before: Vec<_> = before
+            .filter(|(id, place)| place.settled.is_none() && !self.is_pending(id))
+            .collect();
+        if before.is_empty() {
             return None;
         }
         let settled = Place {
@@ -192,12 +208,12 @@ impl App {
             settled: Some(SystemTime::now()),
         };
         // talo-core has no result for a settled thread, so nothing else says that it was seen.
-        let stored = self.move_to(id, settled, false);
-        self.organized.undo = Some(Undo {
-            id: id.to_owned(),
-            before,
-            unseen: self.attention.take_unseen(id),
+        let stored = self.move_all(before.iter().map(|(id, _)| (id.clone(), settled)), false);
+        let undo = before.into_iter().map(|(id, before)| {
+            let unseen = self.attention.take_unseen(&id);
+            Undo { id, before, unseen }
         });
+        self.organized.undo = undo.collect();
         self.organized.settled += 1;
         let count = self.organized.settled;
         let ended = Task::perform(off_thread(|| std::thread::sleep(UNDO_FOR)), move |_| {
@@ -245,14 +261,23 @@ impl App {
 
     /// Puts `id` in `place` and stores it. `seen`: the results it has until now were seen.
     fn move_to(&mut self, id: &str, place: Place, seen: bool) -> Option<Task<Message>> {
+        self.move_all([(id.to_owned(), place)], seen)
+    }
+
+    /// The same with several, stored together.
+    fn move_all(
+        &mut self,
+        places: impl IntoIterator<Item = (String, Place)>,
+        seen: bool,
+    ) -> Option<Task<Message>> {
         let organized = &mut self.organized;
-        organized.places.insert(id.to_owned(), place);
-        let seen_until = organized.unsaved.entry(id.to_owned()).or_default();
-        if seen {
-            *seen_until = Some(SystemTime::now());
-        }
-        if organized.undo.as_ref().is_some_and(|undo| undo.id == id) {
-            organized.undo = None;
+        for (id, place) in places {
+            organized.undo.retain(|undo| undo.id != id);
+            let seen_until = organized.unsaved.entry(id.clone()).or_default();
+            if seen {
+                *seen_until = Some(SystemTime::now());
+            }
+            organized.places.insert(id, place);
         }
         self.store_places()
     }

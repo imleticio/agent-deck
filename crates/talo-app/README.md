@@ -131,6 +131,11 @@ black, almost black on white) that suits any background picture.
     to say there is no ring, and a folder that is gone has a gray one, dashed.
   - A click on a heading folds it. Folded, it has how many threads there are and their most urgent
     state. Everything is unfolded when the app starts.
+  - A thread is one line: what it is under says its folder, and the mark of its agent is only there when
+    it is not the usual one. Its time or state gives way to the actions while the pointer is on it.
+  - With the pointer on a project or a worktree, `Settle all` settles its threads that ended, if there are
+    two or more: not the one that is open, nor those pinned, failed, at work or waiting for you.
+    `Settled 3 threads` has `Undo` for them all.
   - There is no `Working` here: a reply is in its place, with its state. The pinned threads go first in
     theirs, with a pin, and the settled ones are in a folded `Settled 2` at its end; the numbers do not
     count these.
@@ -164,27 +169,29 @@ black, almost black on white) that suits any background picture.
   neither `Done` nor `Failed`, and the threads from before this version count as seen. Without threads:
   `No threads yet. Press Cmd+N to start one.`
 - <a id="settle-and-pin"></a>**Settle and pin** ([#36](https://github.com/imleticio/agent-deck/issues/36)):
-  with the pointer on a row, `Settle` puts the thread away in `Settled` (also Cmd+Shift+S, the open
+  with the pointer on a row, `Settle` (✓, also in the top bar for the open thread) puts the thread away in `Settled` (also Cmd+Shift+S, the open
   one), folded when the app starts, one line per thread, the last one settled first. Its result counts
   as seen and its pin is lost. For 5 seconds `Settled "<title>"` has `Undo`, which leaves the thread as
   it was; settling another one takes its place. A thread that works or waits for you has no `Settle`.
   A settled thread goes back when you send a message in it, its agent asks for something, or with
-  `Move to Active` in its row; opening it does not move it. `Pin` (also Cmd+Shift+P) keeps a thread in
+  `Move to Active` in its row or in the top bar; opening it does not move it. `Pin` (also in the menu of the thread, and Cmd+Shift+P) keeps a thread in
   `Pinned` whatever its state, until `Unpin`: first who waits for you, then the last one pinned. All
   of it survives a restart; if it cannot be written, `The change could not be saved: it is lost when
   the app closes.` shows.
-- **Rename** (#36): `Rename` in the top bar turns the title into a field. Enter saves it without the
+- <a id="thread-menu"></a>**Menu of the thread**: `⋯` in the top bar has `Rename`, `Pin` or `Unpin`, and
+  `Delete`; ↑, ↓ and Enter choose, Esc or a click out of it closes it.
+- **Rename** (#36): `Rename` in [that menu](#thread-menu) turns the title into a field. Enter saves it without the
   spaces around it, Esc cancels and does not stop the agent, and so does opening something else. An
   empty one says `The title cannot be empty.`; if it cannot be saved, `Could not rename the thread:
   <error>`. It neither moves the thread nor changes its time, and can be done while the agent works.
-- **Delete** (#36): `Delete` in the top bar asks `Delete "<title>"?` first; Enter does nothing there. It
+- **Delete** (#36): `Delete` in [that menu](#thread-menu) asks `Delete "<title>"?` first; Enter does nothing there. It
   deletes the thread, its messages, what its agent did, its unsent text and its terminal with what runs in it, for good,
   and opens a new thread. The files, the branches and the agent's own session stay. While the agent
   works or waits for you it is disabled: `Stop the agent before deleting this thread.`, which also
   shows if it starts with the question open. Another error is `Could not delete the thread: <error>`,
   and the thread stays.
 - **Layout** (#26): flat. The chat (or Settings) fills everything right of the sidebar, after a 1 px
-  line. The 52 px top bar has the thread's title and the buttons of the details card, the terminal and
+  line. The 52 px top bar has the thread's title, `Settle`, the menu of the thread and the buttons of the details card, the terminal and
   the side panel, shares its row with the macOS window buttons, and moves the window (a double click
   zooms it).
 - <a id="over-the-field"></a>**Over the message field** of a new thread: at the left, the branch of its folder,
@@ -356,7 +363,8 @@ black, almost black on white) that suits any background picture.
   factor and variant on its own thread (after 150 ms without changes, one at a time), composited
   over `background` into one opaque image and kept (the last 4); idle, nothing is redrawn. In
   debug builds a full-window haze takes a few seconds to appear. While a new one renders (a
-  resize, a slider drag) the previous one of the same variant stays, stretched.
+  resize, a slider drag) the previous one of the same variant stays, stretched. Behind the messages
+  of a thread there is a shade of `background` at half, that fades at its sides, so that they can be read.
 - **Haze around** (#20): with the haze on and an image (whatever the scope and the chat), the sidebar shows Talo's
   glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
   `min(0.42, empty × 1.25)`; over the glass it stays translucent) and the message field is translucent

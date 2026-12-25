@@ -14,9 +14,11 @@ use talo_core::worktrees::NOT_A_REPOSITORY;
 
 use crate::by_project::watch;
 use crate::delete_dialog::CANCEL;
+use crate::give_way;
 use crate::icons::{Icon, icon};
 use crate::popover::{Key, popover};
 use crate::project_tile::{self, Art, Tile};
+use crate::sidebar::IconAction;
 use crate::{
     App, DraftRepository, Message, ProjectEntry, Screen, Sidebar, load_sidebar, medium, off_thread,
     paste_dialog, project_click, repository_label, styles, truncate,
@@ -25,6 +27,9 @@ use crate::{
 pub const ADD_PROJECT: &str = "Add project…";
 pub const CHOOSE_FOLDER: &str = "Choose folder…";
 pub const REMOVE_PROJECT: &str = "Remove project";
+/// The ids of the buttons over the line of a project.
+pub const REMOVE_HERE: &str = "remove-project";
+pub const CHOOSE_FOLDER_HERE: &str = "choose-folder";
 pub const REMOVE: &str = "Remove";
 /// The filter of the threads without a project chosen.
 pub const ALL_PROJECTS: &str = "All projects";
@@ -821,33 +826,34 @@ impl App {
                     .color(surface.text(p.muted_foreground, 0.75))
             });
             let missing = problem == Some(NOT_FOUND);
+            let over = give_way::Over::default();
             let content = row![
                 self.project_tile(project),
                 container(name).width(Fill).clip(true),
-                note
+                note.map(|note| give_way::end(note, over.clone()))
             ];
             let row = button(content.spacing(8).align_y(Center))
                 .width(Fill)
                 .padding([6, 8])
                 .style(styles::list_item(p, surface, selected))
                 .on_press_maybe((!missing).then(|| project_click(id, selected_project)));
-            projects = projects.push(self.with_actions(row, self.project_actions(project)));
+            projects = projects.push(self.with_icons(give_way::row(row, over), self.project_actions(project)));
         }
         projects.into()
     }
 
     /// What can be done with a project, over its row.
-    pub(crate) fn project_actions(&self, project: &Project) -> Vec<(&'static str, Message)> {
-        let act = |label, event: fn(String) -> Event| {
-            (label, Message::Projects(event(project.id.clone())))
+    pub(crate) fn project_actions(&self, project: &Project) -> Vec<IconAction> {
+        let act = |id, icon, label, event: fn(String) -> Event| {
+            (id, icon, label, Message::Projects(event(project.id.clone())))
         };
         let folder = project
             .root_path
             .is_none()
-            .then(|| act(CHOOSE_FOLDER, Event::ChooseFolder));
+            .then(|| act(CHOOSE_FOLDER_HERE, Icon::FolderOpen, CHOOSE_FOLDER, Event::ChooseFolder));
         folder
             .into_iter()
-            .chain([act(REMOVE_PROJECT, Event::Remove)])
+            .chain([act(REMOVE_HERE, Icon::Close, REMOVE_PROJECT, Event::Remove)])
             .collect()
     }
 

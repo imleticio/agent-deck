@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use iced::widget::{button, column, container, row, space, text, tooltip};
+use iced::widget::{button, column, row, space, text};
 use iced::{Element, Task};
 use talo_core::Core;
 
@@ -223,23 +223,6 @@ impl App {
             Task::none()
         };
         Task::batch([draft, close])
-    }
-
-    /// `Delete` in the top bar.
-    pub(crate) fn delete_button(&self) -> Element<'_, Message> {
-        let p = self.palette;
-        let enabled = self.can_delete();
-        let delete = button(text(DELETE).size(12))
-            .padding([4, 8])
-            .style(styles::ghost(p))
-            .on_press_maybe(enabled.then_some(Message::Delete(Event::Ask)));
-        if enabled {
-            return delete.into();
-        }
-        let why = container(text(BLOCKED).size(12))
-            .padding([6, 10])
-            .style(styles::settings_card(p));
-        tooltip(delete, why, tooltip::Position::Bottom).gap(8).into()
     }
 
     /// The question, while it is asked.

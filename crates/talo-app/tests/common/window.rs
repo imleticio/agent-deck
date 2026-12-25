@@ -122,6 +122,16 @@ impl Window {
         self.click(bounds.center()).await;
     }
 
+    /// Chooses `name` in the menu of the open thread.
+    pub async fn pick(&mut self, name: &str) {
+        self.press(iced_test::selector::id(talo_app::thread_menu::MORE)).await;
+        // It comes out.
+        let now = std::time::Instant::now();
+        self.next_frame(now);
+        self.next_frame(now + Duration::from_secs(1));
+        self.press(name.to_owned()).await;
+    }
+
     /// Where on the window what `selector` finds is seen.
     pub fn visible<S>(&mut self, selector: S) -> Option<Rectangle>
     where

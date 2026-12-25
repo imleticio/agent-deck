@@ -18,12 +18,14 @@ use talo_core::models::{Conversation, Project};
 use talo_core::services::thread_state::{self, Activity, State};
 use talo_core::worktrees::{self, Head, Worktree};
 
+use crate::give_way;
 use crate::icons::{Icon, icon};
 use crate::motion;
+use crate::organize;
 use crate::projects::NOT_FOUND;
 use crate::ring::{self, Ring};
 use crate::sidebar::{
-    NO_REPOSITORY, NO_THREADS, SIDE, STATE_GAP, ThreadRow, state_mark, state_view,
+    IconAction, NO_REPOSITORY, NO_THREADS, SIDE, STATE_GAP, ThreadRow, state_mark, state_view,
 };
 use crate::{
     App, DraftRepository, Message, occlusion, off_thread, repository_label, semibold, styles,
@@ -52,6 +54,8 @@ const LOOK: Duration = Duration::from_secs(2);
 
 /// How much each level is to the right of the one above, and the characters that takes.
 const INDENT: f32 = 10.0;
+/// The same for the threads of a group with a name.
+const UNDER_NAME: f32 = 16.0;
 const INDENT_CHARS: usize = 2;
 
 /// Over each project but the first.
@@ -141,6 +145,11 @@ impl ByProject {
     }
 }
 
+/// Puts away the threads of a place that ended.
+pub const SETTLE_ALL: &str = "Settle all";
+/// The id of its button.
+pub const SETTLE_ALL_HERE: &str = "settle-all";
+
 /// The threads of a place: of a worktree, or of a project that has none to show.
 #[derive(Debug, Clone)]
 pub struct Group<'a> {
@@ -207,6 +216,15 @@ impl Group<'_> {
         }
     }
 
+    /// Those that ended and that nobody has to look at: not pinned, not failed, and not the `open` one.
+    fn ended(&self, open: Option<&str>) -> impl Iterator<Item = String> {
+        let threads = self.threads.iter().filter(move |row| {
+            let is_open = open == Some(row.conversation.id.as_str());
+            matches!(row.state, State::Idle | State::Done) && !row.pending && !row.pinned && !is_open
+        });
+        threads.map(|row| row.conversation.id.clone())
+    }
+
     /// How many threads it has, without the settled ones.
     pub fn count(&self) -> usize {
         self.threads.len()
@@ -257,7 +275,14 @@ pub fn here_id(worktree: &Path) -> String {
     format!("new-thread-here-{}", worktree.display())
 }
 
-fn key(node: &Node) -> u64 {
+/// `Settle all`, if they are several.
+fn settle_all(ended: Vec<String>) -> Option<IconAction> {
+    let settle = organize::Event::SettleAll(ended);
+    let several = matches!(&settle, organize::Event::SettleAll(ended) if ended.len() > 1);
+    several.then_some((SETTLE_ALL_HERE, Icon::Check, SETTLE_ALL, Message::Organize(settle)))
+}
+
+fn key(node: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     node.hash(&mut hasher);
     hasher.finish()
@@ -668,6 +693,8 @@ impl App {
         let project = branch.project;
         let hint = self.project_hint(&branch);
         let ring = self.project_ring(&branch);
+        let ended = branch.groups.iter().flat_map(|group| group.ended(self.selected()));
+        let settle = settle_all(ended.collect());
         let heading = self.heading_view(Line {
             name: project.map_or(NO_PROJECT, |project| &project.name),
             project: project.map(|project| (project, ring)),
@@ -683,7 +710,10 @@ impl App {
             node: branch.node.clone(),
             actions: project
                 .map(|project| self.project_actions(project))
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into_iter()
+                .chain(settle)
+                .collect(),
             here: None,
             chars,
         });
@@ -855,7 +885,7 @@ impl App {
                 folded: group.folded,
                 hint,
                 node: group.node.clone(),
-                actions: Vec::new(),
+                actions: settle_all(group.ended(self.selected()).collect()).into_iter().collect(),
                 here: new_thread(),
                 chars,
             })
@@ -863,7 +893,8 @@ impl App {
         inside(match heading {
             Some(heading) => {
                 let threads = self.group_threads(group, chars.saturating_sub(INDENT_CHARS));
-                let threads = container(threads).padding(Padding::ZERO.left(INDENT));
+                // Their titles start where the name of the group does.
+                let threads = container(threads).padding(Padding::ZERO.left(UNDER_NAME));
                 self.folding(heading, threads, open)
             }
             None => self.group_threads(group, chars),
@@ -872,14 +903,15 @@ impl App {
 
     fn group_threads<'a>(&'a self, group: Group<'a>, chars: usize) -> Element<'a, Message> {
         let p = self.palette;
-        let mut view = Column::new().spacing(2);
+        // As some go away, the rest go to their place.
+        let mut view = Vec::new();
         if group.threads.is_empty() && group.settled.is_empty() {
             let none = text(NONE_HERE).size(12);
             let none = none.color(self.sidebar_surface().text(p.muted_foreground, 0.75));
-            view = view.push(container(none).padding([4, 8]));
+            view.push((0, container(none).padding([4, 8]).into()));
         }
         for thread in group.threads {
-            view = view.push(self.thread_view(thread, chars));
+            view.push((key(&thread.conversation.id), self.thread_view(thread, chars)));
         }
         if !group.settled.is_empty() {
             let heading = self.heading_view(Line {
@@ -899,9 +931,9 @@ impl App {
             let settled = group.settled.into_iter();
             let settled = settled.map(|thread| self.settled_view(thread, chars));
             let settled = column(settled).spacing(2);
-            view = view.push(self.folding(heading, settled, !group.settled_folded));
+            view.push((1, self.folding(heading, settled, !group.settled_folded)));
         }
-        view.into()
+        motion::list(view)
     }
 
     /// The line of something that folds: a click on it folds or unfolds it.
@@ -960,15 +992,20 @@ impl App {
             true => Element::from(small(note.to_owned()).color(quiet)),
             false => icon(Icon::Approval, ICON, quiet),
         });
+        let end = row![
+            note,
+            changes.map(|changes| small(changes).color(p.approval)),
+            count.map(|count| small(count).color(quiet)),
+            state,
+        ];
+        // The actions come in its place.
+        let over = give_way::Over::default();
         let content = row![
             icon(arrow, ICON, p.muted_foreground),
             line.project
                 .map(|(project, ring)| self.ringed(project, ring)),
             container(name).width(Fill).clip(true),
-            note,
-            changes.map(|changes| small(changes).color(p.approval)),
-            count.map(|count| small(count).color(quiet)),
-            state,
+            give_way::end(end.spacing(GAP).align_y(Center), over.clone()),
         ];
         let heading = button(content.spacing(GAP).align_y(Center))
             .width(Fill)
@@ -982,7 +1019,7 @@ impl App {
         let heading = if line.actions.is_empty() {
             heading
         } else {
-            self.with_actions(heading, line.actions)
+            self.with_icons(give_way::row(heading, over), line.actions)
         };
         // Beside it, so it is there also under the actions, and does not fold it.
         match plus {
@@ -1091,7 +1128,7 @@ struct Line<'a> {
     /// What it says with the pointer over it.
     hint: Option<String>,
     node: Node,
-    actions: Vec<(&'static str, Message)>,
+    actions: Vec<IconAction>,
     /// What its `+` does, if it is the heading of a worktree, and the id of that.
     here: Option<(Message, String)>,
     chars: usize,

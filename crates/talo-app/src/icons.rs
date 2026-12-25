@@ -126,11 +126,13 @@ pub enum Icon {
     Trash,
     /// `SquarePen`: edits something small.
     Edit,
+    /// `Ellipsis`: what else can be done.
+    More,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 56] = [
+    pub const ALL: [Icon; 57] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -187,6 +189,7 @@ impl Icon {
         Icon::Minus,
         Icon::Trash,
         Icon::Edit,
+        Icon::More,
     ];
 }
 
@@ -265,6 +268,7 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Minus => (asset!("minus.svg"), sidebar),
         Icon::Trash => (asset!("trash-2.svg"), sidebar),
         Icon::Edit => (asset!("square-pen.svg"), sidebar),
+        Icon::More => (asset!("ellipsis.svg"), Look::AsIs),
     }
 }
 
