@@ -89,9 +89,11 @@ impl App {
         self.detail_choices().into_iter().map(line).collect()
     }
 
-    pub(super) fn toggle_menu(&mut self, kind: Menu) -> Task<Message> {
+    /// `over_field`: the one of the row over the message field.
+    pub(super) fn toggle_menu(&mut self, kind: Menu, over_field: bool) -> Task<Message> {
         let open = self.details.menu.take();
-        if open.is_some_and(|open| open.kind == kind) || self.has_dialog() {
+        let there = std::mem::replace(&mut self.details.menu_over_field, over_field) == over_field;
+        if there && open.is_some_and(|open| open.kind == kind) || self.has_dialog() {
             return Task::none();
         }
         self.choices.close();

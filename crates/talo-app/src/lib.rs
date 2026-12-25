@@ -928,6 +928,9 @@ impl App {
             self.details.hold();
         }
         let moved = changed || another || self.shown_folder() != folder.as_deref();
+        if moved && !self.details_visible() && let Some(place) = self.place_shown() {
+            task = Task::batch([task, place]);
+        }
         if moved && self.side_tab().is_some() {
             task = Task::batch([task, self.show_tab()]);
         }
@@ -2460,11 +2463,9 @@ impl App {
         paste_dialog::over(panel.into(), dialog)
     }
 
-    /// The top bar over the chat: its title, then its repo and branch, and at the end what can be
-    /// done with the thread; `Settings` over Settings.
+    /// The top bar over the chat: its title, and at the end what can be done with the thread; `Settings` over Settings.
     /// With the sidebar hidden, the button that shows it goes first.
     fn panel_bar(&self) -> Element<'_, Message> {
-        let p = self.palette;
         let hidden = self.sidebar_width().is_none();
         let mut bar = row![].spacing(12).align_y(Center);
         if hidden {
@@ -2482,20 +2483,6 @@ impl App {
             bar = bar.push(field);
         } else if let Some(chat) = &self.chat {
             bar = bar.push(container(title(&chat.conversation.title)).clip(true));
-            if let Some(location) = location(&chat.conversation) {
-                bar = bar.push(
-                    container(
-                        row![
-                            icon(Icon::Branch, 12.0, p.muted_foreground),
-                            text(location).size(12).wrapping(text::Wrapping::None)
-                        ]
-                        .spacing(6)
-                        .align_y(Center),
-                    )
-                    .clip(true)
-                    .style(styles::tinted(p.muted_foreground)),
-                );
-            }
         }
         let mut bar = row![container(bar).width(Fill).clip(true)]
             .spacing(12)
@@ -2536,7 +2523,7 @@ impl App {
         }
         bottom = bottom.extend(self.working_view(&chat.conversation.id));
         bottom = bottom.extend(self.request_view(chat));
-        bottom = bottom.push(self.composer_view());
+        bottom = bottom.push(self.field_with_place());
         column![
             self.scroll_view(&self.reading, motion::glide(
                 centered(container(messages).id("messages").padding(Padding {
@@ -2557,10 +2544,9 @@ impl App {
     }
 
     /// The empty thread, centered: the question, whose name opens the projects (without any, the folder
-    /// picker), the repo's path and branch (or `Choose project` and `Choose repository`), the banners and the message field.
+    /// picker), the banners, and the message field with the branch and the repository over it.
     fn draft_view<'a>(&'a self, banners: Vec<&'a str>) -> Element<'a, Message> {
         let p = self.palette;
-        let repository = self.draft().and_then(|draft| draft.repository.as_ref());
         // Without projects there is nothing to choose from but the folders.
         let choose = if self.sidebar.projects.is_empty() {
             Message::PickRepository
@@ -2582,62 +2568,6 @@ impl App {
             .font(medium())
             .wrapping(text::Wrapping::WordOrGlyph)
             .align_x(Center);
-        let label = self.repository_label().unwrap_or_default();
-        let repository: Element<'a, Message> = match repository {
-            // The `×` lies over a place the path never takes: in a row, a long path would squeeze it.
-            Some(_) => iced::widget::stack![
-                container(
-                    row![
-                        icon(Icon::Branch, 16.0, p.muted_foreground),
-                        column![
-                            text(label)
-                                .size(14)
-                                .color(p.muted_foreground)
-                                .wrapping(text::Wrapping::WordOrGlyph),
-                            text(by_project::CURRENT_CHECKOUT)
-                                .size(12)
-                                .color(styles::mix(p.background, p.muted_foreground, 0.75))
-                        ]
-                        .spacing(2)
-                    ]
-                    .spacing(8)
-                    .align_y(Center)
-                )
-                .padding(Padding {
-                    top: 6.0,
-                    right: 40.0,
-                    bottom: 6.0,
-                    left: 0.0,
-                }),
-                container(
-                    container(
-                        button(container(text("×").size(16)).center(Fill))
-                            .width(32)
-                            .height(32)
-                            .padding(0)
-                            .style(styles::ghost(p))
-                            .on_press(Message::ClearRepository)
-                    )
-                    .id("remove-repository")
-                )
-                .align_right(Fill)
-                .center_y(Fill),
-            ]
-            .into(),
-            None => {
-                let choice = |label, message| {
-                    button(text(label).size(14))
-                        .padding([6, 12])
-                        .style(styles::outline(p))
-                        .on_press(message)
-                };
-                let project = (place.is_none() && !self.sidebar.projects.is_empty()).then(|| {
-                    let project = choice(projects::CHOOSE_PROJECT.to_owned(), choose);
-                    self.with_project_menu(projects::Control::Draft, project)
-                });
-                row![project, choice(label, Message::PickRepository)].spacing(8).into()
-            }
-        };
         let question: Element<'a, Message> = container(question).id("question").into();
         let question = match place {
             Some(_) => self.with_project_menu(projects::Control::Draft, question),
@@ -2645,7 +2575,6 @@ impl App {
         };
         let mut content = column![
             question,
-            repository,
             space().height(8),
         ]
         .align_x(Center)
@@ -2654,7 +2583,7 @@ impl App {
             content = content.push(banner_view(p, banner));
         }
         content = content.push(motion::glide(
-            self.composer_view(),
+            self.field_with_place(),
             motion::Way::From(self.field_place.clone()),
         ));
         centered(content).center_y(Fill).into()

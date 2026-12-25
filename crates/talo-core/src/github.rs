@@ -244,6 +244,14 @@ fn origin(path: &str) -> AppResult<String> {
     github_remote(&remote)
 }
 
+/// The name on GitHub of the repository of `folder`, by its origin; `None` if it is not there. Nothing
+/// goes to the network.
+pub async fn repository_name(folder: &Path) -> Option<String> {
+    let folder = folder.to_string_lossy().into_owned();
+    let name = blocking(move || origin(&folder)).await.ok()?;
+    name.split_once('/').map(|(_, name)| name.to_owned())
+}
+
 /// [`origin`] and the branch that is checked out.
 async fn context(path: String) -> AppResult<(String, String)> {
     blocking(move || {

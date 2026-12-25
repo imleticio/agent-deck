@@ -199,8 +199,17 @@ fn card(window: &mut Window) -> Option<Rectangle> {
 }
 
 /// Where `text` is seen on the card: the sidebar may say it too.
-fn on_card(window: &mut Window, mut text: &str) -> Option<Rectangle> {
-    let card = card(window)?;
+fn on_card(window: &mut Window, text: &str) -> Option<Rectangle> {
+    seen_in(window, "details", text)
+}
+
+/// Where `text` is seen on the row over the message field.
+fn on_place(window: &mut Window, text: &str) -> Option<Rectangle> {
+    seen_in(window, "place", text)
+}
+
+fn seen_in(window: &mut Window, area: &'static str, mut text: &str) -> Option<Rectangle> {
+    let card = window.visible(id(area))?;
     window.visible(|candidate: Candidate<'_>| match candidate {
         Candidate::Text { content, visible_bounds: Some(seen), .. }
             if content == text && card.contains(seen.center()) =>
@@ -244,8 +253,7 @@ async fn s11_the_card_comes_out_under_the_bar_with_its_rows_and_rests() {
         assert!(y > last, "{row}");
         last = y;
     }
-    // There is no number until it is known.
-    assert!(window.visible(id("details-changes")).is_none());
+    assert!(window.visible(id("details-changes")).is_some());
 
     window.press(id("details-toggle")).await;
     assert!(window.moves(), "and goes back");
@@ -577,4 +585,94 @@ async fn s11_without_a_repository_it_says_so_and_a_new_thread_chooses_one() {
     window.send(Message::Open(thread)).await;
     rest(&mut window).await;
     assert!(on_card(&mut window, NO_REPOSITORY).is_some() && on_card(&mut window, "Test Laptop").is_some());
+}
+
+/// The api of [`Place`], as if its origin were on GitHub. Nothing is asked to it.
+fn on_github(place: &Place) {
+    git(&place.api(), &["remote", "set-url", "origin", "git@github.com:acme/Talo.git"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s14_the_branch_and_the_repository_are_at_the_ends_of_a_row_over_the_field() {
+    let place = Place::new();
+    on_github(&place);
+    let project = place.project().await;
+    let thread = place.thread(Some(&project), Some("api")).await;
+    let mut window = place.window().await;
+    window.send(Message::Open(thread)).await;
+    // Without the card, too.
+    assert!(!window.app.details_visible());
+    ready(&mut window, |window| on_place(window, "Talo").is_some()).await;
+    let field = window.visible(id("composer")).unwrap();
+    let branch = on_place(&mut window, "main").unwrap();
+    let name = on_place(&mut window, "Talo").unwrap();
+    assert!(branch.x - field.x < 48.0 && branch.y + branch.height <= field.y, "{branch:?} {field:?}");
+    let right = |it: Rectangle| it.x + it.width;
+    assert!((right(field) - right(name)).abs() < 16.0, "{name:?} {field:?}");
+    assert_eq!(name.center_y(), branch.center_y());
+    // It is not said again by the title.
+    let bar = window.visible(id("top-bar")).unwrap();
+    assert!(seen_in(&mut window, "top-bar", "main").is_none(), "{bar:?}");
+    assert!(!window.moves());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s14_a_repository_out_of_github_has_the_name_of_its_main_folder() {
+    let place = Place::new();
+    let project = place.project().await;
+    let thread = place.thread(Some(&project), Some("docs")).await;
+    let mut window = place.window().await;
+    window.send(Message::Open(thread)).await;
+    ready(&mut window, |window| on_place(window, "api").is_some()).await;
+    assert!(on_place(&mut window, "docs").is_some(), "its branch");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s14_its_menu_changes_the_branch_and_says_why_it_cannot() {
+    let place = Place::new();
+    let project = place.project().await;
+    let thread = place.thread(Some(&project), Some("api")).await;
+    let mut window = place.window().await;
+    window.send(Message::Open(thread)).await;
+    ready(&mut window, |window| on_place(window, "api").is_some()).await;
+    window.press(id("place-branch")).await;
+    assert_eq!(window.app.details_menu(), Some(Menu::Branches));
+    window.wait(Duration::from_millis(300)).await;
+    let menu = window.visible(id("menu")).unwrap();
+    let row = window.visible(id("place")).unwrap();
+    assert!(menu.y + menu.height <= row.y + 1.0, "{menu:?} is over {row:?}");
+    window.write("old").await;
+    window.key(named(key::Named::Enter)).await;
+    // It says where it goes at once.
+    ready(&mut window, |_| place.branch() == "old").await;
+    assert!(on_place(&mut window, "old").is_some());
+    window.wait(Duration::from_millis(300)).await;
+
+    git(&place.api(), &["switch", "-q", "main"]);
+    fs::write(place.api().join("a.txt"), "mine").unwrap();
+    window.press(id("place-branch")).await;
+    ready(&mut window, |window| on_place(window, "main").is_some()).await;
+    window.write("old").await;
+    window.key(named(key::Named::Enter)).await;
+    let refused = "Your local changes to the following files would be overwritten by checkout:\na.txt\n\
+                   Please commit your changes or stash them before you switch branches.";
+    ready(&mut window, |window| window.count(refused) == 1).await;
+    assert_eq!(place.branch(), "main");
+    assert_eq!(fs::read_to_string(place.api().join("a.txt")).unwrap(), "mine");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s14_a_new_thread_chooses_its_repository_there_and_leaves_it() {
+    let place = Place::new();
+    on_github(&place);
+    let mut window = place.window().await;
+    let choose = on_place(&mut window, "Choose repository").unwrap();
+    let field = window.visible(id("composer")).unwrap();
+    assert!(choose.y + choose.height <= field.y && choose.x - field.x < 48.0);
+    window.send(Message::FolderPicked(Some(place.api()))).await;
+    ready(&mut window, |window| on_place(window, "Talo").is_some()).await;
+    assert!(on_place(&mut window, "main").is_some());
+    window.press(id("remove-repository")).await;
+    assert!(on_place(&mut window, "Choose repository").is_some());
+    assert!(on_place(&mut window, "Talo").is_none());
 }

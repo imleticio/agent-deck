@@ -50,12 +50,13 @@ latest`, the threads' states, the agent's work and Claude's mark.
 | `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
 | `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |
 | `claude-mark.svg` | Simple Icons 15.22.0, `claude.svg` (Claude's logo) | Claude's models |
+| `github-mark.svg` | Simple Icons 15.22.0, `github.svg` (GitHub's logo) | a repository that is on GitHub |
 
 The Lucide files are `lucide-static` 1.48.0 (the version of Talo's `lucide-react`), downloaded
 once from `https://unpkg.com/lucide-static@1.48.0/icons/<name>.svg`; Lucide is ISC licensed, see
 `LICENSE` (from the same package). The app changes Lucide's `stroke-width="2"` to Talo's 1.8 for
 the sidebar icons and fills the stop square, in memory; the files are kept as published.
 
-The Simple Icons file is CC0 1.0, from
-`https://cdn.jsdelivr.net/npm/simple-icons@15.22.0/icons/claude.svg`. The logo itself is a trademark of
-Anthropic: it only says whose the models are.
+The Simple Icons files are CC0 1.0, from
+`https://cdn.jsdelivr.net/npm/simple-icons@15.22.0/icons/<name>.svg`. The logos themselves are trademarks of
+Anthropic and GitHub: they only say whose the models are and where the repository is.

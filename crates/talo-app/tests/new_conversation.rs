@@ -274,13 +274,13 @@ async fn hu27_ca7_with_a_repository_the_question_names_it_and_opens_the_picker()
             .all(|message| matches!(message, Message::PickRepository))
     );
 
-    // Below: the path, the branch and `×`, which removes it.
+    // Below, over the field: the branch and `×`, which removes it.
     let label = app.repository_label().unwrap();
     assert!(label.ends_with("/api · main"), "{label}");
     let mut shown = screen(&app);
     let question = shown.find(id("question")).unwrap().bounds();
-    let path = shown.find(label.as_str()).unwrap().bounds();
-    assert!(path.y >= question.y + question.height);
+    let branch = shown.find("main").unwrap().bounds();
+    assert!(branch.y >= question.y + question.height);
     shown.click("×").unwrap();
     let removed: Vec<Message> = shown.into_messages().collect();
     assert!(matches!(removed[..], [Message::ClearRepository]));
@@ -313,7 +313,7 @@ async fn hu27_ca7_a_long_repository_name_wraps_inside_the_column() {
     assert!(question.height > one_line.height);
     drop(shown);
 
-    // The path below leaves its place to the `×`, in a narrow window too.
+    // The name below leaves its place to the `×`, in a narrow window too.
     for width in [WINDOW.width, 900.0] {
         let size = Size::new(width, WINDOW.height);
         let resized = Message::WindowResized(iced::window::Id::unique(), size);

@@ -12,6 +12,7 @@ use iced::{Center, Element, Fill, Padding, Task};
 use talo_core::database::ProjectScript;
 use talo_core::diff::{self, Scope, Totals};
 use talo_core::editors::{self, Installed, Kind};
+use talo_core::github;
 use talo_core::worktrees::{self, Branches, Head, NOT_A_REPOSITORY, Worktree};
 
 use crate::by_project::{self, CURRENT_CHECKOUT, head_label};
@@ -24,6 +25,7 @@ use crate::{
 pub mod apps;
 pub mod counts;
 mod menus;
+mod over_field;
 mod reveal;
 mod scripts;
 
@@ -88,6 +90,8 @@ pub enum Event {
     Retry,
     /// Opens a menu, or closes it.
     Toggled(Menu),
+    /// The branches, from the row over the message field.
+    BranchesOverField,
     /// With a menu open.
     Key(Key),
     Search(String),
@@ -105,6 +109,8 @@ pub struct Repository {
     /// The one the folder is in.
     pub here: usize,
     pub branches: Branches,
+    /// The name of its origin, if it is on GitHub.
+    pub github: Option<String>,
 }
 
 impl Repository {
@@ -192,6 +198,8 @@ pub(crate) struct Details {
     listing: Turn,
     slow: bool,
     menu: Option<menus::Open>,
+    /// The last menu is the one of the row over the message field, not of the card.
+    menu_over_field: bool,
     /// The folder whose branch is being changed, and the one it goes to.
     switching: Option<(String, String)>,
     trouble: Option<(Under, String)>,
@@ -219,6 +227,7 @@ impl Default for Details {
             listing: Turn::default(),
             slow: false,
             menu: None,
+            menu_over_field: false,
             switching: None,
             trouble: None,
             dialog: None,
@@ -316,7 +325,8 @@ impl App {
                 self.details.counting.forget();
                 return Task::batch([self.read_folder(&folder), self.count_changes(&folder)]);
             }
-            Event::Toggled(menu) => return self.toggle_menu(menu),
+            Event::Toggled(menu) => return self.toggle_menu(menu, false),
+            Event::BranchesOverField => return self.toggle_menu(Menu::Branches, true),
             Event::Key(key) => return self.menu_key(key),
             Event::Search(query) => return self.search_menu(query),
             Event::Pick(pick) => return self.pick_detail(pick),
@@ -378,6 +388,12 @@ impl App {
         }
         tasks.push(self.read_scripts());
         Task::batch(tasks)
+    }
+
+    /// Reads what the row over the message field shows, when the card does not. `None`: it has no folder.
+    pub(crate) fn place_shown(&mut self) -> Option<Task<Message>> {
+        let folder = self.shown_folder()?.to_owned();
+        Some(self.read_folder(&folder))
     }
 
     fn read_folder(&mut self, folder: &str) -> Task<Message> {
@@ -672,14 +688,15 @@ impl App {
 
     /// `row` with the menu `kind` under it while it is open.
     fn with_menu<'a>(&'a self, kind: Menu, row: Element<'a, Message>) -> Element<'a, Message> {
-        let menu = self.details.menu.as_ref().filter(|open| open.kind == kind);
+        let menu = self.details.menu.as_ref().filter(|_| self.is_menu(kind));
         dropdown(row, menu.map(|open| self.detail_menu_view(open)), |key| {
             Message::Details(Event::Key(key))
         })
     }
 
     fn is_menu(&self, kind: Menu) -> bool {
-        self.details.menu.as_ref().is_some_and(|open| open.kind == kind)
+        let menu = self.details.menu.as_ref().filter(|_| !self.details.menu_over_field);
+        menu.is_some_and(|open| open.kind == kind)
     }
 
     fn checkout_view<'a>(
@@ -767,7 +784,8 @@ impl App {
         let toggle = Message::Details(Event::Toggled(Menu::Branches));
         let row = self.pressed(line, self.is_menu(Menu::Branches), (!switching).then_some(toggle));
         let row = self.with_menu(Menu::Branches, container(row).id("details-branch").into());
-        column![row, self.trouble_view(Under::Branch)].into()
+        let here = !self.details.menu_over_field;
+        column![row, here.then(|| self.trouble_view(Under::Branch)).flatten()].into()
     }
 
     /// `Changes vs. origin/main  +2,072 −132`.
@@ -806,7 +824,8 @@ async fn read(folder: &Path) -> Result<Repository, Fault> {
     let branches = worktrees::branches(folder).await.map_err(fault)?;
     let paths = worktrees.iter().map(|worktree| worktree.path.as_path());
     let here = worktrees::innermost(&place, paths).unwrap_or(0);
-    Ok(Repository { worktrees, here, branches })
+    let github = github::repository_name(folder).await;
+    Ok(Repository { worktrees, here, branches, github })
 }
 
 #[cfg(test)]
