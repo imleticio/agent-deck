@@ -1,9 +1,9 @@
-//! The files of a folder, for who wants to look at them: their list and what is in one of them. Reading
-//! one never leaves the folder, nor waits for something that is not a file.
+//! The files of a folder, for who wants to look at them or change one: their list and what is in one of
+//! them. Neither reading nor writing one leaves the folder, nor waits for something that is not a file.
 
 use std::collections::{HashSet, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -173,41 +173,42 @@ pub async fn read(folder: &Path, file: &str) -> AppResult<Content> {
 }
 
 fn read_now(folder: &Path, file: &str) -> AppResult<Content> {
-    let path = match place(folder, file)? {
-        Ok(path) => path,
-        Err(why) => return Ok(why),
-    };
-    // Opening a pipe waits for who writes in it, and opening a device may do something.
-    let read = || -> std::io::Result<Content> {
-        if !path.symlink_metadata()?.is_file() {
-            return Ok(Content::NotAFile);
-        }
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(&path)?;
-        // It may be another one by now.
-        let about = file.metadata()?;
-        if !about.is_file() {
-            return Ok(Content::NotAFile);
-        }
-        if about.len() > MAX_SIZE {
-            return Ok(Content::TooLarge);
-        }
-        let mut bytes = Vec::with_capacity(about.len() as usize + 1);
-        file.take(MAX_SIZE + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_SIZE {
-            return Ok(Content::TooLarge);
-        }
-        if bytes.contains(&0) {
-            return Ok(Content::Binary);
-        }
-        Ok(Content::Text(match String::from_utf8(bytes) {
+    Ok(match read_exact(folder, file)? {
+        Ok(bytes) => Content::Text(match String::from_utf8(bytes) {
             Ok(text) => text,
             Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
-        }))
-    };
-    read().or_else(|error| why_not(&error))
+        }),
+        Err(why) => why,
+    })
+}
+
+/// What is in the file at `path`, that is not a link, or why it is not told.
+fn bytes(path: &Path) -> std::io::Result<Result<Vec<u8>, Content>> {
+    // Opening a pipe waits for who writes in it, and opening a device may do something.
+    if !path.symlink_metadata()?.is_file() {
+        return Ok(Err(Content::NotAFile));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    // It may be another one by now.
+    let about = file.metadata()?;
+    if !about.is_file() {
+        return Ok(Err(Content::NotAFile));
+    }
+    if about.len() > MAX_SIZE {
+        return Ok(Err(Content::TooLarge));
+    }
+    let mut bytes = Vec::with_capacity(about.len() as usize + 1);
+    file.take(MAX_SIZE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SIZE {
+        return Ok(Err(Content::TooLarge));
+    }
+    if bytes.contains(&0) {
+        return Ok(Err(Content::Binary));
+    }
+    Ok(Ok(bytes))
 }
 
 /// Where `file` of `folder` really is, or why it cannot be read.
@@ -229,6 +230,101 @@ fn why_not(error: &std::io::Error) -> AppResult<Content> {
         ErrorKind::NotFound | ErrorKind::NotADirectory => Ok(Content::Gone),
         ErrorKind::PermissionDenied => Ok(Content::NoPermission),
         _ => Err(files_error(error.to_string())),
+    }
+}
+
+/// What came of writing a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
+    Done,
+    /// Not written: what is there is not what was read, but this.
+    Changed(Content),
+}
+
+/// Puts `text` in `file`, a path from `folder`, only if what is there still is `before`. The file has one
+/// or the other whole at any moment, and keeps its permissions and attributes. Fails with
+/// [`FOLDER_GONE`] without its folder.
+pub async fn write(folder: &Path, file: &str, before: &str, text: &str) -> AppResult<Written> {
+    if text.len() as u64 > MAX_SIZE {
+        return Err(files_error("it is larger than 1 MB"));
+    }
+    let (folder, file) = (folder.to_owned(), file.to_owned());
+    let (before, text) = (before.to_owned(), text.to_owned());
+    // Without a limit: nobody would know if one that takes longer was written.
+    blocking(move || write_now(&folder, &file, &before, &text)).await
+}
+
+fn write_now(folder: &Path, file: &str, before: &str, text: &str) -> AppResult<Written> {
+    match read_exact(folder, file)? {
+        Ok(there) if there == before.as_bytes() => {}
+        _ => return Ok(Written::Changed(read_now(folder, file)?)),
+    }
+    let path = match place(folder, file)? {
+        Ok(path) => path,
+        Err(why) => return Ok(Written::Changed(why)),
+    };
+    let failed = |error: std::io::Error| match error.kind() {
+        ErrorKind::PermissionDenied => files_error("you do not have permission to change it"),
+        _ => files_error(error.to_string()),
+    };
+    // A file that is read-only could be replaced all the same: it is not what its owner wants.
+    let old = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(failed)?;
+    // Beside it, since only in the same disk one takes the place of the other at once.
+    let near = path.with_file_name(format!(".talo-{}.tmp", uuid::Uuid::new_v4()));
+    let replace = || -> std::io::Result<bool> {
+        let mut new = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&near)?;
+        new.write_all(text.as_bytes())?;
+        keep_look(&old, &new)?;
+        new.sync_all()?;
+        // An agent may have written it meanwhile.
+        if bytes(&path)?.as_deref() != Ok(before.as_bytes()) {
+            return Ok(false);
+        }
+        fs::rename(&near, &path).map(|()| true)
+    };
+    let replaced = replace();
+    if !matches!(replaced, Ok(true)) {
+        let _ = fs::remove_file(&near);
+    }
+    Ok(match replaced.map_err(failed)? {
+        true => Written::Done,
+        false => Written::Changed(read_now(folder, file)?),
+    })
+}
+
+/// Gives `new` the permissions of `old`, and what macOS keeps with it, such as its tags.
+fn keep_look(old: &File, new: &File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let what = libc::COPYFILE_XATTR | libc::COPYFILE_ACL;
+        // SAFETY: both files are open during the call, and no state is given.
+        let copied = unsafe {
+            libc::fcopyfile(old.as_raw_fd(), new.as_raw_fd(), std::ptr::null_mut(), what)
+        };
+        let error = std::io::Error::last_os_error();
+        // Some disks have none of that.
+        if copied != 0 && error.raw_os_error() != Some(libc::ENOTSUP) {
+            return Err(error);
+        }
+    }
+    new.set_permissions(old.metadata()?.permissions())
+}
+
+/// The bytes of `file`, if it is one that would be shown.
+fn read_exact(folder: &Path, file: &str) -> AppResult<Result<Vec<u8>, Content>> {
+    let path = match place(folder, file)? {
+        Ok(path) => path,
+        Err(why) => return Ok(Err(why)),
+    };
+    match bytes(&path) {
+        Ok(read) => Ok(read),
+        Err(error) => why_not(&error).map(Err),
     }
 }
 
