@@ -847,6 +847,7 @@ impl App {
         let shown = self.selected().map(str::to_owned);
         let screen = self.screen;
         let folder = self.shown_folder().map(str::to_owned);
+        let project = self.details_project().map(str::to_owned);
         // The agent may have changed the folder, or another program while the window was behind.
         let changed = match &message {
             Message::WindowFocused(focused) => *focused,
@@ -875,14 +876,14 @@ impl App {
         let another = self.selected() != shown.as_deref();
         if another {
             self.side.hold();
+            self.details.hold();
         }
-        if changed || another || self.shown_folder() != folder.as_deref() {
-            if self.side_tab().is_some() {
-                task = Task::batch([task, self.show_tab()]);
-            }
-            if self.details_visible() {
-                task = Task::batch([task, self.details_shown()]);
-            }
+        let moved = changed || another || self.shown_folder() != folder.as_deref();
+        if moved && self.side_tab().is_some() {
+            task = Task::batch([task, self.show_tab()]);
+        }
+        if (moved || self.details_project() != project.as_deref()) && self.details_visible() {
+            task = Task::batch([task, self.details_shown()]);
         }
         quit::set_busy(self.is_busy());
         let mut more = self.request_haze();
@@ -971,6 +972,9 @@ impl App {
             }
             Message::Escape if self.deletion.has_dialog() => {
                 return self.delete(delete_dialog::Event::Cancel);
+            }
+            Message::Escape if self.details.has_dialog() => {
+                return self.details_event(details::Event::Script(details::Script::Cancel));
             }
             Message::Escape => {
                 let cancel = self.shown_terminals().find_map(paste_dialog::cancel);
@@ -1599,7 +1603,10 @@ impl App {
 
     /// Whether a question about closing or deleting covers the window.
     fn has_dialog(&self) -> bool {
-        self.close.is_some() || self.deletion.has_dialog() || self.projects.has_dialog()
+        self.close.is_some()
+            || self.deletion.has_dialog()
+            || self.projects.has_dialog()
+            || self.details.has_dialog()
     }
 
     /// Esc and the rest of the keys are for the question that opens.
@@ -1630,6 +1637,7 @@ impl App {
             || self.deletion.is_deleting()
             || self.choices.is_storing()
             || self.projects.is_storing()
+            || self.details.is_storing()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -2175,7 +2183,8 @@ impl App {
             .close
             .map(|step| close_dialog::view(p, step, self.working()))
             .or_else(|| self.delete_view())
-            .or_else(|| self.removal_view());
+            .or_else(|| self.removal_view())
+            .or_else(|| self.script_dialog_view());
         paste_dialog::over(content.into(), dialog)
     }
 
@@ -2430,7 +2439,7 @@ impl App {
                 "details-toggle",
                 Icon::Details,
                 "Details",
-                self.details_visible(),
+                self.details_shown_now(),
                 Some(Message::Details(details::Event::Toggle)),
             );
             let buttons = (!self.side_panel_open()).then(|| self.panel_buttons());
