@@ -174,6 +174,8 @@ fn s7_what_is_written_is_an_address_or_is_searched_for() {
         ("example.com:8443/a b", "https://duckduckgo.com/?q=example.com%3A8443%2Fa+b"),
         ("example.com:8443/a", "https://example.com:8443/a"),
         ("http://example.com", "http://example.com/"),
+        ("localhost:3000/login?next=http://localhost:3000/a", "http://localhost:3000/login?next=http://localhost:3000/a"),
+        ("example.com/?u=https://foo.com", "https://example.com/?u=https://foo.com"),
         ("HTTPS://example.com/A", "https://example.com/A"),
         ("about:blank", "about:blank"),
         ("rust lifetimes", "https://duckduckgo.com/?q=rust+lifetimes"),
@@ -360,6 +362,26 @@ async fn s7_an_error_has_its_reason_and_retry_in_the_place_of_the_page() {
     rest(&mut window).await;
     assert!(window.app.shown_page().is_some());
     assert_eq!(window.app.browser(tab).unwrap().address(), second);
+
+    // Asked for and not there: the page stays, with its own address, and an error if there is a reason.
+    go(&mut window, tab, "example.com").await;
+    told(&mut window, tab, Report::Ended(None)).await;
+    let browser = window.app.browser(tab).unwrap();
+    assert!((browser.address(), browser.is_loading()) == (second, false) && browser.failure().is_none());
+    go(&mut window, tab, "example.com/a.zip").await;
+    told(&mut window, tab, Report::Ended(Some("It is a download".into()))).await;
+    rest(&mut window).await;
+    assert!(window.visible("It is a download").is_some());
+    assert_eq!(window.app.browser(tab).unwrap().address(), "https://example.com/a.zip");
+    window.press(id("browser-back")).await;
+    assert_eq!(window.app.browser(tab).unwrap().address(), second);
+    // A link of the page itself changes nothing.
+    told(&mut window, tab, Report::Ended(Some("It is a download".into()))).await;
+    assert!(window.app.browser(tab).unwrap().failure().is_none());
+    // A page may make its address and its title as long as it wants.
+    let long = format!("{second}{}", "a".repeat(5_000_000));
+    told(&mut window, tab, Report::State(page(&long, &"ñ".repeat(1_000_000)))).await;
+    assert!(window.app.browser(tab).unwrap().address().len() <= 8_192);
 
     // Its process ended: there is nothing behind.
     let stopped = Report::Failed { url: Some(second.into()), reason: "It stopped".into(), gone: true };

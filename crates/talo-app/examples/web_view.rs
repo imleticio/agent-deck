@@ -48,6 +48,7 @@ mod macos {
                  setTimeout(() => location = '/two', 50) }</script>",
             ),
             "/two" => html("Two", ""),
+            "/later" => html("Later", "<script>setTimeout(() => location = '/file', 700)</script>"),
             "/link" => {
                 html("Link", "<a href='/two' target=_blank style='position:fixed;inset:0'>Two</a>")
             }
@@ -63,6 +64,17 @@ mod macos {
                 "<script>setTimeout(() => { alert('hello'); \
                  document.title = `${confirm('sure?')} ${prompt('name?')}` }, 50)</script>",
             ),
+            // A frame, and an address of another site that never answers.
+            "/frame" => html(
+                "Frame",
+                "<iframe srcdoc=\"<script>setTimeout(() => open('/two'), 20)</script>\"></iframe>\
+                 <script>setTimeout(() => document.title = 'Still framed', 500)</script>",
+            ),
+            "/away" => html(
+                "Away",
+                "<script>setTimeout(() => location = `http://127.0.0.1:${location.port}/hang`, 20);\
+                 setTimeout(() => document.title = 'Still here too', 500)</script>",
+            ),
             "/file" => ("Content-Disposition: attachment; filename=a.txt", "a".into()),
             _ => html("Nothing", ""),
         }
@@ -75,6 +87,9 @@ mod macos {
                 let first = lines.next().unwrap_or_default();
                 lines.take_while(|line| !line.is_empty()).for_each(drop);
                 let path = first.split(' ').nth(1).unwrap_or("/");
+                if path == "/hang" {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
                 let (header, body) = page(path);
                 let length = body.len();
                 let _ = write!(
@@ -261,6 +276,42 @@ mod macos {
         browser.load(&url("/bad"));
         browser.titled("Still here");
         assert_eq!(browser.state.url, Some(url("/bad")), "nothing took it away");
+
+        browser.load(&url("/frame"));
+        browser.titled("Still framed");
+        assert_eq!(browser.state.url, Some(url("/frame")), "a frame does not take the page away");
+
+        browser.load(&url("/away"));
+        let away = url("/away");
+        browser.until("the address of what is seen", |state, _| {
+            let other = state.url.as_deref().is_some_and(|url| url.contains("127.0.0.1"));
+            assert!(!other, "it is not there yet");
+            (state.title == "Still here too" && state.loading && state.url.as_ref() == Some(&away)).then_some(())
+        });
+        println!("ok: its own address");
+
+        // What was asked for and does not come leaves the page, and says so.
+        let ended = |wanted: Option<&'static str>| {
+            move |_: &State, message: Option<&Message>| match message {
+                Some(Message::Browser(Event::Told { report: Report::Ended(why), .. })) => {
+                    assert_eq!(why.is_some(), wanted.is_some());
+                    assert!(why.iter().all(|why| why.contains(wanted.unwrap())), "{why:?}");
+                    Some(())
+                }
+                _ => None,
+            }
+        };
+        browser.load(&url("/one"));
+        browser.titled("One");
+        browser.load(&url("/file"));
+        browser.until("a download over a page", ended(Some("is a download")));
+        browser.load(&url("/two"));
+        browser.titled("Two");
+        browser.load(&url("/later"));
+        browser.titled("Later");
+        browser.load(&url("/hang"));
+        browser.until("the page went elsewhere", ended(None));
+        println!("ok: what does not come");
 
         // The keys go to the app, then to the browser, only while the page has the keyboard.
         let command = NSEventModifierFlags::Command;

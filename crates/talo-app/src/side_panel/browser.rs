@@ -48,6 +48,9 @@ const SLOW: Duration = Duration::from_millis(300);
 
 /// The height of the line of the progress, under the address.
 const LINE: f32 = 2.0;
+/// The most of an address and of a title that a page gives: they are drawn whole.
+const LONGEST_URL: usize = 8_192;
+const LONGEST_TITLE: usize = 300;
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -181,7 +184,9 @@ impl Browser {
 
     fn told(&mut self, report: Report) {
         match report {
-            Report::State(state) => {
+            Report::State(mut state) => {
+                state.url = state.url.map(|url| cut(url, LONGEST_URL));
+                state.title = cut(state.title, LONGEST_TITLE);
                 // To a part of the same page: nothing else says that it is there.
                 if self.committed && !state.loading && self.wanted == state.url {
                     self.wanted = None;
@@ -192,6 +197,14 @@ impl Browser {
                 self.committed = true;
                 self.failure = None;
                 self.wanted = None;
+            }
+            Report::Ended(reason) => {
+                let Some(url) = self.wanted.take() else {
+                    return;
+                };
+                self.state.loading = false;
+                self.failure =
+                    reason.map(|reason| Failure { reason, url: Some(url), at: Instant::now() });
             }
             Report::Failed { url, reason, gone } => {
                 self.committed &= !gone;
@@ -207,6 +220,11 @@ impl Browser {
             Report::Keyboard(false) | Report::Shortcut(_) => {}
         }
     }
+}
+
+fn cut(mut text: String, longest: usize) -> String {
+    text.truncate(text.floor_char_boundary(longest));
+    text
 }
 
 /// The servers of this computer, as last read.
@@ -258,7 +276,8 @@ pub fn address(typed: &str) -> Option<Result<String, String>> {
     let scheme = typed.split(':').next().unwrap_or_default();
     let other = typed.contains(':') && others.iter().any(|other| scheme.eq_ignore_ascii_case(other));
     if let Some((scheme, _)) = typed.split_once("://")
-        && !scheme.contains(char::is_whitespace)
+        // Not one that goes later in the address.
+        && scheme.chars().all(|it| it.is_ascii_alphanumeric() || matches!(it, '+' | '-' | '.'))
     {
         return Some(match url::Url::parse(typed) {
             Ok(url) if is_allowed(url.as_str()) => Ok(url.into()),

@@ -84,6 +84,9 @@ pub enum Report {
     State(State),
     /// The answer came and is being drawn: there is a page to see.
     Committed,
+    /// What the app asked for ended without a page, and what was there stays; why, if there is something
+    /// to say.
+    Ended(Option<String>),
     /// `gone`: also what was there.
     Failed { url: Option<String>, reason: String, gone: bool },
     /// The page has the keyboard, or not any more.
@@ -307,6 +310,9 @@ mod macos {
             // SAFETY: plain setters of a new configuration, on the main thread. Its data store is the app's
             // own, so logins last; nothing of the app is given to the pages.
             let configuration = unsafe { WKWebViewConfiguration::new(main_thread) };
+            // Another window opens in the same view, so only a click may ask for it: a frame would
+            // otherwise take the whole page away.
+            unsafe { configuration.preferences().setJavaScriptCanOpenWindowsAutomatically(false) };
             unsafe { configuration.setApplicationNameForUserAgent(Some(&NSString::from_str(AS_SAFARI))) };
             let this = Self::alloc(main_thread).set_ivars(tab);
             // SAFETY: WKWebView's own `init`, with its types.
@@ -392,9 +398,13 @@ mod macos {
         request: Cell<u64>,
         /// There is a page to see.
         committed: Cell<bool>,
+        /// The address of that page.
+        here: RefCell<Option<String>>,
+        /// What the app asked for last, and did not end.
+        asked: RefCell<Option<Retained<WKNavigation>>>,
         /// Why the last address was refused.
         refused: Cell<Option<&'static str>>,
-        /// The page may not ask any more, until another one comes.
+        /// The page may not ask any more, until the app goes somewhere: it could load itself again.
         silent: Cell<bool>,
         /// The question of the page on the window.
         asking: RefCell<Option<Retained<NSWindow>>>,
@@ -418,7 +428,7 @@ mod macos {
                 _context: *mut std::ffi::c_void,
             ) {
                 if let Some(view) = object.and_then(|object| object.downcast_ref::<WKWebView>()) {
-                    self.report(Report::State(state(view)));
+                    self.report(Report::State(self.state(view)));
                 }
             }
         }
@@ -484,29 +494,42 @@ mod macos {
             #[unsafe(method(webView:didCommitNavigation:))]
             fn committed(&self, view: &WKWebView, _navigation: Option<&WKNavigation>) {
                 self.ivars().committed.set(true);
-                self.ivars().silent.set(false);
+                self.ivars().here.replace(state(view).url);
                 self.report(Report::Committed);
-                self.report(Report::State(state(view)));
+                self.report(Report::State(self.state(view)));
             }
 
             #[unsafe(method(webView:didFinishNavigation:))]
             fn finished(&self, view: &WKWebView, _navigation: Option<&WKNavigation>) {
-                self.report(Report::State(state(view)));
+                self.report(Report::State(self.state(view)));
             }
 
             #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-            fn failed(&self, view: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
-                self.report(Report::State(state(view)));
+            fn failed(&self, view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
+                self.report(Report::State(self.state(view)));
+                let asked = self.ivars().asked.borrow().as_deref().map(std::ptr::from_ref);
+                // Not one of the page, nor one that the app left for another.
+                let ours = asked.is_some() && asked == navigation.map(std::ptr::from_ref);
                 let refused = self.ivars().refused.take();
                 // SAFETY: a constant.
                 let network = &*error.domain() == unsafe { NSURLErrorDomain };
                 let url = failing(error);
                 let reason = match error.code() {
-                    CANCELLED if network => return,
+                    CANCELLED if network => {
+                        if ours {
+                            self.report(Report::Ended(None));
+                        }
+                        return;
+                    }
                     REFUSED if !network => match refused {
                         // Over a page, a link that is not followed leaves it as it is.
                         Some(refused) if !self.ivars().committed.get() => refused.to_owned(),
-                        _ => return,
+                        _ => {
+                            if ours {
+                                self.report(Report::Ended(refused.map(str::to_owned)));
+                            }
+                            return;
+                        }
                     },
                     code => {
                         let host = url.as_deref().and_then(crate::side_panel::browser::host);
@@ -611,12 +634,29 @@ mod macos {
                 tab,
                 request: Cell::new(0),
                 committed: Cell::new(false),
+                here: RefCell::new(None),
+                asked: RefCell::new(None),
                 refused: Cell::new(None),
                 silent: Cell::new(false),
                 asking: RefCell::new(None),
             });
             // SAFETY: NSObject's `init`.
             unsafe { msg_send![super(this), init] }
+        }
+
+        /// What `view` has. While another page is on its way WebKit gives the address of that one, which
+        /// would be over what this one draws: it is only given if it is of the same site.
+        fn state(&self, view: &WKWebView) -> State {
+            let mut state = state(view);
+            if self.ivars().committed.get() {
+                let mut here = self.ivars().here.borrow_mut();
+                if state.loading && !same_site(here.as_deref(), state.url.as_deref()) {
+                    state.url.clone_from(&here);
+                } else {
+                    here.clone_from(&state.url);
+                }
+            }
+            state
         }
 
         fn report(&self, what: Report) {
@@ -675,6 +715,11 @@ mod macos {
             self.ivars().asking.replace(Some(alert.window()));
             alert.beginSheetModalForWindow_completionHandler(&window, Some(&ended));
         }
+    }
+
+    fn same_site(one: Option<&str>, other: Option<&str>) -> bool {
+        let site = |url: Option<&str>| url::Url::parse(url?).ok().map(|url| url.origin());
+        site(one).is_some_and(|one| Some(one) == site(other))
     }
 
     fn address_of(request: &NSURLRequest) -> String {
@@ -756,6 +801,7 @@ mod macos {
         fn ask_for(&self, request: u64) {
             self.guide.ivars().request.set(request);
             self.guide.ivars().refused.set(None);
+            self.guide.ivars().asked.replace(None);
         }
 
         /// Hides it; the keyboard it had is for iced's view.
@@ -835,11 +881,13 @@ mod macos {
             Order::Load { tab, request, url } => {
                 let page = pages.entry(tab).or_insert_with(|| Page::new(main_thread, over, tab));
                 page.ask_for(request);
+                page.guide.ivars().silent.set(false);
                 // The last door: whatever asked for it.
                 let url = Some(url).filter(|url| is_allowed(url));
                 if let Some(url) = url.and_then(|url| NSURL::URLWithString(&NSString::from_str(&url))) {
                     // SAFETY: a request of its own, on the main thread.
-                    unsafe { page.view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
+                    let asked = unsafe { page.view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
+                    page.guide.ivars().asked.replace(asked);
                 }
             }
             Order::Back { tab, request } | Order::Forward { tab, request } | Order::Reload { tab, request } => {
@@ -847,6 +895,7 @@ mod macos {
                     return;
                 };
                 page.ask_for(request);
+                page.guide.ivars().silent.set(false);
                 // SAFETY: plain calls on the main thread; without a page to go to they do nothing.
                 unsafe {
                     match order {
