@@ -699,7 +699,7 @@ pub struct App {
     haze_source: Option<(String, Arc<image::RgbImage>)>,
     haze_decoding: Option<String>,
     haze_failed: Option<String>,
-    /// Rendered hazes, newest first, at most [`HAZE_CACHE`].
+    /// Rendered hazes, newest first, at most [`HAZE_CACHE`] of each target.
     haze_cache: Vec<(haze::Key, iced::widget::image::Handle)>,
     /// Hazes waiting for their debounce or being rendered.
     haze_pending: HashSet<haze::Key>,
@@ -731,8 +731,9 @@ pub const ANSWER_PAUSE: Duration = Duration::from_millis(400);
 const WRITER_AFTER: Duration = Duration::from_millis(220);
 const DOTS_AFTER: Duration = Duration::from_millis(300);
 
-/// How many rendered hazes are kept (the card's empty and session variants, the preview's).
-pub const HAZE_CACHE: usize = 4;
+/// How many rendered hazes are kept of each target (the card's empty and session variants, and the
+/// one behind the Settings).
+pub const HAZE_CACHE: usize = 3;
 
 /// A haze is rendered only once its inputs stayed the same this long (resizes, slider drags).
 pub const HAZE_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -1525,7 +1526,8 @@ impl App {
                 }
             }
             Message::HazeDue(key) => {
-                let wanted = self.wanted_hazes().contains(&Some(key.clone()));
+                let wanted = self.wanted_hazes().contains(&Some(key.clone()))
+                    || self.next_haze_key().as_ref() == Some(&key);
                 let source = self
                     .haze_source
                     .as_ref()
@@ -1564,7 +1566,13 @@ impl App {
                 self.haze_renders += 1;
                 self.haze_cache.retain(|(cached, _)| *cached != key);
                 self.haze_cache.insert(0, (key, handle));
-                self.haze_cache.truncate(HAZE_CACHE);
+                // Each target has its own room: one that is resized does not take that of the rest.
+                let mut kept = HashMap::new();
+                self.haze_cache.retain(|(cached, _)| {
+                    let count = kept.entry(cached.target).or_insert(0);
+                    *count += 1;
+                    *count <= HAZE_CACHE
+                });
             }
             Message::Terminal(event) => {
                 self.follow_typing(&event);
@@ -1758,16 +1766,27 @@ impl App {
             )];
         }
         let mut tasks = Vec::new();
-        for key in self.wanted_hazes().into_iter().flatten() {
+        // The one of the card goes first, and then the one it turns into.
+        let next = self.next_haze_key().filter(|_| self.haze_image().is_some());
+        for key in self.wanted_hazes().into_iter().chain([next]).flatten() {
             // While its target renders, the wanted key waits: `HazeRendered` asks again.
             if self.cached(&key).is_none()
                 && !self.haze_rendering.contains(&key.target)
                 && self.haze_pending.insert(key.clone())
             {
-                tasks.push(Task::perform(
-                    off_thread(|| std::thread::sleep(HAZE_DEBOUNCE)),
-                    move |_| Message::HazeDue(key),
-                ));
+                // A size or an opacity may be on its way to another; not a card that only turns.
+                let turns = key.target == haze::Target::Card
+                    && self.haze_cache.iter().any(|(it, _)| {
+                        (it.target, it.width, it.height) == (key.target, key.width, key.height)
+                            && it.layer.session != key.layer.session
+                    });
+                tasks.push(if turns {
+                    Task::done(Message::HazeDue(key))
+                } else {
+                    Task::perform(off_thread(|| std::thread::sleep(HAZE_DEBOUNCE)), move |_| {
+                        Message::HazeDue(key)
+                    })
+                });
             }
         }
         tasks
@@ -3252,8 +3271,20 @@ impl App {
     /// or with scope `empty` in a chat with messages. In a chat with messages it is the session
     /// variant, with the transcript gradient while the chat page is shown.
     pub fn haze_key(&self) -> Option<haze::Key> {
+        self.card_haze_key(self.session_empty())
+    }
+
+    /// The one that the first message sent, or a new draft, turns it into: rendered before, so that
+    /// the card changes at once.
+    fn next_haze_key(&self) -> Option<haze::Key> {
+        if self.screen != Screen::Chat {
+            return None;
+        }
+        self.card_haze_key(!self.session_empty())
+    }
+
+    fn card_haze_key(&self, session_empty: bool) -> Option<haze::Key> {
         let image = self.haze_path()?;
-        let session_empty = self.session_empty();
         let transcript = self.screen == Screen::Chat && !session_empty;
         let layer = haze::layer(&self.chat_background, true, session_empty, transcript)?;
         haze::Key::new(
