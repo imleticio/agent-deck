@@ -229,7 +229,7 @@ pub fn resolved(path: &Path) -> PathBuf {
 /// What git answers in `folder`. What it starts is ended if the time passes, or if nobody waits. Nobody
 /// asked for it, so it runs nothing that the repository says to and downloads nothing. Only the filters
 /// of its files (git-lfs, git-crypt) are left: without them what is the same would seem changed.
-async fn git(folder: &Path, args: &[&str], limit: Duration) -> AppResult<String> {
+pub(crate) async fn git(folder: &Path, args: &[&str], limit: Duration) -> AppResult<String> {
     // Waiting for the `PATH` is not git's time.
     let mut command = search_path::command("git").await;
     command

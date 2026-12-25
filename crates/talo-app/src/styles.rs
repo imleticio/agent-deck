@@ -490,6 +490,28 @@ pub fn composer(
     }
 }
 
+/// The box of a search: a faint fill of `foreground`.
+pub fn search_box(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.foreground, 0.06).into()),
+        border: border::rounded(RADIUS),
+        ..container::Style::default()
+    }
+}
+
+/// A field inside a box that is drawn apart: only its text.
+pub fn bare_field(p: &'static Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, _| text_input::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
+        icon: p.muted_foreground,
+        placeholder: p.muted_foreground,
+        value: p.foreground,
+        selection: faded(p.ring, 0.35),
+    }
+}
+
 /// The title of a thread as a field: on `background` with an `input` border, `ring` with the focus.
 pub fn title_field(
     p: &'static Palette,
