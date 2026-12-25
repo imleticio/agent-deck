@@ -234,7 +234,7 @@ pub(crate) struct Reading {
     /// Why the last link was not opened.
     link_error: Option<String>,
     /// The program that opens a URL in the browser.
-    link_opener: OsString,
+    pub(crate) link_opener: OsString,
 }
 
 impl Default for Reading {
@@ -514,7 +514,7 @@ fn could_not_open(error: &str) -> String {
 }
 
 /// Runs `program` with `url` as its only argument, without a shell.
-fn open(program: OsString, url: &str) -> Result<(), String> {
+pub(crate) fn open(program: OsString, url: &str) -> Result<(), String> {
     let output = Command::new(program)
         .arg(url)
         .output()

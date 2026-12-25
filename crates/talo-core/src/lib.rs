@@ -10,6 +10,7 @@ pub mod errors;
 pub mod files;
 pub mod git;
 pub mod github;
+pub mod local_servers;
 pub mod models;
 pub mod search_path;
 pub mod services;
