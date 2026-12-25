@@ -9,9 +9,10 @@ use std::sync::Arc;
 use crate::agents::claude::ClaudeAdapter;
 use crate::agents::opencode::{self, OpenCodeAdapter};
 use crate::agents::{AgentAdapter, AgentModelChoice, PermissionLevel};
-use crate::database::Database;
+use crate::database::{Database, ProjectScript};
 use crate::errors::{AppError, AppResult};
 use crate::git;
+use crate::github::{self, GitHubLink};
 use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
     ProjectFolder,
@@ -162,6 +163,38 @@ impl Core {
             .await
     }
 
+    /// The commands that a project offers, in the order they were added.
+    pub async fn project_scripts(&self, project_id: String) -> AppResult<Vec<ProjectScript>> {
+        self.run(move |db| db.list_scripts(&project_id)).await
+    }
+
+    pub async fn add_project_script(
+        &self,
+        project_id: String,
+        name: String,
+        command: String,
+    ) -> AppResult<()> {
+        self.run(move |db| db.add_script(&project_id, &name, &command)).await
+    }
+
+    pub async fn change_project_script(
+        &self,
+        script_id: String,
+        name: String,
+        command: String,
+    ) -> AppResult<()> {
+        self.run(move |db| db.change_script(&script_id, &name, &command)).await
+    }
+
+    pub async fn delete_project_script(&self, script_id: String) -> AppResult<()> {
+        self.run(move |db| db.delete_script(&script_id)).await
+    }
+
+    /// The threads of `folder` are on `branch` from now on.
+    pub async fn move_to_branch(&self, folder: String, branch: String) -> AppResult<()> {
+        self.run(move |db| db.move_to_branch(&folder, &branch)).await
+    }
+
     /// Creates a conversation. With `repository_path`, the repository root and current branch
     /// (or short revision when detached) are resolved through git and stored with it.
     pub async fn create_conversation(
@@ -205,6 +238,24 @@ impl Core {
         .await
     }
 
+    /// A conversation beside `thread_id`: its first message starts from everything said in the thread,
+    /// and nothing of it changes the thread. It is in no list, always asks before changing something,
+    /// and is gone when it is ended ([`Core::end_side_conversation`]), its thread deleted or the app
+    /// started again.
+    pub async fn create_side_conversation(&self, thread_id: String) -> AppResult<Conversation> {
+        self.run(move |db| persistence::create_side_conversation(&db, thread_id))
+            .await
+    }
+
+    /// Stops what it does, if anything, and deletes it.
+    pub async fn end_side_conversation(&self, conversation_id: String) -> AppResult<()> {
+        let agents = self.agents.clone();
+        tokio::spawn(async move { agents.end_side_conversation(conversation_id).await })
+            .await
+            .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
+    }
+
+    /// Only the threads: not the conversations beside them.
     pub async fn list_conversations(
         &self,
         project_id: Option<String>,
@@ -278,6 +329,31 @@ impl Core {
         tokio::spawn(async move { agents.delete_conversation(conversation_id).await })
             .await
             .map_err(|error| AppError::new(STORAGE_ERROR, error.to_string()))?
+    }
+
+    /// The issues and pull requests linked to a thread, in the order they were added.
+    pub async fn links(&self, conversation_id: String) -> AppResult<Vec<GitHubLink>> {
+        self.run(move |db| db.links(&conversation_id)).await
+    }
+
+    /// Links what `text` says, a link or a short one, to a thread; `#12` is of the repository of
+    /// `folder`. Fails with `validation` if it is none, and with `duplicate` if it is there.
+    pub async fn add_link(
+        &self,
+        conversation_id: String,
+        text: String,
+        folder: Option<String>,
+    ) -> AppResult<GitHubLink> {
+        let repository = match folder.filter(|_| text.trim_start().starts_with('#')) {
+            Some(folder) => github::repository_of(folder).await,
+            None => None,
+        };
+        let link = GitHubLink::parse(&text, repository.as_deref())?;
+        self.run(move |db| db.add_link(&conversation_id, &link).map(|()| link)).await
+    }
+
+    pub async fn remove_link(&self, conversation_id: String, link: GitHubLink) -> AppResult<()> {
+        self.run(move |db| db.remove_link(&conversation_id, &link)).await
     }
 
     pub async fn create_message(

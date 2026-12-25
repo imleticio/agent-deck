@@ -109,6 +109,10 @@ impl Attention {
         self.window_focused = focused;
     }
 
+    pub(crate) fn is_focused(&self) -> bool {
+        self.window_focused
+    }
+
     pub(crate) fn toggle_working(&mut self) {
         self.working_folded = !self.working_folded;
     }

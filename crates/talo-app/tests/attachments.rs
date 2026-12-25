@@ -246,3 +246,25 @@ async fn ca8_an_agent_that_does_not_see_images_gets_none() {
     assert_eq!(window.app.attach_notices(), [UNSUPPORTED]);
     assert_eq!(window.count(UNSUPPORTED), 1);
 }
+
+#[tokio::test]
+async fn a_file_dropped_over_the_side_panel_shows_the_field_it_goes_to() {
+    let (_dir, app, ids) = chats(&["A"]).await;
+    let mut window = Window::open(app, SIZE).await;
+    window.send(Message::Open(ids[0].clone())).await;
+    window.press(id("side-panel-toggle")).await;
+    window.press(id("side-panel-maximize")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    window.wait(Duration::from_millis(50)).await;
+    let covers = |window: &mut Window| {
+        let panel = window.visible(id("side-panel")).unwrap();
+        panel.width == window.visible(id("main")).unwrap().width
+    };
+    assert!(covers(&mut window));
+    let (_files, file) = files_png();
+    window.send(Message::Attach(Event::Dropped(file))).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    window.wait(Duration::from_millis(50)).await;
+    assert_eq!(window.app.attached(), 1);
+    assert!(!covers(&mut window));
+}

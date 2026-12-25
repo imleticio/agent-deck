@@ -18,6 +18,10 @@ pub const MAX_OPACITY: u8 = 70;
 pub const SIDEBAR_WIDTH: u16 = 256;
 pub const SIDEBAR_MIN: u16 = 208;
 
+/// The side panel's width in a new installation, and the least it can have.
+pub const PANEL_WIDTH: u16 = 540;
+pub const PANEL_MIN: u16 = 360;
+
 /// The preference file in the data dir.
 pub const FILE: &str = "preferences.json";
 
@@ -64,7 +68,8 @@ impl fmt::Display for Scope {
 
 /// The preferences as stored: `{"imagePath", "scope", "emptyOpacity", "sessionOpacity", "haze",
 /// "translucentWindow", "sidebarWidth", "sidebarVisible"}`, `"lastModels"` if there is one, and
-/// `"permissionLevel"` and `"byProject"` if they are not the ones at first.
+/// `"permissionLevel"`, `"byProject"`, `"panelWidth"`, `"detailsVisible"` and `"editor"` if they
+/// are not the ones at first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
     /// The image copied into `<data_dir>/backgrounds/`; `None`: no background.
@@ -90,6 +95,12 @@ pub struct Preference {
     pub permission: PermissionLevel,
     /// `By project`: the threads are listed by project and worktree, and not by section (HU #7).
     pub by_project: bool,
+    /// The side panel's last width ([`PANEL_WIDTH`] at first).
+    pub panel_width: u16,
+    /// The card with the details of the thread is shown over the chat.
+    pub details_visible: bool,
+    /// The editor that a folder was last opened in, by its id; `None`: the first one that is found.
+    pub editor: Option<String>,
 }
 
 impl Default for Preference {
@@ -106,6 +117,9 @@ impl Default for Preference {
             last_models: BTreeMap::new(),
             permission: PermissionLevel::default(),
             by_project: true,
+            panel_width: PANEL_WIDTH,
+            details_visible: false,
+            editor: None,
         }
     }
 }
@@ -192,6 +206,13 @@ pub fn load(data_dir: &Path) -> Preference {
             .get("byProject")
             .and_then(Value::as_bool)
             .unwrap_or(defaults.by_project),
+        panel_width: stored
+            .get("panelWidth")
+            .and_then(Value::as_f64)
+            // As the sidebar's.
+            .map_or(defaults.panel_width, |width| (width.round() as u16).max(PANEL_MIN)),
+        details_visible: flag("detailsVisible"),
+        editor: stored.get("editor").and_then(Value::as_str).map(str::to_owned),
     }
 }
 
@@ -220,6 +241,15 @@ pub fn save(data_dir: &Path, preference: &Preference) -> io::Result<()> {
     }
     if !preference.by_project {
         json.push_str(r#","byProject":false"#);
+    }
+    if preference.panel_width != PANEL_WIDTH {
+        json.push_str(&format!(r#","panelWidth":{}"#, preference.panel_width));
+    }
+    if preference.details_visible {
+        json.push_str(r#","detailsVisible":true"#);
+    }
+    if let Some(editor) = &preference.editor {
+        json.push_str(&format!(r#","editor":{}"#, Value::from(editor.as_str())));
     }
     json.push('}');
     let temporary = data_dir.join(format!("{FILE}.tmp"));

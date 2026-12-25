@@ -881,7 +881,7 @@ async fn ca7_a_new_thread_starts_in_the_folder_of_a_worktree() {
     );
     let label = talo_app::repository_label(&place.folder(DOCS), Some("docs-v2"));
     assert_eq!(app.repository_label(), Some(label));
-    assert!(shows(&app, "Current checkout"));
+    assert!(shows(&app, "docs-v2"));
 
     let mut run = start(&mut app, "hello");
     while app.chat().is_none() {
@@ -1154,6 +1154,8 @@ async fn ca8_without_projects_or_without_the_folder_of_one() {
 #[tokio::test]
 async fn until_git_answers_the_threads_are_under_their_project() {
     let (place, _, ids) = example().await;
+    // The new thread is in the folder of the last one, whose repository is read for the message field.
+    place.thread(Some(&ids[1]), "Prices", Some("dev/web")).await;
     let mut app = boot(place.data()).await;
     assert_eq!(
         tree(&app)[..2],

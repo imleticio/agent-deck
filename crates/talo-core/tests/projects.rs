@@ -466,7 +466,7 @@ async fn ca4_a_version_11_database_keeps_everything_and_its_projects_have_no_fol
         connection
             .query_row("PRAGMA user_version", [], version)
             .unwrap(),
-        12
+        13
     );
 }
 

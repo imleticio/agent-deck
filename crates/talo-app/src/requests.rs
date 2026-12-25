@@ -132,9 +132,15 @@ fn from_line(subagent: &Subagent) -> String {
     }
 }
 
-/// The id of the field of `Other` in question `question`.
-fn other_id(question: usize) -> String {
-    format!("other-{question}")
+/// The ids of the scroll of the questions, and of the field of `Other` in question `question`. A side
+/// conversation has its own: both cards may be on screen.
+fn questions_id(side: bool) -> String {
+    if side { format!("side-{QUESTIONS}") } else { QUESTIONS.to_owned() }
+}
+
+fn other_id(question: usize, side: bool) -> String {
+    let start = if side { "side-" } else { "" };
+    format!("{start}other-{question}")
 }
 
 impl Chat {
@@ -184,9 +190,7 @@ impl App {
     }
 
     fn waiting(&self, conversation_id: &str) -> impl Iterator<Item = &AgentEvent> {
-        self.chat
-            .iter()
-            .chain(self.background.values())
+        self.chats()
             .find(|chat| chat.conversation.id == conversation_id)
             .into_iter()
             .flat_map(Chat::waiting)
@@ -198,7 +202,7 @@ impl App {
         let answered = self
             .answered
             .is_some_and(|answered| answered.elapsed() < ANSWER_PAUSE);
-        let mut chats = self.chat.iter().chain(self.background.values());
+        let mut chats = self.chats();
         answered
             || chats.any(|chat| chat.conversation.id == conversation_id && chat.just_replaced())
     }
@@ -247,6 +251,7 @@ impl App {
             action,
         } = event;
         let paused = self.paused(&conversation_id);
+        let side = self.is_side(&conversation_id);
         let Some(chat) = self.chat_mut(&conversation_id) else {
             return Task::none();
         };
@@ -265,8 +270,8 @@ impl App {
                     // It opens under `Other`, that may be the last thing in sight.
                     let y = FIELD_HEIGHT;
                     return Task::batch([
-                        operation::scroll_by(QUESTIONS, AbsoluteOffset { x: 0.0, y }),
-                        operation::focus(other_id(question)),
+                        operation::scroll_by(questions_id(side), AbsoluteOffset { x: 0.0, y }),
+                        operation::focus(other_id(question, side)),
                     ]);
                 }
             }
@@ -410,6 +415,7 @@ impl App {
         live: bool,
     ) -> Element<'a, Message> {
         let drafts = chat.drafts(id);
+        let side = self.is_side(&chat.conversation.id);
         let views = questions.iter().enumerate().map(|(index, question)| {
             let draft = drafts.get(index);
             let act = |action| live.then(|| question_message(&chat.conversation.id, id, action));
@@ -428,7 +434,7 @@ impl App {
             view = view.push(option(Choice::Other, other, OTHER, ""));
             if let Some(draft) = draft.filter(|draft| draft.other) {
                 let mut field = text_input("Type your answer", &draft.text)
-                    .id(other_id(index))
+                    .id(other_id(index, side))
                     .size(13)
                     .padding([8, 12])
                     .style(styles::answer_field(self.palette));
@@ -445,7 +451,7 @@ impl App {
         });
         // At the right, room for the scrollbar.
         let views = container(column(views).spacing(16)).padding(iced::Padding::ZERO.right(12));
-        let views = scrollable(views).id(QUESTIONS).width(Fill);
+        let views = scrollable(views).id(questions_id(side)).width(Fill);
         container(views.style(styles::scrollbar(self.palette)))
             .max_height(self.request_height(QUESTIONS_HEIGHT))
             .into()

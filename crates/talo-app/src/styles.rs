@@ -186,13 +186,49 @@ pub fn answer_field(
     }
 }
 
-/// The main button of a card (`Approve`): white text on the accent, darker on hover, faded when it
-/// is disabled.
+/// A field of several lines on the pane, as [`answer_field`].
+pub fn text_area(
+    p: &'static Palette,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_, status| {
+        let edge = match status {
+            text_editor::Status::Focused { .. } => p.ring,
+            _ => over(p.background, p.input),
+        };
+        text_editor::Style {
+            background: p.background.into(),
+            border: border::rounded(RADIUS).width(1).color(edge),
+            placeholder: p.muted_foreground,
+            value: p.foreground,
+            selection: faded(p.ring, 0.35),
+        }
+    }
+}
+
+/// A row or a small button on the pane: nothing until the mouse is on it.
+pub fn quiet(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let wash = match status {
+            button::Status::Hovered => Some(0.06),
+            button::Status::Pressed => Some(0.1),
+            button::Status::Active | button::Status::Disabled => None,
+        };
+        button::Style {
+            background: wash.map(|wash| mix(p.background, p.foreground, wash).into()),
+            text_color: if wash.is_some() { p.foreground } else { p.muted_foreground },
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The main button of a card (`Approve`): on the accent, softer on hover, faded when it is disabled.
 pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let fill = match status {
             button::Status::Hovered | button::Status::Pressed => {
-                mix(Color::BLACK, p.primary, 0.88)
+                mix(p.background, p.primary, 0.88)
             }
             button::Status::Active => p.primary,
             button::Status::Disabled => mix(p.background, p.primary, 0.4),
@@ -448,6 +484,28 @@ pub fn composer(
         } else {
             mix(composer_fill(p), p.muted_foreground, 0.8)
         },
+        value: p.foreground,
+        selection: faded(p.ring, 0.35),
+    }
+}
+
+/// The box of a search: a faint fill of `foreground`.
+pub fn search_box(p: &'static Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(p.foreground),
+        background: Some(mix(p.background, p.foreground, 0.06).into()),
+        border: border::rounded(RADIUS),
+        ..container::Style::default()
+    }
+}
+
+/// A field inside a box that is drawn apart: only its text.
+pub fn bare_field(p: &'static Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, _| text_input::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
+        icon: p.muted_foreground,
+        placeholder: p.muted_foreground,
         value: p.foreground,
         selection: faded(p.ring, 0.35),
     }
@@ -720,5 +778,80 @@ pub fn remove_image() -> impl Fn(&Theme, button::Status) -> button::Style {
         border: border::rounded(9),
         shadow: Shadow::default(),
         snap: true,
+    }
+}
+
+/// A line of the diff that was added or removed: a wash of its `color`.
+pub fn line_wash(p: &Palette, color: Color) -> Color {
+    mix(p.background, color, 0.13)
+}
+
+/// The lines that are left out between those of the diff.
+pub fn diff_note(p: &Palette) -> Color {
+    mix(p.background, p.foreground, 0.03)
+}
+
+/// The heading of a file in the diff, which folds it. Opaque: its lines go behind it.
+pub fn diff_heading(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = mix(p.background, p.foreground, if hovered { 0.1 } else { 0.06 });
+        button::Style {
+            background: Some(fill.into()),
+            text_color: p.foreground,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A scope of the diff: its mark is drawn behind it.
+pub fn segment(p: &'static Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: if active || hovered { p.foreground } else { p.muted_foreground },
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A card over the messages: `card`, with a soft shadow.
+pub fn floating_card(p: &Palette) -> container::Style {
+    container::Style {
+        text_color: Some(p.foreground),
+        background: Some(p.card.into()),
+        border: border::rounded(RADIUS_XL).width(1).color(over(p.card, p.border)),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+            offset: iced::Vector::new(0.0, 6.0),
+            blur_radius: 20.0,
+        },
+        snap: true,
+    }
+}
+
+/// A row of a [`floating_card`], also with its menu `open`; `muted-foreground` when it cannot be pressed.
+pub fn card_row(p: &'static Palette, open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let wash = match status {
+            button::Status::Pressed => Some(over(p.card, mix(p.accent, p.foreground, 0.05))),
+            button::Status::Hovered => Some(over(p.card, p.accent)),
+            _ => open.then(|| over(p.card, p.accent)),
+        };
+        button::Style {
+            background: wash.map(Background::Color),
+            text_color: match status {
+                button::Status::Disabled => p.muted_foreground,
+                _ => p.foreground,
+            },
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }

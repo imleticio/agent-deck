@@ -144,6 +144,26 @@ files changed or are not tracked: at most four run at the same time, the others 
 What changed inside a submodule does not count, as that would start git in it with its own settings; the
 clean filters of the files (git-lfs, git-crypt) do run, since without them the count would be wrong.
 
+## Side panel
+
+Schema version 13 adds what the panel keeps. A version from before cannot open the database any more
+(`unsupported_schema`), and leaves it as it was.
+
+- `core.project_scripts(id)`, `add_project_script`, `change_project_script` and `delete_project_script`:
+  the commands of a project, each with a name. The app runs them; this library does not.
+- `core.links(id)`, `add_link` and `remove_link`: the issues and pull requests of a thread, which go with
+  it when it is deleted.
+- `core.create_side_conversation(id)` starts a side chat of a thread: a conversation with `side_of`, whose
+  agent session is a fork of the thread's. No list of threads has it. `core.end_side_conversation(id)` stops
+  it and deletes it; those left by a quit are deleted by `Core::initialize`.
+
+What is read from the folder and stored nowhere: `diff::read` and `diff::totals`, `files::list` and
+`files::read`, `worktrees::branches`, `editors`, `local_servers::local_servers` (with `lsof`) and
+`computer::name` (with `scutil`). `github::branch_pull_request`, `create_pull_request` and `linked_item` use the
+`gh` program with its own sign-in; `github::repository_name` only reads the address of `origin`.
+Only `create_pull_request` changes something outside: it pushes the branch, never by force, and opens the
+pull request.
+
 ## Models
 
 `core.agents().models_of(agent)` gives the models of an agent that `picks_models`, today Claude Code:

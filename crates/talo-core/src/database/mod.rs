@@ -1,4 +1,6 @@
+mod links;
 mod projects;
+mod scripts;
 mod turns;
 
 use std::fs;
@@ -20,6 +22,7 @@ use crate::models::{
     RunResult,
 };
 
+pub use scripts::ProjectScript;
 pub(crate) use turns::{StoredTurn, TurnChanges, TurnRow};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -29,7 +32,7 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
@@ -42,6 +45,7 @@ const MIGRATIONS: [&str; 12] = [
     include_str!("migrations/010_permission_level.sql"),
     include_str!("migrations/011_reply_model.sql"),
     include_str!("migrations/012_project_folder.sql"),
+    include_str!("migrations/013_side_panel.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
@@ -151,7 +155,11 @@ impl Database {
                 .pragma_update(None, "user_version", (index + 1) as u32)
                 .map_err(sql_error)?;
         }
-        // Only recover after confirming the schema is supported and all migrations succeed.
+        // Only change them after confirming the schema is supported and all migrations succeed. The
+        // side conversations last what the app does.
+        transaction
+            .execute("DELETE FROM conversations WHERE side_of IS NOT NULL", [])
+            .map_err(sql_error)?;
         turns::recover(&transaction).map_err(sql_error)?;
         transaction
             .execute(
@@ -326,11 +334,57 @@ impl Database {
         Ok(conversation)
     }
 
+    /// A conversation beside `thread`, in its folder and with its chosen model, that asks before
+    /// everything. No list has it.
+    pub fn insert_side_conversation(&self, thread: &str) -> AppResult<Conversation> {
+        let id = Uuid::new_v4().to_string();
+        let changed = self
+            .connect()?
+            .execute(
+                "INSERT INTO conversations (id, project_id, title, created_at, updated_at, \
+                    repository_path, branch, chosen_provider_id, chosen_model_id, chosen_effort, \
+                    permission_level, side_of) \
+                 SELECT ?1, project_id, title, ?2, ?2, repository_path, branch, chosen_provider_id, \
+                    chosen_model_id, chosen_effort, ?3, id \
+                 FROM conversations WHERE id = ?4 AND side_of IS NULL",
+                params![id, timestamp(), PermissionLevel::AskFirst.key(), thread],
+            )
+            .map_err(sql_error)?;
+        if changed == 0 {
+            return Err(not_found("Thread"));
+        }
+        self.get_conversation(&id)
+    }
+
+    /// The thread that a side conversation is beside of; `None`: it is a thread.
+    pub fn side_of(&self, id: &str) -> AppResult<Option<String>> {
+        self.connect()?
+            .query_row("SELECT side_of FROM conversations WHERE id = ?1", [id], |row| row.get(0))
+            .optional()
+            .map_err(sql_error)?
+            .ok_or_else(|| not_found("Thread"))
+    }
+
+    /// The side conversations of `thread`.
+    pub fn sides_of(&self, thread: &str) -> AppResult<Vec<String>> {
+        let connection = self.connect()?;
+        let mut statement = connection
+            .prepare("SELECT id FROM conversations WHERE side_of = ?1")
+            .map_err(sql_error)?;
+        statement
+            .query_map([thread], |row| row.get(0))
+            .map_err(sql_error)?
+            .collect::<Result<_, _>>()
+            .map_err(sql_error)
+    }
+
+    /// The threads, without the conversations beside them.
     pub fn list_conversations(&self, project_id: Option<&str>) -> AppResult<Vec<Conversation>> {
         let connection = self.connect()?;
         let mut statement = connection
             .prepare(&format!(
-                "{CONVERSATIONS} WHERE (?1 IS NULL OR project_id = ?1) ORDER BY created_at, id"
+                "{CONVERSATIONS} WHERE side_of IS NULL AND (?1 IS NULL OR project_id = ?1) \
+                 ORDER BY created_at, id"
             ))
             .map_err(sql_error)?;
         statement

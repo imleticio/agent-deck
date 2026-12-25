@@ -428,6 +428,8 @@ impl TermView {
 /// What the widget last reported to its session, and the mouse and modifiers it saw.
 #[derive(Debug, Default)]
 pub struct ViewState {
+    /// Whose they are: another session may be shown at the same place.
+    session: Option<SessionId>,
     reported: Option<(Size, f32)>,
     /// The window changed scale: the frame being drawn now has the new
     /// scale, so check again on the next one.
@@ -452,6 +454,10 @@ impl shader::Program<Event> for TermView {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Event>> {
+        if state.session != Some(self.id) {
+            let modifiers = state.modifiers;
+            *state = ViewState { session: Some(self.id), modifiers, ..ViewState::default() };
+        }
         // A drag goes on over other layers.
         let position = cursor.land().position_from(bounds.position());
         match event {

@@ -338,11 +338,11 @@ async fn s5_the_card_haze_is_rendered_for_its_size_and_follows_the_chat() {
         }
     );
     assert!(app.haze_image().is_some(), "rendered");
-    assert_eq!(app.haze_renders(), 1);
+    assert_eq!(app.haze_renders(), 2, "the draft's, and that of a conversation");
 
     // The same inputs again: nothing is computed again.
     update(&mut app, Message::CardResized(Size::new(120.0, 90.0))).await;
-    assert_eq!(app.haze_renders(), 1);
+    assert_eq!(app.haze_renders(), 2);
 
     // A conversation with messages: the session variant with the transcript gradient.
     update(&mut app, Message::Open(chat)).await;
@@ -375,6 +375,28 @@ async fn s5_the_card_haze_is_rendered_for_its_size_and_follows_the_chat() {
 }
 
 #[tokio::test]
+async fn s19_the_haze_of_a_conversation_is_ready_before_its_first_message() {
+    let (dir, chat) = data_with_image().await;
+    let mut app = boot(dir.path().to_path_buf()).await;
+    update(&mut app, Message::ScaleFactor(1.0)).await;
+    for width in [120.0, 90.0] {
+        update(&mut app, Message::CardResized(Size::new(width, 60.0))).await;
+    }
+    let draft = app.card_haze_shown().cloned().expect("the draft has its own");
+
+    let renders = app.haze_renders();
+
+    update(&mut app, Message::Open(chat)).await;
+    assert!(app.haze_key().unwrap().layer.session);
+    assert!(app.haze_image().is_some_and(|haze| *haze != draft));
+    assert_eq!(app.haze_renders(), renders, "it was there: it darkens at once");
+
+    update(&mut app, Message::NewConversation).await;
+    assert_eq!(app.haze_image(), Some(&draft), "and back");
+    assert_eq!(app.haze_renders(), renders);
+}
+
+#[tokio::test]
 async fn s5_with_scope_empty_a_conversation_with_messages_has_no_haze() {
     let (dir, chat) = data_with_image().await;
     let image = dir.path().join("haze.png");
@@ -401,7 +423,7 @@ async fn s7_resizes_are_debounced_so_only_the_last_size_is_rendered() {
         .collect();
     run(&mut app, Task::batch(tasks)).await;
 
-    assert_eq!(app.haze_renders(), 1);
+    assert_eq!(app.haze_renders(), 2, "the draft's, and that of a conversation");
     assert_eq!(app.haze_key().map(|key| key.width), Some(80));
     assert!(app.haze_image().is_some());
 }
@@ -467,7 +489,7 @@ async fn s7_one_render_at_a_time_per_target_and_the_latest_size_follows() {
 
     // The first render ends: the latest size is rendered next.
     run(&mut app, render_a).await;
-    assert_eq!(app.haze_renders(), 2);
+    assert_eq!(app.haze_renders(), 3);
     assert_eq!(app.haze_key().map(|key| key.width), Some(70));
     assert!(app.haze_image().is_some());
 }
@@ -559,5 +581,5 @@ async fn r3_a_late_decode_of_a_replaced_image_is_ignored() {
     .await;
     update(&mut app, Message::CardResized(Size::new(60.0, 40.0))).await;
     assert!(app.haze_image().is_some());
-    assert_eq!(app.haze_renders(), 1);
+    assert_eq!(app.haze_renders(), 2);
 }

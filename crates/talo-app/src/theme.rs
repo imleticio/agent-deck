@@ -13,7 +13,8 @@ pub struct Palette {
     pub foreground: Color,
     /// Surfaces: cards, menus, the message field.
     pub card: Color,
-    /// The app's accent: the main button, focus and selections.
+    /// The app's accent: the main button and what is chosen. Without a hue, as the background may be
+    /// any picture.
     pub primary: Color,
     pub primary_foreground: Color,
     pub secondary: Color,
@@ -24,7 +25,9 @@ pub struct Palette {
     pub destructive: Color,
     pub border: Color,
     pub input: Color,
+    /// Focus and selected text.
     pub ring: Color,
+    pub link: Color,
     pub sidebar: Color,
     pub sidebar_foreground: Color,
     pub sidebar_accent: Color,
@@ -38,9 +41,6 @@ pub struct Palette {
     pub failed: Color,
 }
 
-/// The accent, in both palettes: 5.7:1 against white.
-const VIOLET: Color = Color::from_rgb8(0x7c, 0x3a, 0xed);
-
 /// Claude's own color, for its mark, in both palettes.
 pub const CLAUDE: Color = Color::from_rgb8(0xd9, 0x77, 0x57);
 
@@ -48,7 +48,7 @@ pub const LIGHT: Palette = Palette {
     background: Color::from_rgb8(0xfc, 0xfc, 0xfc),
     foreground: Color::from_rgb8(0x18, 0x18, 0x1b),
     card: Color::WHITE,
-    primary: VIOLET,
+    primary: Color::from_rgb8(0x18, 0x18, 0x1b),
     primary_foreground: Color::WHITE,
     secondary: Color::from_rgb8(0xf0, 0xf0, 0xf2),
     muted: Color::from_rgb8(0xf0, 0xf0, 0xf2),
@@ -57,7 +57,8 @@ pub const LIGHT: Palette = Palette {
     destructive: Color::from_rgb8(0xc1, 0x00, 0x07),
     border: Color::from_rgb8(0xe4, 0xe4, 0xe7),
     input: Color::from_rgb8(0xe4, 0xe4, 0xe7),
-    ring: VIOLET,
+    ring: Color::from_rgb8(0x71, 0x71, 0x7b),
+    link: Color::from_rgb8(0x14, 0x47, 0xe6),
     sidebar: Color::from_rgb8(0xfa, 0xfa, 0xfa),
     sidebar_foreground: Color::from_rgb8(0x18, 0x18, 0x1b),
     sidebar_accent: Color::from_rgb8(0xee, 0xee, 0xf0),
@@ -73,8 +74,8 @@ pub const DARK: Palette = Palette {
     background: Color::BLACK,
     foreground: Color::from_rgb8(0xf5, 0xf5, 0xf5),
     card: Color::from_rgb8(0x11, 0x11, 0x11),
-    primary: VIOLET,
-    primary_foreground: Color::WHITE,
+    primary: Color::from_rgb8(0xf5, 0xf5, 0xf5),
+    primary_foreground: Color::BLACK,
     secondary: Color::from_rgb8(0x1c, 0x1c, 0x1c),
     muted: Color::from_rgb8(0x1c, 0x1c, 0x1c),
     muted_foreground: Color::from_rgb8(0xa1, 0xa1, 0xa1),
@@ -82,7 +83,8 @@ pub const DARK: Palette = Palette {
     destructive: Color::from_rgb8(0xff, 0x64, 0x67),
     border: Color::from_rgba8(255, 255, 255, 0.08),
     input: Color::from_rgba8(255, 255, 255, 0.08),
-    ring: VIOLET,
+    ring: Color::from_rgb8(0x8a, 0x8a, 0x8a),
+    link: Color::from_rgb8(0x51, 0xa2, 0xff),
     sidebar: Color::BLACK,
     sidebar_foreground: Color::from_rgb8(0xf5, 0xf5, 0xf5),
     sidebar_accent: Color::from_rgb8(0x1a, 0x1a, 0x1a),

@@ -20,3 +20,5 @@ Runner: `CARGO_INCREMENTAL=0 cargo test -p <crate> --test <file>`. No push, PR o
 - The images are in `<data_dir>/attachments/<thread>/<message>/`, found by the message's id: no migration, since `feat/side-panel` has 013.
 - **L2** (2026-12-25, the user, verbatim): "che , me gustaria que integrasemos ahora en talo lo que es la posibilidad de agregar imagen al chat, por que actualemente no podemos hacerlo, solo podemos mandar imagen,". Assumption: the last word stands for "text".
 - L3 (2026-12-25) T1 done. `cargo test -p talo-core -p talo-app`: all pass. Not checked by hand in the app.
+- L4 (2026-12-25) `origin/main` (19139a0, the side panel) merged here. The side chat shares the field's view: it does not attach pasted images. A file dropped with the panel over the chat uncovers it. `cargo test --workspace`: 1026 pass, 7 ignored, 1 failed (`s11_the_card_comes_out...`, it does not wait for the changes to be read; alone it passes 3 of 3). Clippy is clean.
+- **L5** (2026-12-25, the user, verbatim): "dale", to installing it on this Mac.

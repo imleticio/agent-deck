@@ -136,6 +136,16 @@ impl Window {
         }
     }
 
+    /// The place of the first `text` that is seen, though others are not.
+    pub fn seen(&mut self, text: &str) -> Option<Rectangle> {
+        let mut find = text.to_owned().find_all();
+        self.operate(&mut black_box(&mut find));
+        match find.finish() {
+            Outcome::Some(found) => found.iter().find_map(Bounded::visible_bounds),
+            _ => None,
+        }
+    }
+
     /// How many times `text` is there, seen or not.
     pub fn count(&mut self, text: &str) -> usize {
         let mut find = text.to_owned().find_all();
@@ -171,7 +181,15 @@ impl Window {
     /// Runs `task` and draws until nothing new happens.
     async fn settle(&mut self, task: Task<Message>) {
         self.settle_task(task).await;
-        for _ in 0..20 {
+        let mut frames = 0;
+        // While the side panel slides, each frame has another width to tell.
+        let sliding = std::time::Instant::now() + Duration::from_secs(1);
+        while frames < 20 {
+            if std::time::Instant::now() > sliding {
+                frames += 1;
+            } else {
+                tokio::time::sleep(Duration::from_millis(4)).await;
+            }
             let messages = self.frame(Point::new(-1.0, -1.0), &[]);
             if messages.is_empty() {
                 return;
@@ -202,7 +220,16 @@ impl Window {
                         let task = self.app.update(message);
                         self.running.extend(iced_runtime::task::into_stream(task));
                     }
-                    Ok(Some(Action::Widget(mut operation))) => self.operate(&mut *operation),
+                    Ok(Some(Action::Widget(operation))) => {
+                        let mut next = Some(operation);
+                        while let Some(mut operation) = next.take() {
+                            self.operate(&mut *operation);
+                            // What it found is told, and may ask for another one.
+                            if let Outcome::Chain(chained) = operation.finish() {
+                                next = Some(chained);
+                            }
+                        }
+                    }
                     Ok(Some(Action::Clipboard(clipboard::Action::Write { contents, .. }))) => {
                         self.copied.push(contents);
                     }

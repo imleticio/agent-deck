@@ -29,6 +29,7 @@ struct Popover<'a, Message> {
     control: Element<'a, Message>,
     menu: Option<Element<'a, Message>>,
     sideways: bool,
+    below: bool,
     on_key: fn(Key) -> Message,
 }
 
@@ -44,6 +45,22 @@ pub(crate) fn popover<'a, Message: 'a>(
         control: control.into(),
         menu,
         sideways,
+        below: false,
+        on_key,
+    })
+}
+
+/// As [`popover`], but the menu goes below the control if it has room there.
+pub(crate) fn dropdown<'a, Message: 'a>(
+    control: impl Into<Element<'a, Message>>,
+    menu: Option<Element<'a, Message>>,
+    on_key: fn(Key) -> Message,
+) -> Element<'a, Message> {
+    Element::new(Popover {
+        control: control.into(),
+        menu,
+        sideways: false,
+        below: true,
         on_key,
     })
 }
@@ -76,6 +93,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Popover<'_, Message> {
                 tree,
                 control: layout.bounds() + translation,
                 sideways: self.sideways,
+                below: self.below,
                 on_key: self.on_key,
             })));
         }
@@ -168,6 +186,7 @@ struct Menu<'a, 'b, Message> {
     /// Where the control is on the window.
     control: Rectangle,
     sideways: bool,
+    below: bool,
     on_key: fn(Key) -> Message,
 }
 
@@ -182,7 +201,8 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Menu<'_, '_, Messag
         );
         let menu = self.menu.as_widget_mut().layout(self.tree, renderer, &limits);
         let size = menu.size();
-        let y = if size.height <= above || above >= below {
+        let fits_below = self.below && size.height <= below;
+        let y = if !fits_below && (size.height <= above || above >= below) {
             above - size.height
         } else {
             end

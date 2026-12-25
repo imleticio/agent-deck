@@ -66,17 +66,73 @@ pub enum Icon {
     Tasks,
     /// Claude's mark, from Simple Icons: its models.
     Claude,
+    /// GitHub's mark, from Simple Icons: a repository that is there.
+    GitHub,
     /// `Pin`: a pinned thread, by project.
     Pin,
     /// `Plus`: a new thread in a project.
     Plus,
     /// `Image`: attach images.
     Image,
+    /// `SquareMenu`: the card with the details of a thread.
+    Details,
+    /// `PanelBottom`: the terminal under the chat.
+    PanelBottom,
+    /// `PanelRight`: the side panel.
+    PanelRight,
+    /// `Maximize2`: the side panel over the chat.
+    Maximize,
+    /// `Minimize2`: and back.
+    Minimize,
+    /// `Globe`: a browser.
+    Globe,
+    /// `SquareTerminal`: a terminal of the side panel.
+    Shell,
+    /// `Files`: the files of the folder.
+    Files,
+    /// `FileDiff`: what changed in it.
+    Diff,
+    /// `GitPullRequestArrow`: a pull request.
+    PullRequest,
+    /// `GitMerge`: a merged one.
+    Merged,
+    /// `CircleDot`: an issue.
+    Issue,
+    /// `Link`: the linked items.
+    Link,
+    /// `MessagesSquare`: the side chat.
+    SideChat,
+    /// `Laptop`: this computer.
+    Laptop,
+    /// `X`: closes a tab.
+    Close,
+    /// `RefreshCw`: reads or loads again.
+    Reload,
+    /// `ArrowLeft`: back.
+    ArrowLeft,
+    /// `ArrowRight`: forward.
+    ArrowRight,
+    /// `ExternalLink`: opens it out of the app.
+    External,
+    /// `FolderOpen`: an open folder.
+    FolderOpen,
+    /// `File`: a file.
+    File,
+    /// `Play`: runs a script.
+    Play,
+    /// `Search`: a search field.
+    Search,
+    /// `Minus`: zooms out, or nothing in it.
+    Minus,
+    /// `Trash2`: deletes something small.
+    Trash,
+    /// `SquarePen`: edits something small.
+    Edit,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 29] = [
+    pub const ALL: [Icon; 57] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -103,9 +159,37 @@ impl Icon {
         Icon::Subagent,
         Icon::Tasks,
         Icon::Claude,
+        Icon::GitHub,
         Icon::Pin,
         Icon::Plus,
         Icon::Image,
+        Icon::Details,
+        Icon::PanelBottom,
+        Icon::PanelRight,
+        Icon::Maximize,
+        Icon::Minimize,
+        Icon::Globe,
+        Icon::Shell,
+        Icon::Files,
+        Icon::Diff,
+        Icon::PullRequest,
+        Icon::Merged,
+        Icon::Issue,
+        Icon::Link,
+        Icon::SideChat,
+        Icon::Laptop,
+        Icon::Close,
+        Icon::Reload,
+        Icon::ArrowLeft,
+        Icon::ArrowRight,
+        Icon::External,
+        Icon::FolderOpen,
+        Icon::File,
+        Icon::Play,
+        Icon::Search,
+        Icon::Minus,
+        Icon::Trash,
+        Icon::Edit,
     ];
 }
 
@@ -154,9 +238,37 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Subagent => (asset!("bot.svg"), Look::AsIs),
         Icon::Tasks => (asset!("list-checks.svg"), Look::AsIs),
         Icon::Claude => (asset!("claude-mark.svg"), Look::AsIs),
+        Icon::GitHub => (asset!("github-mark.svg"), Look::AsIs),
         Icon::Pin => (asset!("pin.svg"), Look::AsIs),
         Icon::Plus => (asset!("plus.svg"), Look::AsIs),
         Icon::Image => (asset!("image.svg"), Look::AsIs),
+        Icon::Details => (asset!("square-menu.svg"), sidebar),
+        Icon::PanelBottom => (asset!("panel-bottom.svg"), sidebar),
+        Icon::PanelRight => (asset!("panel-right.svg"), sidebar),
+        Icon::Maximize => (asset!("maximize-2.svg"), sidebar),
+        Icon::Minimize => (asset!("minimize-2.svg"), sidebar),
+        Icon::Globe => (asset!("globe.svg"), sidebar),
+        Icon::Shell => (asset!("square-terminal.svg"), sidebar),
+        Icon::Files => (asset!("files.svg"), sidebar),
+        Icon::Diff => (asset!("file-diff.svg"), sidebar),
+        Icon::PullRequest => (asset!("git-pull-request-arrow.svg"), sidebar),
+        Icon::Merged => (asset!("git-merge.svg"), sidebar),
+        Icon::Issue => (asset!("circle-dot.svg"), sidebar),
+        Icon::Link => (asset!("link.svg"), sidebar),
+        Icon::SideChat => (asset!("messages-square.svg"), sidebar),
+        Icon::Laptop => (asset!("laptop.svg"), sidebar),
+        Icon::Close => (asset!("x.svg"), sidebar),
+        Icon::Reload => (asset!("refresh-cw.svg"), sidebar),
+        Icon::ArrowLeft => (asset!("arrow-left.svg"), sidebar),
+        Icon::ArrowRight => (asset!("arrow-right.svg"), sidebar),
+        Icon::External => (asset!("external-link.svg"), sidebar),
+        Icon::FolderOpen => (asset!("folder-open.svg"), sidebar),
+        Icon::File => (asset!("file.svg"), sidebar),
+        Icon::Play => (asset!("play.svg"), sidebar),
+        Icon::Search => (asset!("search.svg"), sidebar),
+        Icon::Minus => (asset!("minus.svg"), sidebar),
+        Icon::Trash => (asset!("trash-2.svg"), sidebar),
+        Icon::Edit => (asset!("square-pen.svg"), sidebar),
     }
 }
 

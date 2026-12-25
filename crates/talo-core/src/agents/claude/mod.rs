@@ -50,6 +50,14 @@ const MAX_STDERR: usize = 2_000;
 /// Tools that need a screen this app does not have yet.
 const DISALLOWED_TOOLS: &str = "EnterPlanMode,ExitPlanMode";
 
+/// Changing a file is always asked in a side conversation, also with a rule of the user's that allows it:
+/// Claude Code looks at these first.
+const SIDE_SETTINGS: &str =
+    r#"{"permissions":{"ask":["Edit","MultiEdit","Write","NotebookEdit"]}}"#;
+
+const NOTHING_TO_FORK: &str =
+    "Claude has nothing of this thread to go on from yet. Try again once it replies there";
+
 /// Set when this app itself was started from a Claude Code session; the child is not part of it.
 const INHERITED_ENV: [&str; 6] = [
     "CLAUDECODE",
@@ -77,6 +85,8 @@ struct Shared {
     runs: Mutex<HashMap<String, Run>>,
     /// Sessions given an id but not started yet, so there is nothing to resume.
     fresh: Mutex<HashSet<String>>,
+    /// The session that each fork is a copy of.
+    forks: Mutex<HashMap<String, String>>,
     /// The tasks of each session: Claude Code keeps them from one message to the next, and only
     /// tells what changes.
     tasks: Mutex<HashMap<String, Vec<AgentTask>>>,
@@ -111,6 +121,14 @@ enum Ending {
     SessionNotFound,
 }
 
+/// What a process does with the session of its turn.
+enum Start {
+    New,
+    Resume,
+    /// It is new, with what was said in this one.
+    Fork(String),
+}
+
 struct Turn {
     program: OsString,
     session: String,
@@ -120,6 +138,7 @@ struct Turn {
     images: Vec<Image>,
     model: Option<AgentModelChoice>,
     permission: PermissionLevel,
+    side: bool,
     directory: PathBuf,
     pid: Arc<AtomicU32>,
     tree: Tree,
@@ -267,6 +286,20 @@ impl AgentAdapter for ClaudeAdapter {
         Ok(id)
     }
 
+    fn forks(&self) -> bool {
+        true
+    }
+
+    /// Only picks the id, too: the copy is made with the first message.
+    async fn fork_session(&self, id: &str) -> AppResult<String> {
+        if lock(&self.shared.fresh).contains(id) {
+            return Err(AppError::new("not_found", NOTHING_TO_FORK));
+        }
+        let fork = self.create_session("").await?;
+        lock(&self.shared.forks).insert(fork.clone(), id.to_owned());
+        Ok(fork)
+    }
+
     async fn get_session(&self, id: &str) -> AppResult<String> {
         Ok(id.to_owned())
     }
@@ -314,6 +347,7 @@ impl AgentAdapter for ClaudeAdapter {
             images: attachments.images.clone(),
             model: model.cloned(),
             permission: attachments.permission,
+            side: attachments.side,
             directory,
             pid: pid.clone(),
             tree: tree.clone(),
@@ -423,17 +457,27 @@ impl Turn {
         // Before the process says anything, so what comes first is not dropped.
         event(AgentEvent::Started);
         let resume = !lock(&shared.fresh).contains(&self.session);
-        let mut ending = self.process(shared, &mut inputs, resume).await;
+        let parent = lock(&shared.forks).get(&self.session).cloned();
+        let forks = parent.is_some();
+        let new = parent.map_or(Start::New, Start::Fork);
+        let mut ending = if resume {
+            self.process(shared, &mut inputs, &Start::Resume).await
+        } else {
+            self.process(shared, &mut inputs, &new).await
+        };
         if resume && matches!(ending, Ok(Ending::SessionNotFound)) {
             event(AgentEvent::Status {
                 text: "Claude no longer has this thread's session. A new one starts, without the \
                        earlier messages."
                     .into(),
             });
-            ending = self.process(shared, &mut inputs, false).await;
+            ending = self.process(shared, &mut inputs, &new).await;
         }
         match ending {
             Ok(Ending::Finished) => {}
+            Ok(Ending::SessionNotFound) if forks => event(AgentEvent::Error {
+                message: NOTHING_TO_FORK.into(),
+            }),
             Ok(Ending::SessionNotFound) => event(AgentEvent::Error {
                 message: "Claude could not start the session".into(),
             }),
@@ -441,7 +485,7 @@ impl Turn {
         }
     }
 
-    async fn command(&self, resume: bool) -> Command {
+    async fn command(&self, start: &Start) -> Command {
         let mut command = command(&self.program).await;
         command
             .args(["--print", "--verbose", "--include-partial-messages"])
@@ -450,11 +494,22 @@ impl Turn {
             .args(["--permission-prompt-tool", "stdio"])
             // Whatever the user's default is: this app decides what does not need asking.
             .args(["--permission-mode", "default"])
-            .args(["--disallowedTools", DISALLOWED_TOOLS])
-            .args([
-                if resume { "--resume" } else { "--session-id" },
+            .args(["--disallowedTools", DISALLOWED_TOOLS]);
+        match start {
+            Start::New => command.args(["--session-id", &self.session]),
+            Start::Resume => command.args(["--resume", &self.session]),
+            // The copy has the id given here, not one of its own.
+            Start::Fork(parent) => command.args([
+                "--resume",
+                parent,
+                "--fork-session",
+                "--session-id",
                 &self.session,
-            ]);
+            ]),
+        };
+        if self.side {
+            command.args(["--settings", SIDE_SETTINGS]);
+        }
         if let Some(model) = &self.model {
             command.args(["--model", &model.model_id]);
             if let Some(effort) = &model.variant {
@@ -476,10 +531,10 @@ impl Turn {
         &self,
         shared: &Shared,
         inputs: &mut mpsc::UnboundedReceiver<Input>,
-        resume: bool,
+        start: &Start,
     ) -> Result<Ending, String> {
         let mut child = self
-            .command(resume)
+            .command(start)
             .await
             .spawn()
             .map_err(|error| format!("Could not start Claude Code: {error}"))?;

@@ -76,6 +76,14 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
+    /// Only `text`.
+    pub fn text(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+
     pub fn images(&self) -> Vec<Image> {
         self.images.iter().map(|attached| attached.image.clone()).collect()
     }
@@ -291,9 +299,7 @@ impl App {
     fn can_attach(&self) -> bool {
         self.composer_enabled()
             && self.screen == Screen::Chat
-            && self.close.is_none()
-            && !self.deletion.has_dialog()
-            && !self.projects.has_dialog()
+            && !self.has_dialog()
     }
 
     pub(crate) fn attach_event(&mut self, event: Event) -> Task<Message> {
@@ -323,6 +329,9 @@ impl App {
             Event::Dropped(file) => {
                 if self.attachments.noticed.is_none_or(|last| last.elapsed() > TOGETHER) {
                     self.attachments.clear_notices();
+                }
+                if self.can_attach() {
+                    self.uncover_chat();
                 }
                 return self.attach(vec![Source::File(file)]);
             }
