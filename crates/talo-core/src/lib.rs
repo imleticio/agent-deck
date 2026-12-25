@@ -9,6 +9,7 @@ pub mod diff;
 pub mod errors;
 pub mod git;
 pub mod github;
+pub mod local_servers;
 pub mod models;
 pub mod search_path;
 pub mod services;
