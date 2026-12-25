@@ -1103,6 +1103,8 @@ pub(crate) fn list<'a, Message: 'a>(lines: Vec<(u64, Element<'a, Message>)>) -> 
 
 /// How long something takes to unfold or to fold.
 const FOLD: Duration = Duration::from_millis(240);
+/// The most that is seen of it on its way.
+const TALL: f32 = 1_600.0;
 
 struct Unfold<'a, Message> {
     content: Element<'a, Message>,
@@ -1212,7 +1214,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
         let content = self.content.as_widget_mut();
         let content = content.layout(&mut tree.children[0], renderer, limits);
         let size = content.size();
-        layout::Node::with_children(Size::new(size.width, size.height * out), vec![content])
+        // What is taller than a window would seem to do nothing, and then come or go at once.
+        let height = if out < 1.0 { size.height.min(TALL) * out } else { size.height };
+        layout::Node::with_children(Size::new(size.width, height), vec![content])
     }
 
     fn operate(
