@@ -186,6 +186,43 @@ pub fn answer_field(
     }
 }
 
+/// A field of several lines on the pane, as [`answer_field`].
+pub fn text_area(
+    p: &'static Palette,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_, status| {
+        let edge = match status {
+            text_editor::Status::Focused { .. } => p.ring,
+            _ => over(p.background, p.input),
+        };
+        text_editor::Style {
+            background: p.background.into(),
+            border: border::rounded(RADIUS).width(1).color(edge),
+            placeholder: p.muted_foreground,
+            value: p.foreground,
+            selection: faded(p.ring, 0.35),
+        }
+    }
+}
+
+/// A row or a small button on the pane: nothing until the mouse is on it.
+pub fn quiet(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let wash = match status {
+            button::Status::Hovered => Some(0.06),
+            button::Status::Pressed => Some(0.1),
+            button::Status::Active | button::Status::Disabled => None,
+        };
+        button::Style {
+            background: wash.map(|wash| mix(p.background, p.foreground, wash).into()),
+            text_color: if wash.is_some() { p.foreground } else { p.muted_foreground },
+            border: border::rounded(RADIUS),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// The main button of a card (`Approve`): white text on the accent, darker on hover, faded when it
 /// is disabled.
 pub fn primary(p: &'static Palette) -> impl Fn(&Theme, button::Status) -> button::Style {

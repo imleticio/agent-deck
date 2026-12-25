@@ -1,7 +1,10 @@
-use std::time::Duration;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use crate::errors::{AppError, AppResult};
 use crate::git::{git, recent_commits};
@@ -9,6 +12,31 @@ use crate::search_path;
 
 const PR_FIELDS: &str = "number,title,body,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,isCrossRepository";
 const ACTIVITY_PR_FIELDS: &str = "number,title,isDraft,headRefName,baseRefName,reviewDecision,state,createdAt,closedAt,mergedAt,mergeCommit,author,mergedBy";
+
+/// The error kinds of a folder that can have no pull request.
+pub const NO_FOLDER: &str = "no_folder";
+pub const NO_REPOSITORY: &str = "no_repository";
+pub const NO_ORIGIN: &str = "no_origin";
+pub const NOT_GITHUB: &str = "not_github";
+pub const DETACHED: &str = "detached";
+/// The error kinds of `gh`, besides `github` for the rest.
+pub const NOT_INSTALLED: &str = "not_installed";
+pub const AUTHENTICATION: &str = "authentication";
+pub const OFFLINE: &str = "offline";
+pub const TIMEOUT: &str = "timeout";
+pub const NOT_FOUND: &str = "not_found";
+/// The branch has commits that origin does not, and nobody said to push them.
+pub const PUSH_NEEDED: &str = "push_needed";
+
+/// How long git may take with the network; a push may run the checks of the repository.
+const PUSH_LIMIT: Duration = Duration::from_secs(300);
+
+/// How many linked items are read at the same time.
+static READS: Semaphore = Semaphore::const_new(4);
+
+/// What GitHub takes as a title and as a text.
+const MAX_TITLE: usize = 256;
+const MAX_BODY: usize = 65536;
 
 pub async fn github_open_entity(path: String, kind: String, number: u64) -> AppResult<()> {
     if !matches!(kind.as_str(), "pr" | "issue") || number == 0 {
@@ -98,28 +126,30 @@ async fn run_gh_output(
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_PAGER", "cat")
+        .stdin(Stdio::null())
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(30), command.output())
         .await
         .map_err(|_| {
             AppError::new(
-                "timeout",
+                TIMEOUT,
                 "GitHub did not respond in time. Refresh the panel to check the current PR state.",
             )
         })?
         .map_err(|error| {
             AppError::new(
-                "not_installed",
+                NOT_INSTALLED,
                 format!("GitHub CLI is unavailable. Install gh and run gh auth login. {error}"),
             )
         })?;
     if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let message = String::from_utf8_lossy(&output.stderr);
+        let message = message.trim().trim_start_matches("gh: ").to_owned();
         return Err(AppError::new(
             if output.status.code() == Some(4) {
-                "authentication"
+                AUTHENTICATION
             } else {
-                "github"
+                failure(&message)
             },
             if message.is_empty() {
                 "GitHub request failed.".into()
@@ -131,53 +161,107 @@ async fn run_gh_output(
     Ok(output.stdout)
 }
 
+/// The kind of error that gh's `message` is about.
+fn failure(message: &str) -> &'static str {
+    let message = message.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|words| message.contains(words));
+    if says(&["http 401", "gh auth login"]) {
+        AUTHENTICATION
+    } else if says(&["http 404"]) {
+        NOT_FOUND
+    } else if says(&[
+        "error connecting to",
+        "no such host",
+        "could not resolve host",
+        "network is unreachable",
+        "connection refused",
+        "connection reset",
+        "i/o timeout",
+        "tls handshake timeout",
+    ]) {
+        OFFLINE
+    } else {
+        "github"
+    }
+}
+
+/// Whether `name` is an `owner/repository` that can be part of an address.
+fn is_repository(name: &str) -> bool {
+    let is_part = |part: &str| {
+        let letter = |c: u8| c.is_ascii_alphanumeric() || b"-_.".contains(&c);
+        !matches!(part, "" | "." | "..") && part.bytes().all(letter)
+    };
+    name.split_once('/').is_some_and(|(owner, name)| is_part(owner) && is_part(name))
+}
+
 fn github_remote(url: &str) -> AppResult<String> {
-    let path = url
-        .trim()
-        .strip_prefix("https://github.com/")
+    // It may have who signs in, which is not shown anywhere.
+    let https = url.trim().strip_prefix("https://").map(|rest| {
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        (host, path)
+    });
+    let path = https
+        .and_then(|(host, path)| (host == "github.com").then_some(path))
         .or_else(|| url.trim().strip_prefix("git@github.com:"))
         .or_else(|| url.trim().strip_prefix("ssh://git@github.com/"))
         .ok_or_else(|| {
             AppError::new(
-                "validation",
+                NOT_GITHUB,
                 "The origin remote is not a github.com repository.",
             )
         })?;
     let name = path.trim_end_matches('/').trim_end_matches(".git");
-    let parts: Vec<_> = name.split('/').collect();
-    if parts.len() != 2
-        || parts.iter().any(|part| {
-            part.is_empty()
-                || *part == "."
-                || *part == ".."
-                || !part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        })
-    {
+    if !is_repository(name) {
         return Err(AppError::new(
-            "validation",
+            NOT_GITHUB,
             "The GitHub remote address is invalid.",
         ));
     }
     Ok(name.to_owned())
 }
 
+/// The `owner/repository` that the origin of the folder is. Blocking.
+fn origin(path: &str) -> AppResult<String> {
+    if !Path::new(path).is_dir() {
+        return Err(AppError::new(
+            NO_FOLDER,
+            "The repository folder is no longer available.",
+        ));
+    }
+    if git(path, &["rev-parse", "--git-dir"]).is_err() {
+        return Err(AppError::new(
+            NO_REPOSITORY,
+            "The selected folder is not a working Git repository.",
+        ));
+    }
+    let remote = git(path, &["remote", "get-url", "origin"]).map_err(|_| {
+        AppError::new(
+            NO_ORIGIN,
+            "Choose a Git repository with a GitHub origin remote.",
+        )
+    })?;
+    github_remote(&remote)
+}
+
+/// [`origin`] and the branch that is checked out.
 async fn context(path: String) -> AppResult<(String, String)> {
-    tokio::task::spawn_blocking(move || {
-        let remote = git(&path, &["remote", "get-url", "origin"]).map_err(|_| {
-            AppError::new(
-                "validation",
-                "Choose a Git repository with a GitHub origin remote.",
-            )
-        })?;
+    blocking(move || {
+        let repository = origin(&path)?;
         let branch = git(&path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| {
-            AppError::new("validation", "Check out a branch to see its pull request.")
+            AppError::new(DETACHED, "Check out a branch to see its pull request.")
         })?;
-        Ok((github_remote(&remote)?, branch))
+        Ok((repository, branch))
     })
     .await
-    .map_err(|error| AppError::new("github", error.to_string()))?
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| AppError::new("github", error.to_string()))?
 }
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> AppResult<T> {
@@ -407,106 +491,6 @@ pub async fn github_repository(path: String) -> AppResult<Value> {
     )
 }
 
-pub async fn github_create_pr(path: String, title: String, body: String) -> AppResult<Value> {
-    let (repository, branch) = context(path.clone()).await?;
-    let info = gh(&[
-        "repo",
-        "view",
-        &format!("github.com/{repository}"),
-        "--json",
-        "defaultBranchRef",
-    ])
-    .await?;
-    let base = info["defaultBranchRef"]["name"]
-        .as_str()
-        .ok_or_else(|| AppError::new("github", "The repository has no default branch."))?
-        .to_owned();
-    if title.trim().is_empty() || title.len() > 256 || body.len() > 65536 || branch == base {
-        return Err(AppError::new(
-            "validation",
-            "Enter a title and select a feature branch.",
-        ));
-    }
-    let head = branch.clone();
-    let git_base = base.clone();
-    let git_path = path.clone();
-    let has_commits = tokio::task::spawn_blocking(move || -> AppResult<bool> {
-        let local = git(&git_path, &["rev-parse", "HEAD"])
-            .map_err(|message| AppError::new("git", message))?;
-        let remote = git(
-            &git_path,
-            &[
-                "rev-parse",
-                "--verify",
-                &format!("refs/remotes/origin/{head}"),
-            ],
-        )
-        .map_err(|_| {
-            AppError::new(
-                "validation",
-                "Push this branch to origin before creating a pull request.",
-            )
-        })?;
-        if local != remote {
-            return Err(AppError::new(
-                "validation",
-                "Push your latest commits to origin before creating a pull request.",
-            ));
-        }
-        let count = git(
-            &git_path,
-            &[
-                "rev-list",
-                "--count",
-                &format!("refs/remotes/origin/{git_base}..HEAD"),
-            ],
-        )
-        .map_err(|_| {
-            AppError::new(
-                "validation",
-                "Fetch origin to compare this branch with the default branch.",
-            )
-        })?;
-        Ok(count.parse::<u64>().unwrap_or(0) > 0)
-    })
-    .await
-    .map_err(|error| AppError::new("git", error.to_string()))??;
-    if !has_commits {
-        return Err(AppError::new(
-            "validation",
-            "There are no commits to propose against the default branch.",
-        ));
-    }
-    if status(path, None)
-        .await?
-        .pull_request
-        .as_ref()
-        .is_some_and(|pr| pr.state == "OPEN")
-    {
-        return Err(AppError::new(
-            "validation",
-            "This branch already has a pull request.",
-        ));
-    }
-    gh(&[
-        "api",
-        "--hostname",
-        "github.com",
-        "--method",
-        "POST",
-        &format!("repos/{repository}/pulls"),
-        "--raw-field",
-        &format!("title={}", title.trim()),
-        "--raw-field",
-        &format!("body={body}"),
-        "--raw-field",
-        &format!("head={branch}"),
-        "--raw-field",
-        &format!("base={base}"),
-    ])
-    .await
-}
-
 fn branch_activity(path: &str, base: Option<&str>) -> Value {
     let base_ref = base.and_then(|name| {
         [
@@ -610,6 +594,580 @@ pub async fn github_merge_pr(
             .unwrap_or("Refresh to see the current PR state.")
             .into(),
     })
+}
+
+/// Where an issue or a pull request is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemState {
+    Open,
+    Draft,
+    Merged,
+    /// A pull request that was not merged.
+    Closed,
+    /// An issue that was solved.
+    Completed,
+    NotPlanned,
+}
+
+/// What a reviewer said last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+}
+
+/// What the reviews amount to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Approved,
+    ChangesRequested,
+    Required,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    Failed,
+    Running,
+    Passed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub author: String,
+    pub state: ReviewState,
+    pub text: String,
+    pub at: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    pub name: String,
+    /// Of GitHub Actions.
+    pub workflow: Option<String>,
+    pub state: CheckState,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub author: String,
+    pub text: String,
+    pub at: Option<SystemTime>,
+}
+
+/// A pull request with all that is shown of it. Its texts are somebody else's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestDetails {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: ItemState,
+    pub base: String,
+    pub head: String,
+    pub author: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub files: u64,
+    pub body: String,
+    pub decision: Option<Decision>,
+    pub reviews: Vec<Review>,
+    pub checks: Vec<Check>,
+    pub comments: Vec<Comment>,
+    /// It cannot be merged until they are solved.
+    pub conflicts: bool,
+}
+
+/// What a new pull request of a branch would be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    pub repository: String,
+    pub branch: String,
+    /// The default branch.
+    pub base: String,
+    /// The branches of origin it can go to, the default one first.
+    pub bases: Vec<String>,
+    /// The subject of the last commit.
+    pub title: String,
+    /// The template of the repository, or else the subjects of the commits.
+    pub body: String,
+    /// As far as this folder knows, origin has all its commits.
+    pub pushed: bool,
+}
+
+/// What there is for the branch of a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchPullRequest {
+    Found(Box<PullRequestDetails>),
+    Missing(Proposal),
+    /// Nothing can be proposed from it.
+    DefaultBranch(String),
+}
+
+/// The pull request of the branch checked out in `folder`; an open one, or else the last one. With
+/// `number`, that one: the lists of GitHub may be late.
+pub async fn branch_pull_request(
+    folder: String,
+    number: Option<u64>,
+) -> AppResult<BranchPullRequest> {
+    const FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,author,additions,deletions,changedFiles,body,reviewDecision,reviews,statusCheckRollup,comments,mergeable";
+    let (origin, branch) = context(folder.clone()).await?;
+    let repo = format!("github.com/{origin}");
+    let number = match number {
+        Some(number) => Some(number),
+        None => {
+            let fields = "number,state,headRefName,isCrossRepository";
+            let ask = [
+                "pr", "list", "--repo", &repo, "--head", &branch, "--state", "all", "--limit", "30",
+                "--json", fields,
+            ];
+            let found = gh(&ask).await?;
+            // One of a fork may have a branch with the same name.
+            let own = found.as_array().into_iter().flatten().filter(|pr| {
+                pr["headRefName"] == branch.as_str() && pr["isCrossRepository"] != true
+            });
+            own.max_by_key(|pr| (pr["state"] == "OPEN", pr["number"].as_u64()))
+                .and_then(|pr| pr["number"].as_u64())
+        }
+    };
+    if let Some(number) = number {
+        let ask = ["pr", "view", &number.to_string(), "--repo", &repo, "--json", FIELDS];
+        let details = details(&gh(&ask).await?).ok_or_else(|| {
+            AppError::new("github", "GitHub returned incomplete pull request data.")
+        })?;
+        return Ok(BranchPullRequest::Found(Box::new(details)));
+    }
+    let info = gh(&["repo", "view", &repo, "--json", "nameWithOwner,defaultBranchRef"]).await?;
+    let (Some(repository), Some(base)) = (
+        info["nameWithOwner"].as_str().map(str::to_owned),
+        info["defaultBranchRef"]["name"].as_str().filter(|base| !base.is_empty()).map(str::to_owned),
+    ) else {
+        return Err(AppError::new("github", "The repository has no default branch."));
+    };
+    if branch == base {
+        return Ok(BranchPullRequest::DefaultBranch(branch));
+    }
+    blocking(move || Ok(BranchPullRequest::Missing(proposal(&folder, repository, branch, base)))).await
+}
+
+fn text_of(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+/// The account of `value`; GitHub shows a deleted one as `ghost`.
+fn author(value: &Value) -> String {
+    let login = value["author"]["login"].as_str().filter(|login| !login.is_empty());
+    login.unwrap_or("ghost").to_owned()
+}
+
+fn time(value: &Value) -> Option<SystemTime> {
+    Some(chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok()?.into())
+}
+
+fn details(pr: &Value) -> Option<PullRequestDetails> {
+    let list = |key: &str| pr[key].as_array().cloned().unwrap_or_default();
+    let comments = list("comments");
+    let comments = comments.iter().filter(|comment| comment["isMinimized"] != true);
+    Some(PullRequestDetails {
+        number: pr["number"].as_u64()?,
+        title: text_of(&pr["title"]),
+        url: pr["url"].as_str()?.to_owned(),
+        state: match pr["state"].as_str()? {
+            "MERGED" => ItemState::Merged,
+            "CLOSED" => ItemState::Closed,
+            _ if pr["isDraft"] == true => ItemState::Draft,
+            _ => ItemState::Open,
+        },
+        base: text_of(&pr["baseRefName"]),
+        head: text_of(&pr["headRefName"]),
+        author: author(pr),
+        additions: pr["additions"].as_u64().unwrap_or(0),
+        deletions: pr["deletions"].as_u64().unwrap_or(0),
+        files: pr["changedFiles"].as_u64().unwrap_or(0),
+        body: text_of(&pr["body"]),
+        decision: match pr["reviewDecision"].as_str() {
+            Some("APPROVED") => Some(Decision::Approved),
+            Some("CHANGES_REQUESTED") => Some(Decision::ChangesRequested),
+            Some("REVIEW_REQUIRED") => Some(Decision::Required),
+            _ => None,
+        },
+        reviews: reviews(&list("reviews")),
+        checks: checks(&list("statusCheckRollup")),
+        comments: comments
+            .map(|comment| Comment {
+                author: author(comment),
+                text: text_of(&comment["body"]),
+                at: time(&comment["createdAt"]),
+            })
+            .collect(),
+        conflicts: pr["mergeable"] == "CONFLICTING",
+    })
+}
+
+/// Those that say something, and the last one of each reviewer.
+fn reviews(list: &[Value]) -> Vec<Review> {
+    let all: Vec<Review> = list
+        .iter()
+        .filter_map(|review| {
+            let state = match review["state"].as_str()? {
+                "APPROVED" => ReviewState::Approved,
+                "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
+                "DISMISSED" => ReviewState::Dismissed,
+                "COMMENTED" => ReviewState::Commented,
+                // Not sent yet.
+                _ => return None,
+            };
+            Some(Review {
+                author: author(review),
+                state,
+                text: text_of(&review["body"]),
+                at: time(&review["submittedAt"]),
+            })
+        })
+        .collect();
+    // A comment without a text only says that somebody was there; it does not take back an approval.
+    let replaced = |place: usize| {
+        let review = &all[place];
+        let mut others = all.iter().enumerate().filter(|(_, other)| other.author == review.author);
+        others.any(|(other, said)| {
+            let decided = said.state != ReviewState::Commented;
+            if review.state == ReviewState::Commented { decided || other > place } else { decided && other > place }
+        })
+    };
+    let kept = all.iter().enumerate();
+    kept.filter(|(place, review)| !review.text.trim().is_empty() || !replaced(*place))
+        .map(|(_, review)| review.clone())
+        .collect()
+}
+
+/// A check is a `CheckRun` of an app or a `StatusContext` that somebody posted, with other names for the
+/// same. Of one that ran again only the last time counts.
+fn checks(list: &[Value]) -> Vec<Check> {
+    let mut checks: Vec<(String, Check)> = Vec::new();
+    for value in list {
+        let text = |key: &str| value[key].as_str().filter(|text| !text.is_empty());
+        let (name, state, url) = if value["__typename"] == "StatusContext" || value["context"].is_string()
+        {
+            let state = match text("state") {
+                Some("SUCCESS") => CheckState::Passed,
+                Some("PENDING" | "EXPECTED") => CheckState::Running,
+                _ => CheckState::Failed,
+            };
+            (text("context"), state, text("targetUrl"))
+        } else {
+            let state = match (text("status"), text("conclusion")) {
+                (Some("COMPLETED"), Some("SUCCESS")) => CheckState::Passed,
+                (Some("COMPLETED"), Some("SKIPPED" | "NEUTRAL")) => CheckState::Skipped,
+                (Some("COMPLETED"), _) => CheckState::Failed,
+                _ => CheckState::Running,
+            };
+            (text("name"), state, text("detailsUrl"))
+        };
+        let check = Check {
+            name: name.unwrap_or("Check").to_owned(),
+            workflow: text("workflowName").map(str::to_owned),
+            state,
+            url: url.map(str::to_owned),
+        };
+        let start = text("startedAt").unwrap_or_default().to_owned();
+        let same = |(_, there): &&mut (String, Check)| {
+            there.name == check.name && there.workflow == check.workflow
+        };
+        match checks.iter_mut().find(same) {
+            Some(there) if there.0 <= start => *there = (start, check),
+            Some(_) => {}
+            None => checks.push((start, check)),
+        }
+    }
+    checks.into_iter().map(|(_, check)| check).collect()
+}
+
+/// Reads the folder for what a new pull request of `branch` would say. Blocking.
+fn proposal(folder: &str, repository: String, branch: String, base: String) -> Proposal {
+    let list = ["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin/"];
+    let others = git(folder, &list).unwrap_or_default();
+    let others = others.lines().filter(|name| {
+        !matches!(*name, "HEAD" | "") && *name != base && *name != branch
+    });
+    let bases = std::iter::once(base.as_str()).chain(others).map(str::to_owned).collect();
+    let subjects = [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")]
+        .iter()
+        .find_map(|base| {
+            let range = format!("{base}..HEAD");
+            git(folder, &["log", "--reverse", "--format=%s", "--max-count=50", &range]).ok()
+        })
+        .unwrap_or_default();
+    let title = git(folder, &["log", "-1", "--format=%s"]).unwrap_or_default();
+    let title: String = title.chars().take(MAX_TITLE).collect();
+    let subjects = || {
+        let lines = subjects.lines().map(|subject| format!("- {subject}"));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    Proposal {
+        body: template(folder).unwrap_or_else(subjects),
+        pushed: has_commits(folder, &format!("refs/remotes/origin/{branch}")),
+        repository,
+        branch,
+        base,
+        bases,
+        title,
+    }
+}
+
+/// Whether `commit` has all that is checked out in `folder`.
+fn has_commits(folder: &str, commit: &str) -> bool {
+    git(folder, &["merge-base", "--is-ancestor", "HEAD", commit]).is_ok()
+}
+
+/// The pull request template of the repository, where GitHub looks for it.
+fn template(folder: &str) -> Option<String> {
+    let root = git(folder, &["rev-parse", "--show-toplevel"]).ok()?;
+    [".github", "", "docs"].iter().find_map(|place| {
+        let files = std::fs::read_dir(Path::new(&root).join(place)).ok()?;
+        files.flatten().find_map(|file| {
+            let name = file.file_name().to_str()?.to_lowercase();
+            // Not a link: it could be to a file that is not of the repository.
+            let is_file = file.metadata().is_ok_and(|file| file.is_file() && file.len() <= MAX_BODY as u64);
+            let named = ["pull_request_template.md", "pull_request_template.txt", "pull_request_template"];
+            if !is_file || !named.contains(&name.as_str()) {
+                return None;
+            }
+            std::fs::read_to_string(file.path()).ok().filter(|text| !text.trim().is_empty())
+        })
+    })
+}
+
+/// A pull request to open, as it was agreed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPullRequest {
+    pub folder: String,
+    pub repository: String,
+    pub branch: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub draft: bool,
+    /// The branch may be pushed to origin, if it needs it.
+    pub push: bool,
+}
+
+/// Opens it and gives its number. The branch is pushed first if origin lacks commits of it, never by
+/// force, and only if `push` says so: otherwise it fails with [`PUSH_NEEDED`].
+pub async fn create_pull_request(new: NewPullRequest) -> AppResult<u64> {
+    let invalid = |reason: String| Err(AppError::new("validation", reason));
+    let title = new.title.trim();
+    if title.is_empty() {
+        return invalid("Enter a title.".into());
+    }
+    if title.chars().count() > MAX_TITLE {
+        return invalid(format!("The title has more than {MAX_TITLE} characters."));
+    }
+    if new.body.chars().count() > MAX_BODY {
+        return invalid(format!("The description has more than {MAX_BODY} characters."));
+    }
+    let (origin, branch) = context(new.folder.clone()).await?;
+    if branch != new.branch {
+        return invalid(format!("{branch} is checked out now, not {}.", new.branch));
+    }
+    if new.base == branch {
+        return invalid("Choose another base branch.".into());
+    }
+    let repo = format!("github.com/{origin}");
+    let info = gh(&["repo", "view", &repo, "--json", "nameWithOwner"]).await?;
+    if info["nameWithOwner"] != new.repository.as_str() {
+        return invalid(format!("The origin remote is not {} any more.", new.repository));
+    }
+    let (folder, base) = (new.folder.clone(), new.base.clone());
+    let ahead = blocking(move || {
+        let range = format!("refs/remotes/origin/{base}..HEAD");
+        Ok(git(&folder, &["rev-list", "--count", &range]).ok())
+    });
+    if ahead.await?.as_deref() == Some("0") {
+        return invalid(format!("{branch} has no commits that {} does not have.", new.base));
+    }
+    push(&new).await?;
+    let created = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "POST",
+        &format!("repos/{}/pulls", new.repository),
+        "--raw-field",
+        &format!("title={title}"),
+        "--raw-field",
+        &format!("body={}", new.body),
+        "--raw-field",
+        &format!("head={branch}"),
+        "--raw-field",
+        &format!("base={}", new.base),
+        "--field",
+        &format!("draft={}", new.draft),
+    ])
+    .await?;
+    created["number"].as_u64().ok_or_else(|| {
+        AppError::new("github", "GitHub did not say whether it was created. Refresh to see.")
+    })
+}
+
+/// Gives origin the commits of the branch that it does not have.
+async fn push(new: &NewPullRequest) -> AppResult<()> {
+    let (folder, branch) = (new.folder.as_str(), new.branch.as_str());
+    let address = git_online(folder, &["remote", "get-url", "--push", "origin"]).await?;
+    let reference = format!("refs/heads/{branch}");
+    let there = git_online(folder, &["ls-remote", address.trim(), &reference]).await?;
+    let there = there.split_whitespace().next().unwrap_or_default().to_owned();
+    let path = new.folder.clone();
+    let has_all = blocking(move || Ok(!there.is_empty() && has_commits(&path, &there)));
+    if has_all.await? {
+        return Ok(());
+    }
+    if !new.push {
+        return Err(AppError::new(
+            PUSH_NEEDED,
+            format!("origin does not have all the commits of {branch} yet. Try again to push them."),
+        ));
+    }
+    let upstream = format!("{branch}@{{upstream}}");
+    let follows = git_online(folder, &["rev-parse", "--verify", "--quiet", &upstream]).await.is_ok();
+    let mut args = vec!["push"];
+    if !follows {
+        args.push("--set-upstream");
+    }
+    let commits = format!("{reference}:{reference}");
+    args.extend(["origin", &commits]);
+    git_online(folder, &args).await.map(|_| ()).map_err(|error| {
+        AppError::new(error.kind, format!("Could not push {branch}: {error}"))
+    })
+}
+
+/// Runs git where it may use the network: it asks for nothing and ends after a time.
+async fn git_online(folder: &str, args: &[&str]) -> AppResult<String> {
+    let mut command = search_path::command("git").await;
+    command
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let error = |message: String| AppError::new("git", message);
+    let output = tokio::time::timeout(PUSH_LIMIT, command.output())
+        .await
+        .map_err(|_| error(format!("Git did not answer in {} s.", PUSH_LIMIT.as_secs())))?
+        .map_err(|reason| error(format!("Could not run Git: {reason}")))?;
+    if !output.status.success() {
+        return Err(error(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// An issue or a pull request of github.com, by its address.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GitHubLink {
+    /// `owner/repository`.
+    pub repository: String,
+    pub number: u64,
+    /// By its address it is a pull request; of a short one it is not known.
+    pub pull: bool,
+}
+
+impl GitHubLink {
+    /// A link to github.com, `owner/repo#12`, or `#12` of `repository`.
+    pub fn parse(text: &str, repository: Option<&str>) -> AppResult<Self> {
+        let text = text.trim();
+        let invalid = |reason: &str| AppError::new("validation", reason);
+        let not_one = || invalid("That is not a link to a GitHub issue or pull request.");
+        let number = |text: &str| {
+            let digits = !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
+            text.parse::<u64>().ok().filter(|number| digits && *number > 0).ok_or_else(not_one)
+        };
+        let address = ["https://", "http://"].iter().find_map(|web| text.strip_prefix(web));
+        let Some(address) = address else {
+            let (name, item) = text.split_once('#').ok_or_else(not_one)?;
+            let number = number(item)?;
+            let name = if name.is_empty() {
+                let missing = "This thread has no GitHub repository: paste the whole link.";
+                repository.ok_or_else(|| invalid(missing))?
+            } else {
+                name
+            };
+            if !is_repository(name) {
+                return Err(not_one());
+            }
+            return Ok(Self { repository: name.to_owned(), number, pull: false });
+        };
+        let address = address.strip_prefix("www.").unwrap_or(address);
+        let path = address.split(['?', '#']).next().unwrap_or_default();
+        // What comes after, as `/files`, is a part of the same one.
+        let mut parts = path.split('/');
+        let mut next = || parts.next().unwrap_or_default();
+        let (host, owner, name, kind, item) = (next(), next(), next(), next(), next());
+        let repository = format!("{owner}/{name}");
+        let known = host.eq_ignore_ascii_case("github.com") && matches!(kind, "issues" | "pull");
+        if !known || !is_repository(&repository) {
+            return Err(not_one());
+        }
+        Ok(Self { repository, number: number(item)?, pull: kind == "pull" })
+    }
+
+    pub fn url(&self) -> String {
+        let kind = if self.pull { "pull" } else { "issues" };
+        format!("https://github.com/{}/{kind}/{}", self.repository, self.number)
+    }
+
+    /// `owner/repo#12`.
+    pub fn name(&self) -> String {
+        format!("{}#{}", self.repository, self.number)
+    }
+
+    /// Whether both are the same one: issues and pull requests share their numbers.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.number == other.number && self.repository.eq_ignore_ascii_case(&other.repository)
+    }
+}
+
+/// The GitHub repository of `folder`, for the short links.
+pub(crate) async fn repository_of(folder: String) -> Option<String> {
+    blocking(move || origin(&folder)).await.ok()
+}
+
+/// What GitHub says of a linked item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedItem {
+    pub title: String,
+    pub state: ItemState,
+    pub pull: bool,
+}
+
+/// Reads the title and the state of `link`; it waits for its turn, as there may be many.
+pub async fn linked_item(link: GitHubLink) -> AppResult<LinkedItem> {
+    let _turn = READS.acquire().await;
+    // To GitHub a pull request is an issue too, so this works for a short link of either.
+    let place = format!("repos/{}/issues/{}", link.repository, link.number);
+    let item = gh(&["api", "--hostname", "github.com", &place]).await.map_err(|error| {
+        if error.kind == NOT_FOUND {
+            return AppError::new(NOT_FOUND, "It does not exist, or your account cannot see it");
+        }
+        error
+    })?;
+    let pull = item["pull_request"].is_object();
+    let state = match (item["state"].as_str(), pull) {
+        (Some("open"), true) if item["draft"] == true => ItemState::Draft,
+        (Some("open"), _) => ItemState::Open,
+        (Some("closed"), true) if item["pull_request"]["merged_at"].is_string() => ItemState::Merged,
+        (Some("closed"), true) => ItemState::Closed,
+        (Some("closed"), false) => match item["state_reason"].as_str() {
+            Some("not_planned" | "duplicate") => ItemState::NotPlanned,
+            _ => ItemState::Completed,
+        },
+        _ => return Err(AppError::new("github", "GitHub returned an unexpected response.")),
+    };
+    Ok(LinkedItem { title: text_of(&item["title"]), state, pull })
 }
 
 #[cfg(test)]
