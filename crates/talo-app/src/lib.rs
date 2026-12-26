@@ -2359,7 +2359,7 @@ impl App {
         let awaited = key.is_some() && self.haze_failed.is_none();
         let haze = motion::backdrop(self.shown_haze(key).cloned(), awaited, self.moves());
         let haze = iced::widget::sensor(haze).on_resize(Message::CardResized);
-        let chat = iced::widget::stack![self.shade_view(), self.panel_view(), self.details_view(), self.undo_view()];
+        let chat = iced::widget::stack![self.panel_view(), self.details_view(), self.undo_view()];
         let sides = split::split(chat, self.side_view(), self.side_widths(), self.side_moves());
         let main = container(iced::widget::stack![haze, sides])
             .id("main")
@@ -2550,33 +2550,6 @@ impl App {
                 left: sidebar::SIDE,
             })
             .into()
-    }
-
-    /// Behind the messages, over the picture: it is darker (lighter in light) there and not at its sides, so
-    /// that the text is read on any picture.
-    fn shade_view(&self) -> Element<'_, Message> {
-        let shown = self.chat.is_some() && self.screen == Screen::Chat && self.has_haze();
-        if !shown {
-            return space().into();
-        }
-        let alpha = match self.mode {
-            theme::Mode::Dark => haze::linear_alpha(SHADE),
-            theme::Mode::Light => SHADE,
-        };
-        let shade = |alpha| iced::Color { a: alpha, ..self.palette.background };
-        let width = CHAT_WIDTH + 2.0 * SHADE_SIDE;
-        let side = SHADE_SIDE / width;
-        // The middle of each side: without it the edge is seen.
-        let fades = iced::gradient::Linear::new(iced::Degrees(90.0))
-            .add_stop(0.0, shade(0.0))
-            .add_stop(side * 0.5, shade(alpha * 0.35))
-            .add_stop(side, shade(alpha))
-            .add_stop(1.0 - side, shade(alpha))
-            .add_stop(1.0 - side * 0.5, shade(alpha * 0.35))
-            .add_stop(1.0, shade(0.0));
-        let column = container(space()).width(Fill).max_width(width).height(Fill);
-        let column = column.style(move |_| container::Style::default().background(fades));
-        self.beside_card(container(column).center_x(Fill).height(Fill))
     }
 
     /// The top bar, the chat, Settings or the banners, then the terminal panel (Cmd+J).
@@ -3913,10 +3886,6 @@ fn nav_button<'a>(
 pub const CHAT_WIDTH: f32 = 736.0;
 /// At its sides, at least.
 const CHAT_SIDE: f32 = 24.0;
-
-/// How dark the picture is behind the messages, and in how much it fades at their sides.
-const SHADE: f32 = 0.5;
-const SHADE_SIDE: f32 = 140.0;
 
 /// What goes under a message: its status and its `Copy`.
 const FOOTER: f32 = 20.0;

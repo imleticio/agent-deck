@@ -1211,3 +1211,22 @@ async fn s20_a_thread_is_one_line_by_project() {
     let [auth, login] = ["Refactor auth", "Fix login"].map(|title| window.visible(title).unwrap().y);
     assert!((auth - login).abs() < 34.0, "{auth} {login}");
 }
+
+/// Also of the usual agent.
+#[tokio::test]
+async fn a_thread_has_the_logo_of_its_agent_by_project() {
+    let (_place, app, _ids) = example().await;
+    let mut window = Window::open(app, SIZE).await;
+    let title = window.visible("Fix login").unwrap();
+    let (picture, _) = window.picture(Instant::now());
+    let [red, green, blue, _] = talo_app::theme::CLAUDE.into_rgba8();
+    let near = |pixel: &[u8]| {
+        [(pixel[0], red), (pixel[1], green), (pixel[2], blue)].iter().all(|(a, b)| a.abs_diff(*b) < 12)
+    };
+    let width = SIZE.width as usize * 2;
+    let logo = (title.y as usize * 2..(title.y + title.height) as usize * 2)
+        .flat_map(|y| (0..title.x as usize * 2).map(move |x| (y * width + x) * 4))
+        .filter(|at| near(&picture[*at..at + 4]))
+        .count();
+    assert!(logo > 20, "{logo}");
+}
