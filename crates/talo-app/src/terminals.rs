@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use iced::widget::pane_grid::{self, Axis, Pane, PaneGrid};
 use iced::widget::{button, column, container, mouse_area, row, rule, space, stack, text, tooltip};
-use iced::{Center, Element, Fill, Padding, Task, border, mouse};
+use iced::{Center, Element, Fill, Padding, Task, border, keyboard, mouse};
 use talo_terminal::config::{self as terminal_config, Paths};
 use talo_terminal::{EventKind, SessionId, SessionOptions, TerminalSession, terminal_view};
 
@@ -163,9 +163,13 @@ impl Panel {
         }
     }
 
-    /// Typing in a terminal takes [`FULL`] away.
+    /// Typing in a terminal takes [`FULL`] away; not the shortcut that asked for another one, nor its
+    /// keys as they are let go.
     pub(crate) fn follow_typing(&mut self, event: &talo_terminal::Event) {
-        if matches!(event.kind, EventKind::Key(_)) {
+        let typed = |key: &keyboard::Event| {
+            matches!(key, keyboard::Event::KeyPressed { modifiers, .. } if !modifiers.command())
+        };
+        if matches!(&event.kind, EventKind::Key(key) if typed(key)) {
             self.full = None;
         }
     }

@@ -73,6 +73,18 @@ fn cmd(letter: &str) -> keyboard::Event {
     }
 }
 
+/// The letter of [`cmd`] is let go.
+fn released(letter: &str) -> keyboard::Event {
+    let key = Key::Character(letter.into());
+    keyboard::Event::KeyReleased {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: Location::Standard,
+        modifiers: Modifiers::COMMAND,
+    }
+}
+
 impl Place {
     async fn cmd(&mut self, letter: &str) {
         self.window.key(cmd(letter)).await;
@@ -425,7 +437,14 @@ async fn ca7_a_thread_has_four_terminals_at_most() {
         place.cmd(key).await;
         assert_eq!(place.sessions().len(), 4);
         assert_eq!(place.window.count("This thread already has 4 terminals"), 1);
+        // It stays once the keys are let go.
+        place.window.key(released(key)).await;
+        assert_eq!(place.window.count(terminals::FULL), 1);
     }
+    // Typing takes it away.
+    place.run("true").await;
+    assert_eq!(place.window.count(terminals::FULL), 0);
+    place.cmd("d").await;
     assert_eq!(place.focused(), [active]);
     // Another thread has its own four.
     place.window.send(Message::Open(place.threads[1].clone())).await;
