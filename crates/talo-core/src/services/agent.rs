@@ -364,12 +364,17 @@ impl AgentService {
         if runs.contains_key(&conversation_id) {
             return Err(AppError::new("busy", "Thread already has an active run"));
         }
+        let linked = self.linked(conversation_id.clone()).await;
         self.storage(move |db| {
             persistence::delete_conversation(&db, conversation_id.clone())?;
             images::delete(db.directory(), &conversation_id);
             Ok(())
         })
-        .await
+        .await?;
+        if let Ok((session, agent)) = linked {
+            let _ = agent.release(&session.external_id).await;
+        }
+        Ok(())
     }
 
     /// The conversation's session and its agent.
@@ -490,6 +495,40 @@ impl AgentService {
         emit: impl Fn(AgentNotification) + Send + Sync,
     ) -> AppResult<Message> {
         self.send_with_context(conversation_id, content, model, None, emit)
+            .await
+    }
+
+    /// Gets the conversation's agent ready for a message with the same `model` and `context`, so it
+    /// is answered sooner. It does nothing without a session yet, while a run is active or in a side
+    /// conversation.
+    pub async fn prepare(
+        &self,
+        conversation_id: String,
+        model: Option<AgentModelChoice>,
+        context: Option<PromptContext>,
+    ) -> AppResult<()> {
+        let _sending = self.sending.read().await;
+        // Held, so it is not deleted, nor a run begins, meanwhile.
+        let runs = self.runs.lock().await;
+        if self.is_closing() || runs.contains_key(&conversation_id) {
+            return Ok(());
+        }
+        let (session, agent) = match self.linked(conversation_id.clone()).await {
+            Err(error) if error.kind == "not_found" => return Ok(()),
+            linked => linked?,
+        };
+        if self.storage(move |db| db.side_of(&conversation_id)).await?.is_some() {
+            return Ok(());
+        }
+        let directory = context.and_then(|context| context.directory);
+        let attachments = PromptAttachments {
+            directory: directory
+                .map(|path| prompt_context::workspace_directory(&path))
+                .transpose()?,
+            ..PromptAttachments::default()
+        };
+        agent
+            .prepare(&session.external_id, model.as_ref(), &attachments)
             .await
     }
 

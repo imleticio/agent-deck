@@ -28,7 +28,7 @@ esac
 
 echo "args $*" >>"$here/log"
 echo "cwd $(pwd -P)" >>"$here/log"
-echo "env ${CLAUDECODE:-none} ${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-none} ${CLAUDE_CODE_TASK_LIST_ID:-none}" >>"$here/log"
+echo "env ${CLAUDECODE:-none} ${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-none} ${CLAUDE_CODE_TASK_LIST_ID:-none} ${CLAUDE_CODE_DISABLE_CRON:-none}" >>"$here/log"
 while [ $# -gt 0 ]; do
     case "$1" in
     --resume) session=$2; [ -e "$here/session-$2" ] || {
@@ -49,8 +49,10 @@ echo $$ >>"$here/pids"
 }
 say() { printf '%s\n' "$1"; }
 read -r initialize
-read -r prompt
 say '{"type":"control_response","response":{"subtype":"success","request_id":"initialize","response":{}}}'
+echo $$ >>"$here/ready"
+# A turn per message, until its input is closed.
+while read -r prompt; do
 # Only with full access. The file `rules` has the user's `ask` rules.
 case "$prompt" in *get_settings*)
     if [ -e "$here/no-settings" ]; then
@@ -312,4 +314,6 @@ case "$prompt" in
 *) text "Hola" " mundo" ;;
 esac
 say '{"type":"result","subtype":"success","is_error":false,"result":"fin"}'
-cat >/dev/null
+# Goes on by itself once its turn is over.
+case "$prompt" in *despierta*) text "Sigo" " solo" ;; esac
+done

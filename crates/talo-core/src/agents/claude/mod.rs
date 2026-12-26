@@ -1,9 +1,10 @@
 //! Claude Code, through the user's own `claude` command and its login.
 //!
-//! Each message runs `claude --print` once with `stream-json` on both sides, in the chat's
-//! folder, and resumes the chat's session. The process stays open while the turn runs, so it can
-//! be asked for permission and be interrupted.
+//! Each chat runs `claude --print` with `stream-json` on both sides, in its folder, and resumes its
+//! session. The process stays open while the turn runs, so it can be asked for permission and be
+//! interrupted, and then waits a while for the next message ([`live`]).
 
+mod live;
 mod models;
 mod permissions;
 mod processes;
@@ -19,8 +20,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, Command};
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout};
@@ -32,6 +32,7 @@ use crate::agents::{
 use crate::errors::{AppError, AppResult};
 use crate::services::images::Image;
 use crate::search_path;
+use live::{EXIT_TIMEOUT, Launch, Live, Start, Waiting};
 use processes::Tree;
 use protocol::{Output, Translator};
 
@@ -40,20 +41,6 @@ pub const PROVIDER: &str = "claude";
 
 /// How long `claude --version` and `claude auth status` may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long the process may take to end once its turn did, or after an interrupt.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// How much of the end of stderr is kept to explain a crash.
-const MAX_STDERR: usize = 2_000;
-
-/// Tools that need a screen this app does not have yet.
-const DISALLOWED_TOOLS: &str = "EnterPlanMode,ExitPlanMode";
-
-/// Changing a file is always asked in a side conversation, also with a rule of the user's that allows it:
-/// Claude Code looks at these first.
-const SIDE_SETTINGS: &str =
-    r#"{"permissions":{"ask":["Edit","MultiEdit","Write","NotebookEdit"]}}"#;
 
 const NOTHING_TO_FORK: &str =
     "Claude has nothing of this thread to go on from yet. Try again once it replies there";
@@ -90,6 +77,9 @@ struct Shared {
     /// The tasks of each session: Claude Code keeps them from one message to the next, and only
     /// tells what changes.
     tasks: Mutex<HashMap<String, Vec<AgentTask>>>,
+    /// The processes without a turn. One is added only for a session in `runs`, or with `runs`
+    /// locked and the session not there.
+    waiting: Arc<Waiting>,
 }
 
 #[derive(Clone)]
@@ -115,31 +105,21 @@ enum Input {
     Interrupt,
 }
 
-/// How a process ended.
+/// How a turn ended.
 enum Ending {
     Finished,
     SessionNotFound,
-}
-
-/// What a process does with the session of its turn.
-enum Start {
-    New,
-    Resume,
-    /// It is new, with what was said in this one.
-    Fork(String),
+    /// The process that waited for it was gone before it had the message.
+    Gone,
 }
 
 struct Turn {
-    program: OsString,
-    session: String,
+    launch: Launch,
     /// Every update of a turn belongs to one reply.
     reply: String,
     content: String,
     images: Vec<Image>,
-    model: Option<AgentModelChoice>,
     permission: PermissionLevel,
-    side: bool,
-    directory: PathBuf,
     pid: Arc<AtomicU32>,
     tree: Tree,
 }
@@ -162,6 +142,34 @@ impl ClaudeAdapter {
             shared: Arc::default(),
             models: tokio::sync::Mutex::default(),
         }
+    }
+
+    /// Processes wait `limit` for the next message of their chat, `count` of them at most.
+    pub fn waiting(mut self, limit: Duration, count: usize) -> Self {
+        self.shared = Arc::new(Shared {
+            waiting: Arc::new(Waiting::new(limit, count)),
+            ..Shared::default()
+        });
+        self
+    }
+
+    /// What the process of a message is started with.
+    async fn launch(
+        &self,
+        session: &str,
+        model: Option<&AgentModelChoice>,
+        attachments: &PromptAttachments,
+    ) -> AppResult<Launch> {
+        Ok(Launch {
+            program: self.program.clone(),
+            session: session.to_owned(),
+            model: model.cloned(),
+            side: attachments.side,
+            directory: match &attachments.directory {
+                Some(directory) => PathBuf::from(directory),
+                None => self.scratch().await?,
+            },
+        })
     }
 
     /// The output of a short `claude` command; `None` if it could not run or took too long.
@@ -331,24 +339,17 @@ impl AgentAdapter for ClaudeAdapter {
         if let Some(mut last) = self.run(session) {
             let _ = last.ended.wait_for(|ended| *ended).await;
         }
-        let directory = match &attachments.directory {
-            Some(directory) => PathBuf::from(directory),
-            None => self.scratch().await?,
-        };
+        let launch = self.launch(session, model, attachments).await?;
         let (input, inputs) = mpsc::unbounded_channel();
         let (end, ended) = watch::channel(false);
         let pid = Arc::new(AtomicU32::new(0));
         let tree = Tree::default();
         let turn = Turn {
-            program: self.program.clone(),
-            session: session.to_owned(),
+            launch,
             reply: uuid::Uuid::new_v4().to_string(),
             content: content.to_owned(),
             images: attachments.images.clone(),
-            model: model.cloned(),
             permission: attachments.permission,
-            side: attachments.side,
-            directory,
             pid: pid.clone(),
             tree: tree.clone(),
         };
@@ -357,7 +358,7 @@ impl AgentAdapter for ClaudeAdapter {
         let mut runs = lock(&self.shared.runs);
         let task = tokio::spawn(async move {
             turn.drive(&shared, inputs).await;
-            lock(&shared.runs).remove(&turn.session);
+            lock(&shared.runs).remove(&turn.launch.session);
             let _ = end.send(true);
         })
         .abort_handle();
@@ -369,6 +370,27 @@ impl AgentAdapter for ClaudeAdapter {
             task,
         };
         runs.insert(session.to_owned(), run);
+        Ok(())
+    }
+
+    async fn prepare(
+        &self,
+        session: &str,
+        model: Option<&AgentModelChoice>,
+        attachments: &PromptAttachments,
+    ) -> AppResult<()> {
+        let launch = self.launch(session, model, attachments).await?;
+        // Locked, so no turn starts meanwhile.
+        let runs = lock(&self.shared.runs);
+        if !runs.contains_key(session) {
+            let start = self.shared.start(session);
+            self.shared.waiting.prepare(launch, start);
+        }
+        Ok(())
+    }
+
+    async fn release(&self, session: &str) -> AppResult<()> {
+        self.shared.waiting.end(session);
         Ok(())
     }
 
@@ -429,16 +451,31 @@ impl AgentAdapter for ClaudeAdapter {
     async fn shutdown(&self) -> AppResult<()> {
         let sessions: Vec<String> = lock(&self.shared.runs).keys().cloned().collect();
         futures_util::future::join_all(sessions.iter().map(|session| self.cancel(session))).await;
+        self.shared.waiting.end_all().await;
         Ok(())
     }
 }
 
 impl Shared {
+    /// What the next process of `session` does with it.
+    fn start(&self, session: &str) -> Start {
+        if lock(&self.fresh).contains(session) {
+            self.start_new(session)
+        } else {
+            Start::Resume
+        }
+    }
+
+    fn start_new(&self, session: &str) -> Start {
+        let parent = lock(&self.forks).get(session).cloned();
+        parent.map_or(Start::New, Start::Fork)
+    }
+
     fn emit(&self, turn: &Turn, part: Option<String>, event: AgentEvent, model: Option<String>) {
         lock(&self.subscribers).retain(|subscriber| {
             subscriber
                 .send(Ok(AgentUpdate {
-                    session_id: turn.session.clone(),
+                    session_id: turn.launch.session.clone(),
                     message_id: Some(turn.reply.clone()),
                     part_id: part.clone(),
                     snapshot: false,
@@ -456,98 +493,60 @@ impl Turn {
         let event = |event| shared.emit(self, None, event, None);
         // Before the process says anything, so what comes first is not dropped.
         event(AgentEvent::Started);
-        let resume = !lock(&shared.fresh).contains(&self.session);
-        let parent = lock(&shared.forks).get(&self.session).cloned();
-        let forks = parent.is_some();
-        let new = parent.map_or(Start::New, Start::Fork);
-        let mut ending = if resume {
-            self.process(shared, &mut inputs, &Start::Resume).await
-        } else {
-            self.process(shared, &mut inputs, &new).await
-        };
+        let session = &self.launch.session;
+        let forks = lock(&shared.forks).contains_key(session);
+        let start = shared.start(session);
+        let resume = matches!(start, Start::Resume);
+        let mut ending = Ok(Ending::Gone);
+        if let Some(live) = shared.waiting.take(&self.launch).await {
+            ending = self.process(shared, &mut inputs, live, true).await;
+        }
+        if matches!(ending, Ok(Ending::Gone)) {
+            ending = self.start(shared, &mut inputs, &start).await;
+        }
         if resume && matches!(ending, Ok(Ending::SessionNotFound)) {
             event(AgentEvent::Status {
                 text: "Claude no longer has this thread's session. A new one starts, without the \
                        earlier messages."
                     .into(),
             });
-            ending = self.process(shared, &mut inputs, &new).await;
+            let new = shared.start_new(session);
+            ending = self.start(shared, &mut inputs, &new).await;
         }
         match ending {
             Ok(Ending::Finished) => {}
             Ok(Ending::SessionNotFound) if forks => event(AgentEvent::Error {
                 message: NOTHING_TO_FORK.into(),
             }),
-            Ok(Ending::SessionNotFound) => event(AgentEvent::Error {
+            Ok(Ending::SessionNotFound | Ending::Gone) => event(AgentEvent::Error {
                 message: "Claude could not start the session".into(),
             }),
             Err(message) => event(AgentEvent::Error { message }),
         }
     }
 
-    async fn command(&self, start: &Start) -> Command {
-        let mut command = command(&self.program).await;
-        command
-            .args(["--print", "--verbose", "--include-partial-messages"])
-            .args(["--input-format", "stream-json"])
-            .args(["--output-format", "stream-json"])
-            .args(["--permission-prompt-tool", "stdio"])
-            // Whatever the user's default is: this app decides what does not need asking.
-            .args(["--permission-mode", "default"])
-            .args(["--disallowedTools", DISALLOWED_TOOLS]);
-        match start {
-            Start::New => command.args(["--session-id", &self.session]),
-            Start::Resume => command.args(["--resume", &self.session]),
-            // The copy has the id given here, not one of its own.
-            Start::Fork(parent) => command.args([
-                "--resume",
-                parent,
-                "--fork-session",
-                "--session-id",
-                &self.session,
-            ]),
-        };
-        if self.side {
-            command.args(["--settings", SIDE_SETTINGS]);
-        }
-        if let Some(model) = &self.model {
-            command.args(["--model", &model.model_id]);
-            if let Some(effort) = &model.variant {
-                command.args(["--effort", effort]);
-            }
-        }
-        command
-            // The process ends with the turn, so nothing can be left running behind it.
-            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
-            .current_dir(&self.directory)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        command
-    }
-
-    async fn process(
+    async fn start(
         &self,
         shared: &Shared,
         inputs: &mut mpsc::UnboundedReceiver<Input>,
         start: &Start,
     ) -> Result<Ending, String> {
-        let mut child = self
-            .command(start)
-            .await
-            .spawn()
-            .map_err(|error| format!("Could not start Claude Code: {error}"))?;
-        let (Some(mut stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err("Could not talk to Claude Code".into());
-        };
-        self.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
+        let live = self.launch.start(start).await?;
+        self.process(shared, inputs, live, false).await
+    }
+
+    /// Runs the turn in `live`, which `waited` for it or was just started. It waits for the next one
+    /// if all went well.
+    async fn process(
+        &self,
+        shared: &Shared,
+        inputs: &mut mpsc::UnboundedReceiver<Input>,
+        mut live: Live,
+        waited: bool,
+    ) -> Result<Ending, String> {
+        self.pid.store(live.child.id().unwrap_or(0), Ordering::SeqCst);
         let tree = &self.tree;
-        let stderr = tokio::spawn(tail(stderr));
-        let mut lines = BufReader::new(stdout).lines();
-        let tasks = lock(&shared.tasks).get(&self.session).cloned();
+        let tasks = lock(&shared.tasks).get(&self.launch.session).cloned();
         let mut translator = Translator::new(tasks.unwrap_or_default());
         // Requests waiting for the user, whole: what is approved is what was shown.
         let mut waiting: HashMap<String, Value> = HashMap::new();
@@ -555,16 +554,17 @@ impl Turn {
         let mut ask_rules = true;
         let mut deadline: Option<Instant> = None;
         let mut ending = None;
+        // Whether it has the message.
+        let mut began = false;
 
         // A process that is already gone is noticed below, when its output ends.
-        write(&mut stdin, &protocol::initialize()).await;
         if self.permission == PermissionLevel::FullAccess {
-            write(&mut stdin, &protocol::settings()).await;
+            live.write(&protocol::settings()).await;
         }
-        write(&mut stdin, &protocol::user(&self.content, &self.images)).await;
+        live.write(&protocol::user(&self.content, &self.images)).await;
         while ending.is_none() {
             let line = tokio::select! {
-                line = lines.next_line() => match line {
+                line = live.lines.next_line() => match line {
                     Ok(Some(line)) => line,
                     Ok(None) | Err(_) => break,
                 },
@@ -572,10 +572,10 @@ impl Turn {
                     match input {
                         Input::Interrupt => {
                             // Before it ends: a command may not end with it.
-                            tree.grow(child.id()).await;
+                            tree.grow(live.child.id()).await;
                             // The turn is over for the user: nothing can be approved in it.
                             waiting.clear();
-                            write(&mut stdin, &protocol::interrupt()).await;
+                            live.write(&protocol::interrupt()).await;
                             deadline = Some(Instant::now() + EXIT_TIMEOUT);
                         }
                         Input::Answer { id, answer, taken } => {
@@ -592,7 +592,7 @@ impl Turn {
                             };
                             let request = waiting.remove(&id).unwrap_or_default();
                             // The process is gone: the request ends with the turn.
-                            if !write(&mut stdin, &message).await {
+                            if !live.write(&message).await {
                                 continue;
                             }
                             let _ = taken.send(Ok(()));
@@ -609,33 +609,34 @@ impl Turn {
             for output in translator.line(&line) {
                 match output {
                     Output::Started { model } => {
-                        lock(&shared.fresh).remove(&self.session);
+                        began = true;
+                        lock(&shared.fresh).remove(&self.launch.session);
                         shared.emit(self, None, AgentEvent::Started, model);
                     }
                     Output::Event { part, event } => {
                         if let AgentEvent::Tasks { tasks } = &*event {
-                            lock(&shared.tasks).insert(self.session.clone(), tasks.clone());
+                            lock(&shared.tasks).insert(self.launch.session.clone(), tasks.clone());
                         }
                         shared.emit(self, part, *event, None);
                     }
                     Output::Request { id, request } => {
                         if request["subtype"] != "can_use_tool" {
-                            write(&mut stdin, &protocol::unsupported(&id)).await;
+                            live.write(&protocol::unsupported(&id)).await;
                         } else if deadline.is_some() {
                             // Being stopped: nothing begins, and nobody would answer it.
                         } else if permissions::allows(
                             self.permission,
                             &request,
-                            &self.directory,
+                            &self.launch.directory,
                             ask_rules,
                         ) {
-                            write(&mut stdin, &protocol::allow(&id, &request["input"])).await;
+                            live.write(&protocol::allow(&id, &request["input"])).await;
                         } else if let Some(event) = translator.request(&id, &request) {
                             waiting.insert(id, request);
                             shared.emit(self, None, event, None);
                         } else {
                             let answer = protocol::deny(&id, "The question could not be shown.");
-                            write(&mut stdin, &answer).await;
+                            live.write(&answer).await;
                         }
                     }
                     Output::RequestCancelled { id } => {
@@ -659,28 +660,16 @@ impl Turn {
         }
         // It did not listen to the interrupt: do not wait again.
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            tree.grow(child.id()).await;
-            let _ = child.start_kill();
+            tree.grow(live.child.id()).await;
+            let _ = live.child.start_kill();
             tree.kill().await;
         }
-        // Closing its input lets it save the session and leave.
-        drop(stdin);
-        // Read on, or a full pipe would keep it from ending; a command it left may keep the pipe
-        // open after it.
-        let drain = async {
-            while let Ok(Some(_)) = lines.next_line().await {}
-            std::future::pending::<()>().await
-        };
-        let status = timeout(EXIT_TIMEOUT, async {
-            tokio::select! {
-                status = child.wait() => status,
-                () = drain => unreachable!("it never ends"),
-            }
-        })
-        .await;
-        if status.is_err() {
-            let _ = child.kill().await;
+        if deadline.is_none() && matches!(ending, Some(Ok(Ending::Finished))) {
+            self.pid.store(0, Ordering::SeqCst);
+            shared.waiting.keep(live);
+            return Ok(Ending::Finished);
         }
+        let (status, stderr) = live.close().await;
         self.pid.store(0, Ordering::SeqCst);
         if deadline.is_some() {
             tree.kill().await;
@@ -688,29 +677,16 @@ impl Turn {
         match (ending, status) {
             (Some(ending), _) => ending,
             (None, _) if deadline.is_some() => Err("Claude was stopped".into()),
+            (None, _) if waited && !began => Ok(Ending::Gone),
             (None, status) => {
-                let status = match status {
-                    Ok(Ok(status)) => format!(" ({status})"),
-                    _ => String::new(),
-                };
-                // Given up on if something it started keeps stderr open.
-                let reason = timeout(EXIT_TIMEOUT, stderr).await;
-                Err(match reason {
-                    Ok(Ok(reason)) if !reason.is_empty() => {
-                        format!("Claude Code ended early{status}: {reason}")
-                    }
-                    _ => format!("Claude Code ended early{status}"),
+                let status = status.map_or_else(String::new, |status| format!(" ({status})"));
+                Err(match live::reason(stderr).await {
+                    Some(reason) => format!("Claude Code ended early{status}: {reason}"),
+                    None => format!("Claude Code ended early{status}"),
                 })
             }
         }
     }
-}
-
-/// Whether it could be written.
-async fn write(stdin: &mut ChildStdin, message: &Value) -> bool {
-    let mut line = message.to_string();
-    line.push('\n');
-    stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
 }
 
 async fn sleep_until(deadline: Option<Instant>) {
@@ -718,16 +694,4 @@ async fn sleep_until(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
-}
-
-/// Reads stderr to its end and gives its last part.
-async fn tail(mut stderr: ChildStderr) -> String {
-    let mut kept = Vec::new();
-    let mut buffer = [0; 1024];
-    while let Ok(read @ 1..) = stderr.read(&mut buffer).await {
-        kept.extend_from_slice(&buffer[..read]);
-        let excess = kept.len().saturating_sub(MAX_STDERR);
-        kept.drain(..excess);
-    }
-    String::from_utf8_lossy(&kept).trim().to_owned()
 }

@@ -1087,7 +1087,11 @@ impl App {
                 if action.is_edit() {
                     self.attachments.clear_notices();
                 }
+                let empty = self.composer.text().trim().is_empty();
                 self.composer.perform(action);
+                if empty && !self.composer.text().trim().is_empty() {
+                    return self.prepare();
+                }
             }
             Message::Attach(event) => return self.attach_event(event),
             Message::Viewer(event) => return self.viewer_event(event),
@@ -2142,6 +2146,24 @@ impl App {
                 result,
             },
         )
+    }
+
+    /// Has the agent of the open conversation ready by the time its message is written. If it cannot
+    /// be, sending says why.
+    fn prepare(&self) -> Task<Message> {
+        let (Some(core), Some(chat), true) = (self.core.clone(), &self.chat, self.can_send()) else {
+            return Task::none();
+        };
+        let id = chat.conversation.id.clone();
+        let model = chat.conversation.model.clone();
+        let context = PromptContext {
+            directory: chat.conversation.repository_path.clone(),
+            ..PromptContext::default()
+        };
+        Task::future(async move {
+            let _ = core.agents().prepare(id, model, Some(context)).await;
+        })
+        .discard()
     }
 
     fn send(&mut self) -> Task<Message> {

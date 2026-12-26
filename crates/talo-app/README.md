@@ -287,9 +287,12 @@ black, almost black on white) that suits any background picture.
   `Ask first`. Questions wait for you at any level, and the rules of your Claude Code settings still
   apply: `deny` blocks, `ask` asks, and what you `allow`, or Claude Code takes as read-only, runs
   without asking even with `Ask first`.
-- **Claude Code** ([#25](https://github.com/imleticio/agent-deck/issues/25)): each message runs your
-  `claude` command in the chat's repo folder (or `<data_dir>/scratch` without one) and goes on with
-  the chat's session, also after a restart. It uses the CLI's own sign-in; the app neither reads nor
+- **Claude Code** ([#25](https://github.com/imleticio/agent-deck/issues/25)): messages go to your
+  `claude` command, in the chat's repo folder (or `<data_dir>/scratch` without one), and go on with
+  the chat's session, also after a restart. After a reply the process waits 10 minutes for the next
+  message, so that one starts sooner; 4 wait at most, and each takes about 200 MB. If none waits,
+  the first letter you type starts it, except in a new thread. While it waits, what you add to the
+  same session from a terminal may not be seen here. It uses the CLI's own sign-in; the app neither reads nor
   stores credentials. It is checked once at startup: if it is not installed or not signed in,
   `Claude is not available: <reason>` shows and sending is disabled; the rest works.
 - **Approvals** (#25): before Claude runs a command, a card over the message field shows it whole,

@@ -388,6 +388,20 @@ pub trait AgentAdapter: Send + Sync {
         model: Option<&AgentModelChoice>,
         attachments: &PromptAttachments,
     ) -> AppResult<()>;
+    /// Gets ready for a message like the next one, so it is answered sooner; nothing is sent. It is
+    /// only a help: the message needs none of it.
+    async fn prepare(
+        &self,
+        _session: &str,
+        _model: Option<&AgentModelChoice>,
+        _attachments: &PromptAttachments,
+    ) -> AppResult<()> {
+        Ok(())
+    }
+    /// Lets go of what it keeps ready for a session without a run.
+    async fn release(&self, _session: &str) -> AppResult<()> {
+        Ok(())
+    }
     /// Answers an [`AgentEvent::Approval`] or an [`AgentEvent::Question`]. An error means that the
     /// agent did not get the answer.
     async fn respond(&self, _session: &str, _request: &str, _answer: Answer) -> AppResult<()> {

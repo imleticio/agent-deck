@@ -230,8 +230,8 @@ async fn s10_a_question_is_answered_there_and_the_thread_stays_as_it_was() {
     let log = std::fs::read_to_string(fake().join("log")).unwrap();
     let forks = log.lines().filter(|line| line.contains("--fork-session") && line.contains(&thread));
     assert_eq!(forks.count(), 1);
-    let goes_on = |line: &&str| line.contains(&format!("--resume {side}"));
-    assert_eq!(log.lines().filter(goes_on).count(), 1);
+    // The process that made the copy took both.
+    assert_eq!(log.lines().filter(|line| line.contains(&side)).count(), 1);
 }
 
 #[tokio::test]

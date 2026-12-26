@@ -45,6 +45,16 @@ fn setup() -> Setup {
     Setup { db, service, bin, data, repo }
 }
 
+/// A process per message, so each one reads its session again.
+fn setup_without_waiting() -> Setup {
+    let mut setup = setup();
+    let program = setup.bin.path().join("claude");
+    let claude = ClaudeAdapter::with_program(setup.data.path().join("scratch"), program.into());
+    let claude = claude.waiting(Duration::from_secs(600), 0);
+    setup.service = Arc::new(AgentService::new(setup.db.clone(), Arc::new(claude)));
+    setup
+}
+
 impl Setup {
     /// A thread with a project, a model and full access.
     fn thread(&self) -> Conversation {
@@ -114,7 +124,7 @@ async fn until(events: &mut mpsc::UnboundedReceiver<AgentEvent>, what: fn(&Agent
 
 #[tokio::test]
 async fn s10_its_first_message_copies_the_thread_s_session_and_the_next_ones_resume_the_copy() {
-    let setup = setup();
+    let setup = setup_without_waiting();
     let thread = setup.thread();
     setup.send(&thread.id, "hola").await.unwrap();
     let before = format!("{:?}", setup.db.get_conversation(&thread.id).unwrap());
@@ -172,7 +182,7 @@ async fn s10_it_answers_while_the_thread_works_and_asks_before_any_change() {
 
 #[tokio::test]
 async fn s10_without_a_session_to_copy_it_says_so_and_can_be_tried_again() {
-    let setup = setup();
+    let setup = setup_without_waiting();
     let thread = setup.thread();
     let side = setup.side(&thread.id);
     assert_eq!(setup.send(&side.id, "hola").await.unwrap_err().kind, "not_found");
