@@ -12,6 +12,7 @@ use talo_core::agents::{claude, opencode};
 use talo_core::models::Message as ChatMessage;
 use talo_core::agents::{AgentModel, AgentModelChoice, PermissionLevel};
 
+use crate::agent_terminals::GROUP;
 use crate::effort_bar::effort_bar;
 use crate::motion;
 use crate::icons::{Icon, icon};
@@ -66,6 +67,8 @@ pub enum Control {
 pub enum Pick {
     /// `None`: the agent's own.
     Model(Option<String>),
+    /// An agent that runs in a terminal in the place of a chat (HU #4).
+    Terminal(String),
     /// Unfolds the older models.
     More,
     /// It leaves the menu open.
@@ -209,6 +212,7 @@ impl App {
     pub fn model(&self) -> Option<&AgentModelChoice> {
         match (&self.chat, self.draft()) {
             (Some(chat), _) => chat.conversation.model.as_ref(),
+            (None, Some(_)) if self.chosen_terminal().is_some() => None,
             (None, Some(draft)) => match &draft.model {
                 Some(model) => model.as_ref(),
                 // A new thread starts with the last choice.
@@ -247,8 +251,11 @@ impl App {
 
     /// `Claude default`, or the chosen model; `None` if this agent has no control for it.
     pub fn model_label(&self) -> Option<String> {
+        if let Some(agent) = self.chosen_terminal() {
+            return Some(agent.name.clone());
+        }
         let agents = self.core.as_ref()?.agents();
-        if !agents.picks_models(self.agent_id()) || (self.chat.is_none() && self.draft.is_none()) {
+        if self.is_terminal() || !agents.picks_models(self.agent_id()) || (self.chat.is_none() && self.draft.is_none()) {
             return None;
         }
         Some(match self.model() {
@@ -302,6 +309,10 @@ impl App {
     }
 
     fn mark_view(&self) -> Option<Element<'_, Message>> {
+        if let Some(agent) = self.chosen_terminal() {
+            let mark = Self::terminal_mark(&agent.id);
+            return Some(icon(mark, 14.0, self.mark_color(mark)));
+        }
         self.agent_mark_view(self.agent_id())
     }
 
@@ -310,7 +321,7 @@ impl App {
         Some(icon(mark, 14.0, self.mark_color(mark)))
     }
 
-    fn mark_color(&self, mark: Icon) -> iced::Color {
+    pub(crate) fn mark_color(&self, mark: Icon) -> iced::Color {
         match mark {
             Icon::Claude => theme::CLAUDE,
             _ => self.palette.muted_foreground,
@@ -331,7 +342,8 @@ impl App {
     /// What the agent of what is open may do without asking: its messages are sent with it. `None`
     /// if it cannot enforce any level, so there is no control for it.
     pub fn permission(&self) -> Option<PermissionLevel> {
-        if self.permission_levels().is_empty() {
+        let terminal = self.is_terminal() || self.chosen_terminal().is_some();
+        if terminal || self.permission_levels().is_empty() {
             return None;
         }
         match (&self.chat, self.draft()) {
@@ -389,7 +401,12 @@ impl App {
                     });
                 let default = found(&default).then_some((default, Pick::Model(None)));
                 let more = folded.then(|| (SHOW_MORE.to_owned(), Pick::More));
-                default.into_iter().chain(models).chain(more).collect()
+                // A chat does not turn into one of these.
+                let terminals = self.agent_terminals.catalog().agents.iter().filter(|_| self.chat.is_none());
+                let terminals = terminals
+                    .filter(|agent| found(&agent.name) || found(&agent.id))
+                    .map(|agent| (agent.name.clone(), Pick::Terminal(agent.id.clone())));
+                default.into_iter().chain(models).chain(more).chain(terminals).collect()
             }
             Control::Permission => {
                 let levels = self.permission_levels().iter();
@@ -402,9 +419,10 @@ impl App {
 
     /// The option in use.
     fn current(&self, control: Control) -> Pick {
-        match control {
-            Control::Model => Pick::Model(self.model().map(|choice| choice.model_id.clone())),
-            Control::Permission => Pick::Permission(self.permission().unwrap_or_default()),
+        match (control, self.chosen_terminal()) {
+            (Control::Model, Some(agent)) => Pick::Terminal(agent.id.clone()),
+            (Control::Model, None) => Pick::Model(self.model().map(|choice| choice.model_id.clone())),
+            (Control::Permission, _) => Pick::Permission(self.permission().unwrap_or_default()),
         }
     }
 
@@ -442,6 +460,7 @@ impl App {
                     return Task::none();
                 }
                 self.projects.close();
+                self.agent_terminals.load();
                 self.choices.menu = Some(Menu {
                     control,
                     query: String::new(),
@@ -469,7 +488,7 @@ impl App {
             Event::Key(Key::Digit(digit)) => {
                 let model = self.open_menu() == Some(Control::Model) && digit <= DIGITS;
                 let option = self.options().into_iter().nth(digit - 1);
-                if let Some((_, pick @ Pick::Model(_))) = option.filter(|_| model) {
+                if let Some((_, pick @ (Pick::Model(_) | Pick::Terminal(_)))) = option.filter(|_| model) {
                     return self.pick(pick);
                 }
             }
@@ -542,7 +561,9 @@ impl App {
 
     /// Whether the message field and its controls are in use.
     fn can_choose(&self) -> bool {
-        self.composer_enabled() && self.screen == Screen::Chat && !self.has_dialog()
+        // Without the agent of the chats the ones of the terminal are there all the same.
+        let draft = self.core.is_some() && self.draft().is_some() && !self.agent_starts();
+        (self.composer_enabled() || draft) && self.screen == Screen::Chat && !self.has_dialog()
     }
 
     /// Closes the menu of what is not on screen any more; `before`: the thread that was.
@@ -565,7 +586,9 @@ impl App {
         let Some(menu) = &self.choices.menu else {
             return Task::none();
         };
-        let y = (menu.marked as f32 * ITEM - (SEEN - ITEM) / 2.0).max(0.0);
+        let heading = matches!(self.options().get(menu.marked), Some((_, Pick::Terminal(_))));
+        let place = menu.marked + usize::from(heading);
+        let y = (place as f32 * ITEM - (SEEN - ITEM) / 2.0).max(0.0);
         operation::scroll_to(OPTIONS, scrollable::AbsoluteOffset { x: 0.0, y })
     }
 
@@ -613,6 +636,10 @@ impl App {
         let close = self.close_menu();
         let model = match pick {
             Pick::Effort(_) | Pick::More => return close,
+            Pick::Terminal(id) => {
+                self.choose_terminal(Some(id));
+                return close;
+            }
             Pick::Permission(level) => {
                 return Task::batch([close, self.choose_permission(level)]);
             }
@@ -649,6 +676,7 @@ impl App {
             if let Some(draft) = &mut self.draft {
                 draft.model = Some(model.clone());
             }
+            self.choose_terminal(None);
             None
         };
         let last = self.change_background(|preference| {
@@ -763,9 +791,14 @@ impl App {
             Control::Permission => DESCRIBED,
             _ => ITEM,
         };
+        let terminals = options.iter().position(|(_, pick)| matches!(pick, Pick::Terminal(_)));
         let options = options.into_iter().enumerate().map(|(index, (label, pick))| {
             let check = (pick == current).then(|| icon(Icon::Check, 14.0, p.foreground));
             let name = text(label).size(13).wrapping(text::Wrapping::None);
+            let keys = (index < DIGITS).then(|| {
+                let keys = text(format!("⌘{}", index + 1)).size(11);
+                container(keys).padding([2, 5]).style(styles::keys(p))
+            });
             let content = match &pick {
                 Pick::Permission(level) => {
                     let description = text(level.description()).size(12).color(p.muted_foreground);
@@ -773,21 +806,26 @@ impl App {
                     row![check, column![name, description]]
                 }
                 Pick::Model(_) => {
-                    let keys = (index < DIGITS).then(|| {
-                        let keys = text(format!("⌘{}", index + 1)).size(11);
-                        container(keys).padding([2, 5]).style(styles::keys(p))
-                    });
-                    row![self.mark_view(), name, check, space::horizontal(), keys]
+                    let mark = self.agent_mark_view(self.agent_id());
+                    row![mark, name, check, space::horizontal(), keys]
+                }
+                Pick::Terminal(id) => {
+                    let mark = Self::terminal_mark(id);
+                    row![icon(mark, 14.0, self.mark_color(mark)), name, check, space::horizontal(), keys]
                 }
                 _ => row![name.color(p.muted_foreground)],
             };
-            button(content.spacing(8).align_y(Center).height(Fill))
+            let option = button(content.spacing(8).align_y(Center).height(Fill))
                 .width(Fill)
                 .height(height)
                 .padding([0, 8])
                 .style(styles::menu_item(p, index == menu.marked))
-                .on_press(Message::Choices(Event::Pick(pick)))
-                .into()
+                .on_press(Message::Choices(Event::Pick(pick)));
+            let heading = (terminals == Some(index)).then(|| {
+                let words = text(GROUP).size(12).color(p.muted_foreground);
+                container(words).height(ITEM).padding([0, 8]).align_y(Center)
+            });
+            column![heading, option].into()
         });
         let note = |words| container(text(words).size(12).color(p.muted_foreground)).padding([6, 8]);
         let mut content = column![].spacing(4);
@@ -800,7 +838,12 @@ impl App {
                 .on_input(|query| Message::Choices(Event::Search(query)));
             content = content.push(search);
         }
-        let options = scrollable(column(options))
+        let agents = menu.control == Control::Model && self.chat.is_none();
+        let warnings = self.agent_terminals.catalog().warnings.iter().filter(|_| agents);
+        let warnings = warnings.map(|warning| {
+            container(text(warning).size(12).color(p.failed)).padding([6, 8]).into()
+        });
+        let options = scrollable(column(options.chain(warnings)))
             .id(OPTIONS)
             .style(styles::scrollbar(p));
         content = content.push(container(options).max_height(SEEN));

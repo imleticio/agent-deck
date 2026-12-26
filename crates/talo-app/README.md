@@ -494,6 +494,27 @@ black, almost black on white) that suits any background picture.
   and Shift selects in them ([details](../talo-terminal/README.md#mouse-and-clipboard)). Pasting
   several lines, or one with its line break, into a program without bracketed paste asks first:
   `Paste 3 lines?`, `Each line may run as a command.`, `Cancel` (or Esc) and `Paste`.
+- **Agents in a terminal** (`agent_terminals.rs`, [#4](https://github.com/imleticio/agent-deck/issues/4)): the `Terminal`
+  group of the model menu has `Claude Code`, `Codex`, `Gemini` and the commands of yours. With one chosen, `Start` takes
+  the place of the message field and creates a thread whose center is the agent's terminal, in the thread's folder,
+  without messages. Its row says `Running`, and then `Exited` (code 0) or `Failed`. Over its last screen it says
+  `Exited with code 1`, with `Restart`, which runs the command again in the same thread, and for Claude Code also
+  `Resume`, which goes on with its session. `Stop agent`, in the menu of the thread, asks it to end (SIGTERM) and ends it after
+  5 seconds (SIGKILL). Closing the app counts these agents with the replies in progress; opened again, their
+  threads say `The agent stopped when Talo closed`.
+
+  The commands are in `~/.config/agent-deck/config.toml`. An entry changes a usual agent or adds one; without `name` its
+  id is shown. No shell reads `command`, so it has no `~`, `$VAR` or quotes. An invalid entry is left out, and the menu
+  says why:
+
+  ```toml
+  [agents.claude]
+  command = ["claude", "--model", "opus"]
+
+  [agents.aider]
+  name = "Aider"
+  command = ["aider", "--no-auto-commits"]
+  ```
 
 ## Shortcuts
 
@@ -590,6 +611,9 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - Each terminal more costs about 2 MB, and what the GPU keeps of its glyphs: they share the fonts, which cost 8 MB once.
   Terminals live until the app exits.
 - The panel of the terminals is shown or hidden for every thread at once. Its height and its splits are lost when the app closes.
+- Of an agent in a terminal the app knows whether it runs and how it ended, not whether it works or waits for you
+  ([#5](https://github.com/imleticio/agent-deck/issues/5)); Codex cannot be resumed until then, as its session is not known.
+  It uses its own settings: the permission level of the app does not apply to it.
 - The terminal has no search, no rectangular selection and no clickable links, and programs cannot
   write the clipboard (OSC 52).
 

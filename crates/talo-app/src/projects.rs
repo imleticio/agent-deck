@@ -255,7 +255,7 @@ impl App {
             let thread = self.sidebar.conversation(id);
             thread.is_some_and(|thread| thread.project_id.as_deref() == Some(project))
         };
-        self.running.keys().filter(runs).count()
+        self.running.keys().chain(self.agent_terminals.running()).filter(runs).count()
     }
 
     /// The project that a new thread is created in, if it is known.

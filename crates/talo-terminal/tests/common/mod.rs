@@ -48,6 +48,7 @@ pub fn start(script: &str, cols: u16, rows: u16, scale: f32, config: Config) -> 
         cols,
         rows,
         config,
+        ..SessionOptions::default()
     });
     let cell = Fonts::load().cell(scale);
     // Half a cell more than the grid needs, so rounding cannot drop a column.

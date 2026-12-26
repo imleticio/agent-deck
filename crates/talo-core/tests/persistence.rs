@@ -111,7 +111,7 @@ fn migrates_empty_database_and_reopens_without_resetting_records() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        13
+        14
     );
     assert_eq!(service::get_project(&db, project.id).unwrap().name, "Home");
     assert_eq!(service::list_conversations(&db, None).unwrap().len(), 1);
@@ -149,7 +149,7 @@ fn upgrades_v1_without_removing_existing_data() {
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        13
+        14
     );
     assert_eq!(
         connection
@@ -818,6 +818,8 @@ fn a_reply_keeps_the_model_that_wrote_it_and_the_older_ones_have_none() {
         .execute_batch(
             "DROP INDEX conversations_side_of;
              ALTER TABLE conversations DROP COLUMN side_of;
+             ALTER TABLE conversations DROP COLUMN terminal_agent;
+             ALTER TABLE conversations DROP COLUMN terminal_end;
              DROP TABLE thread_links;
              DROP TABLE project_scripts;
              ALTER TABLE messages DROP COLUMN model_id;

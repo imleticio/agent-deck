@@ -178,6 +178,21 @@ While it runs, `AgentEvent::Model` tells it as soon as the agent does.
 Each message is sent with the choice that it gets; one that the list does not have is not sent
 (`Selected Claude model is no longer available`).
 
+## Agents in a terminal
+
+`terminal_agents` is for command line agents that run in a terminal as a thread; they are not an
+`AgentAdapter`. `Catalog::load(config_file())` gives the usual ones (`claude`, `codex`, `gemini`) with the
+`[agents.<id>]` of `config.toml` over them, and `warnings` for the entries it left out.
+
+`core.start_terminal` checks the folder and the program before it creates the thread, so that one that
+cannot start leaves none, and returns the `Launch`: program, arguments, folder and `PATH`. The UI runs it,
+without the variables in `INHERITED_ENV`. Claude Code gets a `--session-id`, unless its command already
+chooses a session, and it is stored as the one to resume. `core.restart_terminal` runs the thread's
+agent again, or resumes its session, and `core.end_terminal` stores how it ended.
+
+`Conversation::terminal` has the agent, its session and its end (schema version 14, columns
+`terminal_agent` and `terminal_end`). No end stored means that it runs, or that it stopped with the app.
+
 ## Permission levels
 
 What an agent may do without asking, a `PermissionLevel` of each thread (`Conversation::permission`,

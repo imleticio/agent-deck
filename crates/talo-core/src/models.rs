@@ -49,6 +49,30 @@ pub struct Conversation {
     /// What its agent may do without asking
     /// ([`Core::choose_permission`](crate::Core::choose_permission)).
     pub permission: PermissionLevel,
+    /// The agent that runs in a terminal in its place (HU #4); `None`: it is a chat.
+    pub terminal: Option<TerminalThread>,
+}
+
+/// What a thread is that shows the terminal of an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalThread {
+    /// The [`TerminalAgent`](crate::terminal_agents::TerminalAgent) it is of.
+    pub agent: String,
+    /// `None`: it runs, or it stopped with the app.
+    pub end: Option<TerminalEnd>,
+    /// The session of the agent, to go on with it.
+    pub session: Option<String>,
+}
+
+/// How the process of a terminal agent ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalEnd {
+    /// By itself, with this code.
+    Code(u32),
+    /// The user stopped it.
+    Stopped,
 }
 
 /// What a new conversation has ([`Core::create`](crate::Core::create)).
@@ -59,6 +83,8 @@ pub struct NewConversation {
     pub repository_path: Option<String>,
     pub model: Option<AgentModelChoice>,
     pub permission: PermissionLevel,
+    /// Its agent runs in a terminal.
+    pub terminal: Option<TerminalThread>,
 }
 
 /// Where the user puts a thread in the list ([`Core::place_conversation`](crate::Core::place_conversation)).

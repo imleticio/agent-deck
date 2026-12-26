@@ -177,7 +177,7 @@ impl App {
     }
 
     /// A thread of the list, or the open one, which may not be in it yet.
-    fn known(&self, id: &str) -> Option<&Conversation> {
+    pub(crate) fn known(&self, id: &str) -> Option<&Conversation> {
         let open = || self.chat.as_ref().map(|chat| &chat.conversation);
         self.sidebar
             .conversation(id)

@@ -77,7 +77,7 @@ struct Step(usize);
 /// `ring` in `color`; the one of a project at work is still unless `moves`.
 pub(crate) fn view<'a, Message: 'a>(ring: Ring, color: Color, moves: bool) -> Element<'a, Message> {
     let steps = match ring {
-        Ring::Empty | Ring::State(State::Idle) => return iced::widget::space().into(),
+        Ring::Empty | Ring::State(State::Exited | State::Idle) => return iced::widget::space().into(),
         Ring::State(State::Working) => STEPS.as_slice(),
         Ring::State(_) => std::slice::from_ref(&*WHOLE),
         Ring::Gone => std::slice::from_ref(&*DASHED),

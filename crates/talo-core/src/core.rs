@@ -15,10 +15,11 @@ use crate::git;
 use crate::github::{self, GitHubLink};
 use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
-    ProjectFolder,
+    ProjectFolder, TerminalEnd, TerminalThread,
 };
 use crate::services::agent::AgentService;
 use crate::services::{chat_background, persistence};
+use crate::terminal_agents::{self, Launch, TerminalAgent};
 use crate::worktrees;
 
 // Error kinds returned by Core itself. Values match the original desktop commands
@@ -236,6 +237,56 @@ impl Core {
             persistence::insert_conversation(&db, new, branch.as_deref())
         })
         .await
+    }
+
+    /// A thread whose agent runs in a terminal, titled as `agent`, and what to run in it. If its folder
+    /// or its program is not there, no thread is created.
+    pub async fn start_terminal(
+        &self,
+        agent: &TerminalAgent,
+        project_id: Option<String>,
+        folder: Option<String>,
+    ) -> AppResult<(Conversation, Launch)> {
+        let launch = agent.prepare(folder.as_deref(), None).await?;
+        let new = NewConversation {
+            project_id,
+            title: agent.name.clone(),
+            repository_path: folder,
+            terminal: Some(TerminalThread {
+                agent: agent.id.clone(),
+                end: None,
+                session: launch.session.clone(),
+            }),
+            ..NewConversation::default()
+        };
+        Ok((self.create(new).await?, launch))
+    }
+
+    /// Runs the agent of a terminal thread again: going on with its session if it `resumes`, or in a new
+    /// one. If it cannot, the thread stays as it was.
+    pub async fn restart_terminal(
+        &self,
+        agent: &TerminalAgent,
+        conversation_id: String,
+        resumes: bool,
+    ) -> AppResult<(Conversation, Launch)> {
+        let thread = self.get_conversation(conversation_id.clone()).await?;
+        let session = thread.terminal.and_then(|terminal| terminal.session);
+        let session = session.filter(|_| resumes && terminal_agents::resumes(&agent.id));
+        if resumes && session.is_none() {
+            return Err(AppError::new("not_found", "There is no session to resume"));
+        }
+        let launch = agent.prepare(thread.repository_path.as_deref(), session.as_deref()).await?;
+        let session = launch.session.clone();
+        let thread = self
+            .run(move |db| db.begin_terminal(&conversation_id, session.as_deref()))
+            .await?;
+        Ok((thread, launch))
+    }
+
+    /// The agent of a terminal thread ended.
+    pub async fn end_terminal(&self, conversation_id: String, end: TerminalEnd) -> AppResult<()> {
+        self.run(move |db| db.end_terminal(&conversation_id, end)).await
     }
 
     /// A conversation beside `thread_id`: its first message starts from everything said in the thread,

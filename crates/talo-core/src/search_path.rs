@@ -317,6 +317,16 @@ fn find(program: &OsStr, path: &OsStr) -> PathBuf {
     not_allowed.unwrap_or_else(|| Path::new(NOWHERE).join(program))
 }
 
+/// The file that `program` is, if there is one that can be run, and the `PATH` it was looked for in. A
+/// path that is not whole starts in `folder`, or in the user's.
+pub(crate) async fn locate(program: &str, folder: Option<&Path>) -> (Option<PathBuf>, OsString) {
+    known().await;
+    let path = wait().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    let folder = folder.map(Path::to_path_buf).or_else(dirs::home_dir).unwrap_or_default();
+    let file = folder.join(find(OsStr::new(program), &path));
+    (Some(file).filter(|file| file.is_file() && runs(file)), path)
+}
+
 /// Whether this user may run `file`.
 fn runs(file: &Path) -> bool {
     CString::new(file.as_os_str().as_bytes())

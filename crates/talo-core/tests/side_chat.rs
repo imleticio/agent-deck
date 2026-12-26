@@ -59,6 +59,7 @@ impl Setup {
                 variant: Some("low".into()),
             }),
             permission: PermissionLevel::FullAccess,
+            terminal: None,
         };
         persistence::insert_conversation(&self.db, new, Some("main")).unwrap()
     }

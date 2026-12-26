@@ -3,6 +3,7 @@
 use iced::widget::{button, column, container, row, text};
 use iced::{Center, Element, Fill, Task};
 
+use crate::agent_terminals::{self, STOP};
 use crate::delete_dialog::{self, BLOCKED, DELETE};
 use crate::details::{Look, reveal};
 use crate::icons::{Icon, icon};
@@ -61,12 +62,20 @@ impl App {
             None => (PIN, organize::Event::Pin(id.clone())),
         };
         let delete = self.can_delete().then_some(Message::Delete(delete_dialog::Event::Ask));
+        let stop = self.can_stop(&id).map(|now| Choice {
+            mark: Icon::Stop,
+            label: STOP,
+            keys: "",
+            does: now.then(|| Message::AgentTerminal(agent_terminals::Event::Stop(id.clone()))),
+        });
         let rename = Some(Message::Rename(rename::Event::Start));
-        vec![
+        let mut choices = vec![
             Choice { mark: Icon::Change, label: RENAME, keys: "", does: rename },
             Choice { mark: Icon::Pin, label: pin, keys: "⇧⌘P", does: organize(pins) },
-            Choice { mark: Icon::Trash, label: DELETE, keys: "", does: delete },
-        ]
+        ];
+        choices.extend(stop);
+        choices.push(Choice { mark: Icon::Trash, label: DELETE, keys: "", does: delete });
+        choices
     }
 
     pub(crate) fn thread_menu_event(&mut self, event: Event) -> Task<Message> {

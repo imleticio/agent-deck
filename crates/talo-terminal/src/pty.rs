@@ -2,10 +2,11 @@
 //! thread and handed to a callback, so the UI thread never blocks on it. Input is written
 //! on another one, for the same reason.
 
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -18,6 +19,14 @@ pub enum PtyEvent {
     Output(Vec<u8>),
     /// The shell exited with this code.
     Closed(u32),
+}
+
+/// What a program gets besides the environment of this process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Environment {
+    pub set: Vec<(String, OsString)>,
+    /// Variables it does not get.
+    pub removed: Vec<String>,
 }
 
 /// Bytes the app feeds to the emulator per update (S11). Feeding 1 MiB
@@ -112,6 +121,10 @@ type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
 
 /// Between two looks at whether a shell that closed its terminal ended, which takes it no time.
 const EXIT_LOOK: Duration = Duration::from_millis(5);
+/// The same while it is being stopped, which may take seconds.
+const STOP_LOOK: Duration = Duration::from_millis(20);
+/// How long the end of a program that got SIGKILL is waited for.
+const LAST_WAIT: Duration = Duration::from_secs(2);
 
 /// The user's shell: `$SHELL`, or `/bin/sh` when it is unset.
 pub fn user_shell() -> String {
@@ -129,7 +142,7 @@ impl Pty {
         rows: u16,
         on_event: impl FnMut(PtyEvent) + Send + 'static,
     ) -> Result<Pty, ShellError> {
-        Pty::spawn_in(program, args, None, cols, rows, on_event)
+        Pty::spawn_in(program, args, None, &Environment::default(), cols, rows, on_event)
     }
 
     /// [`Pty::spawn`] in the directory `cwd` (`None`: `$HOME`). The caller
@@ -139,6 +152,7 @@ impl Pty {
         program: &str,
         args: &[&str],
         cwd: Option<&Path>,
+        environment: &Environment,
         cols: u16,
         rows: u16,
         mut on_event: impl FnMut(PtyEvent) + Send + 'static,
@@ -174,6 +188,12 @@ impl Pty {
         // xterm-256color: its key caps (kcuu1=\EOA with smkx…) match what
         // libghostty-vt's encoder sends in each mode, and it has 256 colors.
         cmd.env("TERM", "xterm-256color");
+        for name in &environment.removed {
+            cmd.env_remove(name);
+        }
+        for (name, value) in &environment.set {
+            cmd.env(name, value);
+        }
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| fail(format!("{e:#}")))?;
         let child: SharedChild = Arc::new(Mutex::new(child));
@@ -245,6 +265,11 @@ impl Pty {
         (u32::try_from(group) != Ok(shell)).then(|| processes::name_of_group(group)).flatten()
     }
 
+    /// What ends the program from another thread.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.child.clone())
+    }
+
     /// Sends bytes to the shell (keyboard input, terminal replies), in order and without waiting
     /// for it to read them. An error means the shell is gone.
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -260,6 +285,49 @@ impl Drop for Pty {
         // Once it ended, its pid may be of another process.
         if matches!(child.try_wait(), Ok(None)) {
             let _ = child.kill();
+        }
+    }
+}
+
+/// Ends the program of a terminal and those of its process group (HU #4).
+pub struct Stopper(SharedChild);
+
+impl Stopper {
+    /// Asks them to end (SIGTERM) and, if the program goes on for `grace`, ends them (SIGKILL).
+    /// Returns once it ended, or `LAST_WAIT` after the second: one stuck in the system ends when it
+    /// can. Blocking.
+    pub fn stop(&self, grace: Duration) {
+        let limit = Instant::now() + grace;
+        let mut killed = false;
+        self.signal(libc::SIGTERM);
+        while self.runs() {
+            let now = Instant::now();
+            if killed && now >= limit + LAST_WAIT {
+                return;
+            }
+            if !killed && now >= limit {
+                killed = true;
+                self.signal(libc::SIGKILL);
+            }
+            std::thread::sleep(STOP_LOOK);
+        }
+    }
+
+    fn runs(&self) -> bool {
+        matches!(self.0.lock().unwrap().try_wait(), Ok(None))
+    }
+
+    /// The program leads a group with its own number, which is of nobody else while it was not waited
+    /// for: the lock is kept meanwhile.
+    fn signal(&self, signal: libc::c_int) {
+        let mut child = self.0.lock().unwrap();
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        let group = child.process_id().and_then(|id| libc::pid_t::try_from(id).ok());
+        if let Some(group) = group.filter(|group| *group > 1) {
+            // SAFETY: it only sends a signal.
+            unsafe { libc::kill(-group, signal) };
         }
     }
 }

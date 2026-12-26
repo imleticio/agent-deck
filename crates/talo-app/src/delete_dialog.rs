@@ -53,7 +53,7 @@ pub enum Event {
 struct Question {
     id: String,
     title: String,
-    agent: &'static str,
+    agent: String,
     /// It was answered: there is no way back.
     deleting: bool,
     /// Why it was not deleted.
@@ -130,7 +130,7 @@ impl App {
 
     /// Whether `Delete` is enabled for the open thread; if not, [`BLOCKED`] is its tooltip.
     pub fn can_delete(&self) -> bool {
-        self.selected().is_some_and(|id| !self.is_pending(id))
+        self.selected().is_some_and(|id| !self.is_pending(id) && !self.agent_terminals.restarts(id))
     }
 
     pub(crate) fn delete(&mut self, event: Event) -> Task<Message> {
@@ -139,14 +139,20 @@ impl App {
                 if !self.can_delete() || self.deletion.has_dialog() || self.close.is_some() {
                     return Task::none();
                 }
+                // For the name of the agent of a terminal.
+                self.agent_terminals.load();
                 let (Some(core), Some(chat)) = (&self.core, &self.chat) else {
                     return Task::none();
                 };
                 let conversation = &chat.conversation;
+                let agent = match self.terminal_thread(conversation) {
+                    Some(terminal) => self.terminal_name(&terminal.agent).to_owned(),
+                    None => core.agents().name_of(conversation.agent_id.as_deref()).to_owned(),
+                };
                 self.deletion.question = Some(Question {
                     id: conversation.id.clone(),
                     title: conversation.title.clone(),
-                    agent: core.agents().name_of(conversation.agent_id.as_deref()),
+                    agent,
                     deleting: false,
                     error: None,
                 });
@@ -205,6 +211,7 @@ impl App {
         self.deletion.apply(&mut self.sidebar);
         self.background.remove(id);
         self.panel.forget(id);
+        self.agent_terminals.forget(id);
         self.forget_side(id);
         self.unsent.remove(&Some(id.to_owned()));
         self.attachments.forget(id);
@@ -259,7 +266,7 @@ impl App {
             .spacing(8),
         );
         let title = title(&question.title);
-        Some(paste_dialog::card(p, title, body(question.agent), end.into()))
+        Some(paste_dialog::card(p, title, body(&question.agent), end.into()))
     }
 }
 

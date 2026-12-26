@@ -19,4 +19,5 @@ pub mod widget;
 
 pub use paste::PastedText;
 pub use pointer::{MouseAction, MouseInput};
+pub use pty::{Environment, Stopper};
 pub use widget::{Event, EventKind, SessionId, SessionOptions, TerminalSession, terminal_view};

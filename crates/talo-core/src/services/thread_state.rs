@@ -25,6 +25,16 @@ pub struct Activity {
     pub pinned: Option<SystemTime>,
     /// Since when it is settled.
     pub settled: Option<SystemTime>,
+    /// What its terminal does, if it is not a chat: it says nothing else.
+    pub terminal: Option<TerminalState>,
+}
+
+/// What is known of an agent in a terminal (HU #4): not whether it works or waits for me.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalState {
+    Running,
+    Exited,
+    Failed,
 }
 
 /// The only state a thread shows, the most urgent first.
@@ -35,6 +45,10 @@ pub enum State {
     Failed,
     Working,
     Done,
+    /// The agent in its terminal runs.
+    Running,
+    /// It ended well, or was stopped.
+    Exited,
     /// Nothing to say but when it was last active.
     Idle,
 }
@@ -61,7 +75,13 @@ pub struct Sections<T> {
 
 impl Activity {
     pub fn state(&self) -> State {
-        if self.approval {
+        if let Some(terminal) = self.terminal {
+            match terminal {
+                TerminalState::Running => State::Running,
+                TerminalState::Exited => State::Exited,
+                TerminalState::Failed => State::Failed,
+            }
+        } else if self.approval {
             State::Approval
         } else if self.question {
             State::Question
@@ -95,9 +115,12 @@ impl Activity {
         (self.state().group(), Reverse(self.last))
     }
 
-    /// It works or waits for me, so it can be neither settled nor deleted.
+    /// It works, waits for me or runs in its terminal, so it can be neither settled nor deleted.
     pub fn is_pending(&self) -> bool {
-        self.approval || self.question || self.running.is_some()
+        self.approval
+            || self.question
+            || self.running.is_some()
+            || self.terminal == Some(TerminalState::Running)
     }
 }
 
@@ -113,6 +136,8 @@ impl State {
                 running_time(activity.running.unwrap_or_default())
             ),
             Self::Done => "Done".into(),
+            Self::Running => "Running".into(),
+            Self::Exited => "Exited".into(),
             Self::Idle => age(activity.last, now),
         }
     }
@@ -122,7 +147,7 @@ impl State {
         match self {
             Self::Approval | Self::Question => 0,
             Self::Failed => 1,
-            Self::Working | Self::Done | Self::Idle => 2,
+            Self::Working | Self::Done | Self::Running | Self::Exited | Self::Idle => 2,
         }
     }
 }

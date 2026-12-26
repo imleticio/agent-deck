@@ -208,7 +208,7 @@ impl Attention {
         self.active.remove(id);
     }
 
-    fn touch(&mut self, id: &str) {
+    pub(crate) fn touch(&mut self, id: &str) {
         self.active.insert(id.to_owned(), SystemTime::now());
     }
 
@@ -262,6 +262,7 @@ impl App {
             last: self.attention.active.get(id).map_or(stored, |live| stored.max(*live)),
             pinned,
             settled,
+            terminal: self.terminal_state(conversation),
         }
     }
 
@@ -291,7 +292,7 @@ impl App {
                 .get(id)
                 .and_then(|unseen| first_line(unseen.error.as_deref()?))
                 .map(str::to_owned),
-            State::Working | State::Done | State::Idle => None,
+            State::Working | State::Done | State::Running | State::Exited | State::Idle => None,
         };
         ThreadRow {
             conversation,
@@ -520,12 +521,16 @@ impl App {
                 .wrapping(text::Wrapping::None)
         };
         // `title_chars` counts an icon before the title: here it is the one of the state.
-        let icon = if thread.state == State::Idle { 3 } else { 0 };
+        let icon = if state_mark(p, thread.state).is_none() { 3 } else { 0 };
         let chars = (title_chars + icon).saturating_sub(thread.label.chars().count());
         let title = line(&conversation.title, chars);
-        let mark = self.agent_mark_view(conversation.agent_id.as_deref());
+        let terminal = conversation.terminal.as_ref().map(|terminal| Self::terminal_mark(&terminal.agent));
+        let mark = match terminal {
+            Some(mark) => Some(crate::icons::icon(mark, 14.0, self.mark_color(mark))),
+            None => self.agent_mark_view(conversation.agent_id.as_deref()),
+        };
         // By project, only another agent than the usual one is told apart.
-        let usual = self.agent_mark(None) == self.agent_mark(conversation.agent_id.as_deref());
+        let usual = terminal.is_none() && self.agent_mark(None) == self.agent_mark(conversation.agent_id.as_deref());
         let (other, place) = if self.by_project() {
             (mark.filter(|_| !usual), None)
         } else {
@@ -596,7 +601,8 @@ pub fn state_mark(p: &theme::Palette, state: State) -> Option<(Icon, iced::Color
         State::Failed => Some((Icon::Failed, p.failed)),
         State::Working => Some((Icon::Working, p.working)),
         State::Done => Some((Icon::Done, p.done)),
-        State::Idle => None,
+        State::Running => Some((Icon::Shell, p.muted_foreground)),
+        State::Exited | State::Idle => None,
     }
 }
 

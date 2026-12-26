@@ -23,6 +23,7 @@ fn idle(seconds: u64) -> Activity {
         last: ago(seconds),
         pinned: None,
         settled: None,
+        terminal: None,
     }
 }
 
