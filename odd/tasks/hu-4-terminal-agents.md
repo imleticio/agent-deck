@@ -72,3 +72,5 @@ Technical notes of the issue: no terminal adapter in `AgentAdapter`/`AgentServic
 - The commit of talo-core changes `State` and `Activity`, which talo-app uses: talo-app compiles with the commit after it.
 - Not checked: the real window by hand, and the real `claude` and `codex` in it.
 - Risk: item 4 (signals to a process group while it ends by itself, or the app closes). The migration only adds columns.
+- Independent verifier (item 4): S1-S8 met, no blockers. Four of its notes were fixed test first in e22119e: deleting a thread whose agent is about to run again, an agent that began while the app closed or took the keyboard from its question, and one stopped by the user just before closing.
+- Left as they are: a background child that ignores the signals outlives its agent; the branch of a folder can be changed under an agent in a terminal, as the app does not know whether it works (#5); an `agents` that is not a table is ignored without a warning.
