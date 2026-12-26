@@ -46,8 +46,9 @@ Out of scope:
 ## Tasks
 
 - [x] T1 (S3, S5, S6) talo-terminal: exit code, title, program in front, shared fonts. Inline. cd4dfce
-- [x] T2 (S1-S8) talo-app: panel with splits, height, buttons, shortcuts, questions. Inline.
-- [x] T3 READMEs, whole suite, memory measured.
+- [x] T2 (S1-S8) talo-app: panel with splits, height, buttons, shortcuts, questions. Inline. 47e5fed
+- [x] T3 READMEs, whole suite, memory measured. 47e5fed
+- [x] T4 (S7) The notice stays once the keys are let go (review). Inline. 4942270
 
 ## Log
 
@@ -56,3 +57,5 @@ Out of scope:
 - Evidence: talo-terminal whole; talo-app `tests/terminals.rs` 13 (CA1 to CA8). Whole suite: four binaries at a time, 22 that start a fake `claude` or `gh` ran out of time; one at a time they pass, but `side_panel` S12, which counted on more than 280 px and was corrected. Seen in pictures without a window (one, four, question). Memory without GPU: 8 MB, 16 with one terminal, 22 with four.
 - By hand, pending: the real window (Cmd+N of the menu bar, dragging the edge, `stty size`).
 - Risk: item 3 for the exit event of talo-terminal (`PtyEvent::Closed` has a code), used only in this workspace; covered by its tests.
+- Native review (user, 2026-12-25: "Revisar este cambio"): lineage review-93e2b74e95a5f9c6, resilience and reliability; one severe finding (S7), RED then fixed in 4942270; approved and acknowledged. Not blocking, still open: `kill` of a terminal happens on the UI thread; the reader waits without limit for a shell that closed its terminal but goes on. Esc after leaving a thread with the question open: goes with #4.
+- Engram mirror: pending (its hook rejects writes: "server identity unconfirmed").
