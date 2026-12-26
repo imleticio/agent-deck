@@ -112,6 +112,11 @@ impl AgentTerminals {
         self.live().count() + usize::from(self.starting) + self.restarting.len()
     }
 
+    /// Whether the agent of `thread` is about to run again.
+    pub(crate) fn restarts(&self, thread: &str) -> bool {
+        self.restarting.iter().any(|id| id == thread)
+    }
+
     pub(crate) fn is_storing(&self) -> bool {
         self.storing > 0
     }
@@ -241,8 +246,9 @@ impl App {
                     && let Some(stopper) = running.session.stopper()
                 {
                     running.stopping = true;
-                    // Its terminal tells when it ends.
-                    return Task::future(crate::off_thread(move || stopper.stop(GRACE))).discard();
+                    // Its terminal tells when it ends. Stored now: the app may close before that.
+                    let stop = Task::future(crate::off_thread(move || stopper.stop(GRACE))).discard();
+                    return Task::batch([stop, self.store_end(thread, TerminalEnd::Stopped)]);
                 }
             }
             Event::Stored => {
@@ -299,8 +305,17 @@ impl App {
         Task::batch([shown, run].into_iter().chain(list))
     }
 
+    /// The app is stopping what runs, to close.
+    fn is_leaving(&self) -> bool {
+        matches!(self.close, Some(close_dialog::Step::Stopping(_) | close_dialog::Step::Stopped(_)))
+    }
+
     /// Starts the terminal of a thread; if it is the open one, it has the keyboard.
     fn run_terminal(&mut self, conversation: &Conversation, launch: Launch) -> Task<Message> {
+        // Nobody would stop it.
+        if self.is_leaving() {
+            return self.agent_ended(false);
+        }
         let id = conversation.id.clone();
         let options = SessionOptions {
             shell: launch.program.display().to_string(),
@@ -322,7 +337,8 @@ impl App {
         self.agent_terminals.threads.insert(id.clone(), Running { session, stopping: false, ended });
         self.attention.touch(&id);
         let put_back = self.put_back(&id);
-        let focus = (self.selected() == Some(id.as_str())).then(|| self.focus_center());
+        let shown = self.selected() == Some(id.as_str()) && self.close.is_none();
+        let focus = shown.then(|| self.focus_center());
         let tasks = [Some(output.map(Message::Terminal)), put_back, focus];
         Task::batch(tasks.into_iter().flatten())
     }
@@ -378,30 +394,31 @@ impl App {
         let end = if running.stopping { TerminalEnd::Stopped } else { TerminalEnd::Code(code) };
         let id = id.clone();
         self.attention.touch(&id);
-        let closing = matches!(
-            self.close,
-            Some(close_dialog::Step::Stopping(_) | close_dialog::Step::Stopped(_))
-        );
         // The app ended it: nothing stored says so.
-        if closing {
+        if self.is_leaving() {
             return Some(self.agent_ended(false));
         }
         if let Some(known) = self.agent_terminals.known.get_mut(&id) {
             known.end = Some(end);
         }
-        let store = self.core.clone().map(|core| {
-            self.agent_terminals.storing += 1;
-            Task::perform(
-                async move {
-                    if let Err(error) = core.end_terminal(id, end).await {
-                        eprintln!("Could not store how an agent ended: {error}");
-                    }
-                },
-                |()| Message::AgentTerminal(Event::Stored),
-            )
-        });
-        let ended = self.agent_ended(false);
-        Some(Task::batch(store.into_iter().chain([ended])))
+        // One that was asked to stop has it stored since then.
+        let store = if end == TerminalEnd::Stopped { Task::none() } else { self.store_end(id, end) };
+        Some(Task::batch([store, self.agent_ended(false)]))
+    }
+
+    fn store_end(&mut self, thread: String, end: TerminalEnd) -> Task<Message> {
+        let Some(core) = self.core.clone() else {
+            return Task::none();
+        };
+        self.agent_terminals.storing += 1;
+        Task::perform(
+            async move {
+                if let Err(error) = core.end_terminal(thread, end).await {
+                    eprintln!("Could not store how an agent ended: {error}");
+                }
+            },
+            |()| Message::AgentTerminal(Event::Stored),
+        )
     }
 
     /// In the place of the message field of the empty thread: what is chosen, and `Start`.

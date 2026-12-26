@@ -10,8 +10,10 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use common::boot;
+use common::claude::outputs;
 use common::window::Window;
 use iced::Size;
+use iced::futures::stream::BoxStream;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced_test::selector::id;
 use talo_app::agent_terminals::{self, Event};
@@ -396,4 +398,69 @@ async fn the_keyboard_goes_back_to_the_agent_as_the_panel_closes() {
     place.window.send(Message::Terminal(TerminalEvent { id, kind: paste })).await;
     assert!(place.session().pending_paste().is_some());
     assert!(place.sees(talo_app::paste_dialog::BODY));
+}
+
+/// What `event` goes on with, not given to the app yet.
+fn begun(place: &mut Place, event: Event) -> BoxStream<'static, Message> {
+    outputs(place.window.app.update(Message::AgentTerminal(event)))
+}
+
+#[tokio::test]
+async fn ca6_a_thread_whose_agent_is_about_to_run_again_is_not_deleted() {
+    let mut place = place().await;
+    place.start("fails").await;
+    place.ended().await;
+    assert!(place.app().can_delete());
+    let thread = place.thread();
+    let run = begun(&mut place, Event::Restart { thread, resumes: false });
+    assert!(!place.app().can_delete());
+    place.window.finish(run).await;
+}
+
+#[tokio::test]
+async fn ca7_one_stopped_by_the_user_as_the_app_closes_says_so_later() {
+    let mut place = place().await;
+    place.start("deaf").await;
+    place.shows("ready").await;
+    place.window.send(Message::AgentTerminal(Event::Stop(place.thread()))).await;
+    assert_eq!(place.row().0, State::Running);
+    place.window.send(Message::CloseRequested(iced::window::Id::unique())).await;
+    place.window.send(Message::StopAndClose).await;
+    place.until(|place| place.app().exiting()).await;
+
+    let app = boot(place.data.path().to_path_buf()).await;
+    let mut place = Place { window: Window::open(app, SIZE).await, ..place };
+    let thread = place.rows()[0].conversation.id.clone();
+    place.window.send(Message::Open(thread)).await;
+    assert!(place.sees(agent_terminals::STOPPED));
+}
+
+#[tokio::test]
+async fn ca7_no_agent_starts_while_the_app_closes() {
+    let mut place = place().await;
+    place.start("fails").await;
+    place.ended().await;
+    let (thread, before) = (place.thread(), place.session().id());
+    let run = begun(&mut place, Event::Restart { thread, resumes: false });
+    place.window.send(Message::CloseRequested(iced::window::Id::unique())).await;
+    assert!(place.sees(&close_dialog::title(1)));
+    let closing = place.window.app.update(Message::StopAndClose);
+    place.window.finish(run).await;
+    assert_eq!(place.session().id(), before);
+    place.window.finish(outputs(closing)).await;
+    place.until(|place| place.app().exiting()).await;
+}
+
+#[tokio::test]
+async fn ca7_one_that_starts_under_the_question_leaves_it_the_keyboard() {
+    let mut place = place().await;
+    place.start("fails").await;
+    place.ended().await;
+    let thread = place.thread();
+    let run = begun(&mut place, Event::Restart { thread, resumes: false });
+    place.window.send(Message::CloseRequested(iced::window::Id::unique())).await;
+    let before = place.session().id();
+    place.window.finish(run).await;
+    assert_ne!(place.session().id(), before);
+    assert!(!place.session().is_focused());
 }

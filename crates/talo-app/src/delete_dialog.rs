@@ -130,7 +130,7 @@ impl App {
 
     /// Whether `Delete` is enabled for the open thread; if not, [`BLOCKED`] is its tooltip.
     pub fn can_delete(&self) -> bool {
-        self.selected().is_some_and(|id| !self.is_pending(id))
+        self.selected().is_some_and(|id| !self.is_pending(id) && !self.agent_terminals.restarts(id))
     }
 
     pub(crate) fn delete(&mut self, event: Event) -> Task<Message> {
