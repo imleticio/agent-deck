@@ -25,6 +25,8 @@ percent-encoding = "2"
 base64 = "0.22"
 async-stream = "0.3"
 dirs = "6"
+# The `[agents]` of config.toml (HU #4).
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # Starts the shell asked for its PATH, and ends it with all it started (HU #37).
 libc = "0.2"
 

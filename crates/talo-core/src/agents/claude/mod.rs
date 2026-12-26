@@ -59,7 +59,7 @@ const NOTHING_TO_FORK: &str =
     "Claude has nothing of this thread to go on from yet. Try again once it replies there";
 
 /// Set when this app itself was started from a Claude Code session; the child is not part of it.
-const INHERITED_ENV: [&str; 6] = [
+pub const INHERITED_ENV: [&str; 6] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SESSION_ID",

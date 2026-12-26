@@ -16,6 +16,7 @@ pub mod local_servers;
 pub mod models;
 pub mod search_path;
 pub mod services;
+pub mod terminal_agents;
 pub mod worktrees;
 
 mod core;

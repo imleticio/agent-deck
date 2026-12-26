@@ -19,8 +19,9 @@ use crate::agents::{AgentModelChoice, PermissionLevel};
 use crate::errors::{AppError, AppResult};
 use crate::models::{
     Conversation, Message, MessageRole, MessageStatus, NewConversation, Placement, Project,
-    RunResult,
+    RunResult, TerminalEnd, TerminalThread,
 };
+use crate::terminal_agents;
 
 pub use scripts::ProjectScript;
 pub(crate) use turns::{StoredTurn, TurnChanges, TurnRow};
@@ -32,7 +33,7 @@ pub struct ExternalSession {
     pub external_id: String,
 }
 
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 14] = [
     include_str!("migrations/001_core.sql"),
     include_str!("migrations/002_external_sessions.sql"),
     include_str!("migrations/003_message_streaming_order.sql"),
@@ -46,13 +47,16 @@ const MIGRATIONS: [&str; 13] = [
     include_str!("migrations/011_reply_model.sql"),
     include_str!("migrations/012_project_folder.sql"),
     include_str!("migrations/013_side_panel.sql"),
+    include_str!("migrations/014_terminal_agents.sql"),
 ];
 
 /// Every conversation as [`conversation_row`] reads it: with its agent, and the status of its last
 /// reply (`result`) if it is later than what was seen. A settled thread has none: it counts as seen.
 const CONVERSATIONS: &str = "SELECT conversations.*, \
+    (SELECT external_id FROM external_sessions WHERE conversation_id = conversations.id \
+        AND provider = 'terminal') AS terminal_session, \
     (SELECT provider FROM external_sessions WHERE conversation_id = conversations.id \
-        ORDER BY created_at DESC, id DESC LIMIT 1) AS agent_id, \
+        AND provider != 'terminal' ORDER BY created_at DESC, id DESC LIMIT 1) AS agent_id, \
     (SELECT status FROM messages WHERE conversation_id = conversations.id \
         AND role = 'assistant' AND sequence > seen_sequence AND settled_at IS NULL \
         ORDER BY sequence DESC LIMIT 1) AS result \
@@ -311,11 +315,14 @@ impl Database {
             settled_at: None,
             model: new.model,
             permission: new.permission,
+            terminal: new.terminal,
         };
         let model = conversation.model.as_ref();
-        self.connect()?
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction().map_err(sql_error)?;
+        transaction
             .execute(
-                "INSERT INTO conversations (id, project_id, title, created_at, updated_at, repository_path, branch, chosen_provider_id, chosen_model_id, chosen_effort, permission_level) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO conversations (id, project_id, title, created_at, updated_at, repository_path, branch, chosen_provider_id, chosen_model_id, chosen_effort, permission_level, terminal_agent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     conversation.id,
                     conversation.project_id,
@@ -328,10 +335,54 @@ impl Database {
                     model.map(|model| &model.model_id),
                     model.and_then(|model| model.variant.as_ref()),
                     conversation.permission.key(),
+                    conversation.terminal.as_ref().map(|terminal| &terminal.agent),
                 ],
             )
             .map_err(sql_error)?;
+        if let Some(terminal) = &conversation.terminal {
+            put_terminal_session(&transaction, &conversation.id, terminal.session.as_deref())?;
+        }
+        transaction.commit().map_err(sql_error)?;
         Ok(conversation)
+    }
+
+    /// The agent of a terminal thread runs again, in `session`: the thread is active, and not settled.
+    pub fn begin_terminal(&self, id: &str, session: Option<&str>) -> AppResult<Conversation> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction().map_err(sql_error)?;
+        let changed = transaction
+            .execute(
+                "UPDATE conversations SET terminal_end = NULL, settled_at = NULL, updated_at = ?2 \
+                 WHERE id = ?1 AND terminal_agent IS NOT NULL",
+                params![id, timestamp()],
+            )
+            .map_err(sql_error)?;
+        if changed == 0 {
+            return Err(not_found("Thread"));
+        }
+        put_terminal_session(&transaction, id, session)?;
+        transaction.commit().map_err(sql_error)?;
+        self.get_conversation(id)
+    }
+
+    /// The agent of a terminal thread ended.
+    pub fn end_terminal(&self, id: &str, end: TerminalEnd) -> AppResult<()> {
+        let code = match end {
+            TerminalEnd::Code(code) => i64::from(code),
+            TerminalEnd::Stopped => -1,
+        };
+        let changed = self
+            .connect()?
+            .execute(
+                "UPDATE conversations SET terminal_end = ?2, updated_at = ?3 \
+                 WHERE id = ?1 AND terminal_agent IS NOT NULL",
+                params![id, code, timestamp()],
+            )
+            .map_err(sql_error)?;
+        if changed == 0 {
+            return Err(not_found("Thread"));
+        }
+        Ok(())
     }
 
     /// A conversation beside `thread`, in its folder and with its chosen model, that asks before
@@ -715,6 +766,38 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
+/// The only session that the agent of a terminal thread can go on with.
+fn put_terminal_session(connection: &Connection, id: &str, session: Option<&str>) -> AppResult<()> {
+    connection
+        .execute(
+            "DELETE FROM external_sessions WHERE conversation_id = ?1 AND provider = ?2",
+            params![id, terminal_agents::PROVIDER],
+        )
+        .map_err(sql_error)?;
+    if let Some(session) = session {
+        connection
+            .execute(
+                "INSERT INTO external_sessions (id, conversation_id, provider, external_id, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![Uuid::new_v4().to_string(), id, terminal_agents::PROVIDER, session, timestamp()],
+            )
+            .map_err(sql_error)?;
+    }
+    Ok(())
+}
+
+fn terminal_of(row: &Row<'_>) -> rusqlite::Result<Option<TerminalThread>> {
+    let Some(agent) = row.get("terminal_agent")? else {
+        return Ok(None);
+    };
+    let end = row.get::<_, Option<i64>>("terminal_end")?;
+    Ok(Some(TerminalThread {
+        agent,
+        end: end.map(|code| u32::try_from(code).map_or(TerminalEnd::Stopped, TerminalEnd::Code)),
+        session: row.get("terminal_session")?,
+    }))
+}
+
 fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
     let provider: Option<String> = row.get("chosen_provider_id")?;
     let model: Option<String> = row.get("chosen_model_id")?;
@@ -750,6 +833,7 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
             // Also one that is not text.
             level => PermissionLevel::from_key(level.as_str().unwrap_or_default()),
         },
+        terminal: terminal_of(row)?,
     })
 }
 
