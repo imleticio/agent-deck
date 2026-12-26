@@ -54,6 +54,7 @@ impl Chat {
             markdown: Vec::new(),
             pictures: Default::default(),
             live: Live::default(),
+            waves: Default::default(),
         }
     }
 

@@ -762,6 +762,8 @@ async fn hu35_what_i_open_in_an_ended_turn_stays_where_i_clicked() {
             .await;
     }
     thread.say("end", &"\n\nDone.".repeat(8)).await;
+    // Its words arrive.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     thread.end(MessageStatus::Completed).await;
     let place = thread.y("Worked for 0s");
     thread.window.press("Worked for 0s").await;

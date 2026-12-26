@@ -507,9 +507,9 @@ impl App {
         hover(row, actions)
     }
 
-    /// A row: the title and the state; the place and the mark of the agent, unless what it is under says
-    /// it; the request or the error. A click opens the thread. Over it, `Pin` or `Unpin`, and `Settle` if
-    /// nothing is pending.
+    /// A row: the title, the state and, at its right end, the mark of the agent, which is under them if the
+    /// place is; the request or the error. A click opens the thread. Over it, `Pin` or `Unpin`, and `Settle`
+    /// if nothing is pending.
     pub(crate) fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
@@ -520,8 +520,8 @@ impl App {
                 .size(12)
                 .wrapping(text::Wrapping::None)
         };
-        // `title_chars` counts an icon before the title: here it is the one of the state.
-        let icon = if state_mark(p, thread.state).is_none() { 3 } else { 0 };
+        // `title_chars` counts an icon beside the title: here it is the one of the state, or the agent's.
+        let icon = if state_mark(p, thread.state).is_none() && !self.by_project() { 3 } else { 0 };
         let chars = (title_chars + icon).saturating_sub(thread.label.chars().count());
         let title = line(&conversation.title, chars);
         let terminal = conversation.terminal.as_ref().map(|terminal| Self::terminal_mark(&terminal.agent));
@@ -529,10 +529,8 @@ impl App {
             Some(mark) => Some(crate::icons::icon(mark, 14.0, self.mark_color(mark))),
             None => self.agent_mark_view(conversation.agent_id.as_deref()),
         };
-        // By project, only another agent than the usual one is told apart.
-        let usual = terminal.is_none() && self.agent_mark(None) == self.agent_mark(conversation.agent_id.as_deref());
-        let (other, place) = if self.by_project() {
-            (mark.filter(|_| !usual), None)
+        let (mark, place) = if self.by_project() {
+            (mark, None)
         } else {
             let place = line(&thread.place, title_chars).color(surface.text(p.muted_foreground, 0.75));
             let place = container(place).width(Fill).clip(true);
@@ -557,9 +555,9 @@ impl App {
         let state = state_view(p, surface, thread.state, thread.label, self.moves());
         // The actions come in its place.
         let over = give_way::Over::default();
-        let state = give_way::end(state, over.clone());
+        let state = give_way::end(row![state, mark].spacing(8).align_y(Center), over.clone());
         let mut content = column![
-            row![pin, other, container(title).width(Fill).clip(true), state]
+            row![pin, container(title).width(Fill).clip(true), state]
             .spacing(8)
             .align_y(Center),
             place,

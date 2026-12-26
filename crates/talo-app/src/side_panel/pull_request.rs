@@ -846,6 +846,7 @@ impl App {
         }
         settings.spacing = Pixels(10.0);
         let prose = crate::Prose {
+            words: crate::words::Count::new(None),
             palette: self.palette,
             // None of the messages of the thread.
             message: usize::MAX,

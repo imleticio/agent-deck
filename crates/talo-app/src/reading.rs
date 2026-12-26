@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::mouse::ScrollDelta;
 use iced::widget::scrollable::{AbsoluteOffset, Viewport};
@@ -24,6 +24,9 @@ pub const END_MARGIN: f32 = 48.0;
 
 /// How long `Copied` shows.
 pub const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// The steps of a finger that scrolls up come closer than this.
+const REST: Duration = Duration::from_millis(300);
 
 /// What iced's scrollable moves per line of the wheel.
 const LINE: f32 = 60.0;
@@ -71,6 +74,8 @@ pub struct Follow {
     judged: (f32, f32),
     /// How much was scrolled up since the end, over the returns to it made meanwhile.
     up: f32,
+    /// When it was scrolled up last.
+    climbed: Option<Instant>,
     /// A return to the end was asked for and has not been seen yet.
     returning: bool,
 }
@@ -84,6 +89,7 @@ impl Default for Follow {
             content: 0.0,
             judged: (0.0, 0.0),
             up: 0.0,
+            climbed: None,
             returning: false,
         }
     }
@@ -131,10 +137,15 @@ impl Follow {
             self.following = distance == 0.0 || (distance <= END_MARGIN && up < 0.0);
             return false;
         }
-        let returned = distance == 0.0 && std::mem::take(&mut self.returning);
+        // It may have been scrolled up again in the same frame, so it is not always at the end.
+        let returned = (distance == 0.0 || up < 0.0) && std::mem::take(&mut self.returning);
+        let climbing = self.climbed.is_some_and(|last| last.elapsed() < REST);
         if up > 0.0 && distance > 0.0 {
             self.up += up;
-        } else if !returned && (up < 0.0 || distance == 0.0) {
+            self.climbed = Some(Instant::now());
+        } else if !(returned || resized && climbing) && (up < 0.0 || distance == 0.0) {
+            // A long reply grows many times between two steps up, and the end goes down with it: that is
+            // neither a rest nor a step down.
             self.up = 0.0;
         }
         // Each new line returns to the end, so what was scrolled up between them adds up.
