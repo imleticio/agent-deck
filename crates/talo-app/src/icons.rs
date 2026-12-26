@@ -130,11 +130,13 @@ pub enum Icon {
     Edit,
     /// `Ellipsis`: what else can be done.
     More,
+    /// `Columns2`: a terminal at the right of another.
+    SplitRight,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 58] = [
+    pub const ALL: [Icon; 59] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -193,6 +195,7 @@ impl Icon {
         Icon::Trash,
         Icon::Edit,
         Icon::More,
+        Icon::SplitRight,
     ];
 }
 
@@ -273,6 +276,7 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::Trash => (asset!("trash-2.svg"), sidebar),
         Icon::Edit => (asset!("square-pen.svg"), sidebar),
         Icon::More => (asset!("ellipsis.svg"), Look::AsIs),
+        Icon::SplitRight => (asset!("columns-2.svg"), sidebar),
     }
 }
 

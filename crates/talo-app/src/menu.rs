@@ -176,7 +176,7 @@ mod macos {
     use objc2_foundation::{NSDictionary, NSObjectProtocol, NSString};
 
     use super::{Item, MENUS, VERSION, tell};
-    use crate::TITLE;
+    use crate::{Message, TITLE, terminals};
 
     thread_local! {
         /// Items do not keep their target alive.
@@ -271,6 +271,11 @@ mod macos {
             if window.isMiniaturized() {
                 window.deminiaturize(None);
             }
+        }
+        // Its key is for a terminal under the chat that has the keyboard, a click never is.
+        let by_key = app.currentEvent().is_some_and(|event| event.r#type() == NSEventType::KeyDown);
+        if item == Item::NewThread && !by_key {
+            tell(Message::Terminals(terminals::Event::Leave));
         }
         tell(message);
     }

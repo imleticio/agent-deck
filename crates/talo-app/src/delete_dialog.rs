@@ -13,6 +13,12 @@ pub const DELETE: &str = "Delete";
 pub const CANCEL: &str = "Cancel";
 /// With a terminal open.
 pub const TERMINAL: &str = "Its terminal will be closed.";
+
+/// With `count` open: [`TERMINAL`], or `Its 3 terminals will be closed.`
+pub fn terminals(count: usize) -> String {
+    if count == 1 { TERMINAL.to_owned() } else { format!("Its {count} terminals will be closed.") }
+}
+
 /// Why a thread that works or waits for an answer cannot be deleted.
 pub const BLOCKED: &str = "Stop the agent before deleting this thread.";
 
@@ -198,7 +204,7 @@ impl App {
         self.deletion.deleted.insert(id.to_owned());
         self.deletion.apply(&mut self.sidebar);
         self.background.remove(id);
-        self.terminals.remove(id);
+        self.panel.forget(id);
         self.forget_side(id);
         self.unsent.remove(&Some(id.to_owned()));
         self.attachments.forget(id);
@@ -237,9 +243,9 @@ impl App {
                 .on_press_maybe((!question.deleting).then_some(Message::Delete(event)))
         };
         let mut end = column![].spacing(12);
-        let terminal = self.terminals.get(&question.id);
-        if terminal.is_some_and(|session| !session.is_closed()) {
-            end = end.push(text(TERMINAL).size(13).color(p.muted_foreground));
+        let live = self.panel.live(&question.id);
+        if live > 0 {
+            end = end.push(text(terminals(live)).size(13).color(p.muted_foreground));
         }
         if let Some(error) = &question.error {
             end = end.push(text(error).size(13).color(p.destructive));

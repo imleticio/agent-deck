@@ -221,8 +221,8 @@ async fn hu27_ca8_the_texts_of_a_run_and_of_the_terminal_are_in_english() {
     update(&mut app, failed).await;
     assert!(text_at(&app, "Could not stop: gone").is_some());
     assert_eq!(
-        talo_app::TERMINAL_CLOSED,
-        "The terminal ended. Press Cmd+J twice to open another."
+        talo_app::terminals::exited(0),
+        "Shell exited with code 0"
     );
 }
 

@@ -32,8 +32,8 @@ use talo_core::models::{
 use talo_core::services::agent::{AgentNotification, STOP_LIMIT};
 use talo_core::services::images::Image;
 use talo_core::services::turns::ThreadSnapshot;
-use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
-use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
+use talo_terminal::TerminalSession;
+use talo_terminal::config::Config as TerminalConfig;
 
 pub mod activity;
 pub mod attachments;
@@ -83,6 +83,7 @@ pub mod web_view;
 use icons::{Icon, icon};
 use reading::{CopyKey, block_code, copy_button};
 pub use requests::Approval;
+pub mod terminals;
 pub mod theme;
 pub mod thread_menu;
 
@@ -410,6 +411,8 @@ pub enum Message {
     ConversationCreated(Result<Conversation, String>),
     /// Cmd+J: show or hide the terminal panel.
     ToggleTerminal,
+    /// The panel with the terminals under the chat.
+    Terminals(terminals::Event),
     /// An event of a terminal session, routed to it by its id.
     Terminal(talo_terminal::Event),
     /// Cmd+B or the top bar's button: hide the sidebar, or show it with its last width.
@@ -658,11 +661,8 @@ pub struct App {
     sidebar_error: Option<String>,
     /// The folder picker is open, so the repository control does not open another one.
     picking_folder: bool,
-    /// One terminal per conversation (by id), started the first time it is shown and kept while
-    /// the app runs, also when another conversation is open.
-    terminals: HashMap<String, TerminalSession>,
-    /// Whether the terminal panel is shown (for every conversation).
-    terminal_visible: bool,
+    /// The terminals under the chat.
+    panel: terminals::Panel,
     /// Terminal font and colors, loaded when the first terminal starts.
     terminal_config: Option<TerminalConfig>,
     /// Project that receives a new conversation: that of the open conversation or of the last
@@ -821,8 +821,7 @@ impl App {
             agent_error: None,
             sidebar_error: None,
             picking_folder: false,
-            terminals: HashMap::new(),
-            terminal_visible: false,
+            panel: terminals::Panel::default(),
             terminal_config: None,
             selected_project: None,
             notice: None,
@@ -1004,6 +1003,13 @@ impl App {
             | Message::ToggleSettings
             | Message::SidePanel(side_panel::Event::Toggle | side_panel::Event::ToggleDiff)
                 if self.has_dialog() => {}
+            // In a terminal under the chat they are for it, not for the window.
+            Message::NewConversation if self.panel_has_keyboard() => {
+                return self.terminals_event(terminals::Event::SplitDown);
+            }
+            Message::SidePanel(side_panel::Event::ToggleDiff) if self.panel_has_keyboard() => {
+                return self.terminals_event(terminals::Event::SplitRight);
+            }
             // That screen has no Settings, and they would be open after it.
             Message::ToggleSettings if self.failed_copy.is_some() => {}
             Message::SidebarLoaded(Ok(sidebar)) if self.projects.is_older(&sidebar) => {
@@ -1089,6 +1095,9 @@ impl App {
             }
             Message::Escape if self.details.has_dialog() => {
                 return self.details_event(details::Event::Script(details::Script::Cancel));
+            }
+            Message::Escape if self.panel.has_question() => {
+                return self.terminals_event(terminals::Event::CancelClose);
             }
             Message::Escape => {
                 let cancel = self.shown_terminals().find_map(paste_dialog::cancel);
@@ -1320,19 +1329,8 @@ impl App {
                 }
                 return self.agent_ended(true);
             }
-            Message::ToggleTerminal => {
-                if self.chat.is_none() {
-                    return Task::none();
-                }
-                self.terminal_visible = !self.terminal_visible;
-                if self.terminal_visible {
-                    self.uncover_chat();
-                    return self.show_terminal(true);
-                }
-                for session in self.sessions_mut() {
-                    session.set_focused(false);
-                }
-            }
+            Message::ToggleTerminal => return self.toggle_terminals(),
+            Message::Terminals(event) => return self.terminals_event(event),
             Message::ToggleSidebar => {
                 self.follow_width();
                 self.sidebar_drag = None;
@@ -1650,12 +1648,12 @@ impl App {
             }
             Message::Terminal(event) => {
                 self.follow_typing(&event);
-                if let Some(session) = self
-                    .sessions_mut()
-                    .find(|session| session.id() == event.id)
-                {
-                    return session.update(event).map(Message::Terminal);
-                }
+                self.panel.follow_typing(&event);
+                let id = event.id;
+                let session = self.sessions_mut().find(|session| session.id() == id);
+                let task = session.map(|session| session.update(event).map(Message::Terminal));
+                self.panel.follow_focus();
+                return task.unwrap_or_else(Task::none);
             }
         }
         Task::none()
@@ -2046,52 +2044,11 @@ impl App {
         chat.parse_last();
         self.chat = Some(chat);
         let end = self.reading.open();
-        if self.terminal_visible {
-            Task::batch([end, self.show_terminal(false)])
+        if self.panel.visible {
+            Task::batch([end, self.show_terminals(false)])
         } else {
             end
         }
-    }
-
-    /// Shows the open conversation's terminal, starting it if it has none or its shell exited:
-    /// in the conversation's repo, or `$HOME` without one. Only that terminal may be focused;
-    /// `focus` also takes the keyboard from the message field, so keys go to one place.
-    fn show_terminal(&mut self, focus: bool) -> Task<Message> {
-        let Some(conversation) = self.chat.as_ref().map(|chat| &chat.conversation) else {
-            return Task::none();
-        };
-        let id = conversation.id.clone();
-        let mut started = Task::none();
-        if self
-            .terminals
-            .get(&id)
-            .is_none_or(TerminalSession::is_closed)
-        {
-            let config = self
-                .terminal_config
-                .get_or_insert_with(|| terminal_config::load(&Paths::from_env()))
-                .clone();
-            let (session, output) = TerminalSession::spawn(SessionOptions {
-                cwd: conversation.repository_path.as_ref().map(PathBuf::from),
-                config,
-                ..SessionOptions::default()
-            });
-            self.terminals.insert(id.clone(), session);
-            started = output.map(Message::Terminal);
-        }
-        for session in self.sessions_mut() {
-            session.set_focused(false);
-        }
-        if let Some(session) = self.terminals.get_mut(&id) {
-            session.set_focused(focus);
-        }
-        if focus {
-            let unfocus = iced::advanced::widget::operate(
-                iced::advanced::widget::operation::focusable::unfocus(),
-            );
-            return Task::batch([started, unfocus]);
-        }
-        started
     }
 
     /// A terminal that is shown has the keyboard.
@@ -2099,19 +2056,15 @@ impl App {
         self.shown_terminals().any(TerminalSession::is_focused)
     }
 
-    /// The open conversation's terminal and the one of the side panel, those that are shown.
+    /// The open conversation's terminals and the one of the side panel, those that are shown.
     fn shown_terminals(&self) -> impl Iterator<Item = &TerminalSession> {
-        let under = self
-            .selected()
-            .filter(|_| self.terminal_visible)
-            .and_then(|id| self.terminals.get(id));
         let side = self.side_tab().and_then(|(tab, _)| self.side_terminal(tab));
-        under.into_iter().chain(side)
+        self.panel_sessions().chain(side)
     }
 
     /// Every terminal, shown or not.
     fn sessions_mut(&mut self) -> impl Iterator<Item = &mut TerminalSession> {
-        self.terminals.values_mut().chain(self.side.terminals.values_mut())
+        self.panel.sessions_mut().chain(self.side.terminals.values_mut())
     }
 
     /// The chats there are: the open one, those kept, and those beside a thread.
@@ -2295,6 +2248,9 @@ impl App {
         }
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(drag_event));
+        }
+        if self.panel.is_dragged() {
+            subscriptions.push(iced::event::listen_with(terminals::drag_event));
         }
         if self.side.is_dragged() {
             subscriptions.push(iced::event::listen_with(side_panel::drag_event));
@@ -2634,32 +2590,8 @@ impl App {
                 })
                 .height(Fill)
         ];
-        // The terminal under it: always there, so that it can also fold.
-        let chat = self.error.is_none() && self.screen == Screen::Chat;
-        let shown = chat && self.terminal_visible;
-        let session = self.selected().and_then(|id| self.terminals.get(id));
-        let dialog = session.filter(|_| shown).and_then(|session| paste_dialog::view(p, session));
-        let terminal = session.map_or_else(|| column![], |session| {
-            let mut terminal = column![].spacing(6);
-            if session.is_closed() {
-                terminal = terminal.push(text(TERMINAL_CLOSED).size(12).color(p.muted_foreground));
-            }
-            terminal = terminal.push(
-                container(terminal_view(session).map(Message::Terminal))
-                    .height(280)
-                    .width(Fill),
-            );
-            column![
-                rule::horizontal(1).style(styles::divider(styles::over(p.background, p.border))),
-                container(terminal).padding([12, 18]),
-            ]
-        });
-        panel = panel.push(motion::unfold(
-            terminal,
-            shown && session.is_some(),
-            chat && self.moves(),
-        ));
-        paste_dialog::over(panel.into(), dialog)
+        panel = panel.push(self.terminals_view());
+        paste_dialog::over(panel.into(), self.terminals_dialog())
     }
 
     /// The top bar over the chat: its title, and at the end what can be done with the thread; `Settings` over Settings.
@@ -3254,16 +3186,6 @@ impl App {
         self.sidebar_error.as_deref()
     }
 
-    /// Whether the terminal panel is shown.
-    pub fn terminal_visible(&self) -> bool {
-        self.terminal_visible
-    }
-
-    /// The terminal session of a conversation, if it was ever shown.
-    pub fn terminal(&self, conversation_id: &str) -> Option<&TerminalSession> {
-        self.terminals.get(conversation_id)
-    }
-
     /// Text of the message field.
     pub fn composer_text(&self) -> String {
         self.composer.text()
@@ -3551,9 +3473,6 @@ impl App {
     }
 }
 
-/// Shown above a terminal whose shell exited.
-pub const TERMINAL_CLOSED: &str = "The terminal ended. Press Cmd+J twice to open another.";
-
 /// While the sidebar's edge is grabbed: the mouse's moves and its release, wherever it is.
 pub fn drag_event(
     event: iced::Event,
@@ -3572,7 +3491,7 @@ pub fn drag_event(
 }
 
 /// Window shortcuts, for the keys that the [`menu`] did not take: Cmd+N opens a new draft, Cmd+J
-/// shows or hides the terminal, Cmd+O adds a project, Cmd+B hides the sidebar, Cmd+Option+B the side panel, Cmd+D shows the diff, Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
+/// shows or hides the terminal, Cmd+O adds a project, Cmd+B hides the sidebar, Cmd+Option+B the side panel, Cmd+D shows the diff, Cmd+W closes a terminal under the chat (which with the keyboard also takes Cmd+N and Cmd+D, to split), Cmd+, Settings, Cmd+Shift+S settles the open thread, Cmd+Shift+P pins it and Cmd+Shift+M opens its models (not on key repeat); Esc is [`Message::Escape`].
 pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed {
         key,
@@ -3592,7 +3511,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
     (escape && !repeat).then_some(Message::Escape)
 }
 
-/// Cmd+N, Cmd+J, Cmd+O, Cmd+B, Cmd+D and Cmd+, with Option Cmd+B, and with Shift Cmd+S, Cmd+P and Cmd+M, by the key's latin letter so they work on any
+/// Cmd+N, Cmd+J, Cmd+O, Cmd+B, Cmd+D, Cmd+W and Cmd+, with Option Cmd+B, and with Shift Cmd+S, Cmd+P and Cmd+M, by the key's latin letter so they work on any
 /// keyboard layout (as iced does for Cmd+C).
 fn command_shortcut(
     key: &keyboard::Key,
@@ -3610,6 +3529,7 @@ fn command_shortcut(
             'b' => Some(Message::ToggleSidebar),
             ',' => Some(Message::ToggleSettings),
             'd' => Some(Message::SidePanel(side_panel::Event::ToggleDiff)),
+            'w' => Some(Message::Terminals(terminals::Event::CloseKey)),
             _ => None,
         }
     } else if modifiers == Modifiers::COMMAND | Modifiers::ALT {

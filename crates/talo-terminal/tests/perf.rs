@@ -38,7 +38,7 @@ fn on_wake(session: &mut Session, queue: &OutputQueue) -> (bool, Duration) {
             session.on_output(&batch.bytes);
         }
         slowest = slowest.max(started.elapsed());
-        if batch.closed {
+        if batch.closed.is_some() {
             return (true, slowest);
         }
         if !batch.more {
@@ -145,7 +145,7 @@ fn s11_queue_wakes_once_until_drained() {
     assert!(queue.push(PtyEvent::Output(b"a".to_vec())), "first output wakes");
     assert!(!queue.push(PtyEvent::Output(b"b".to_vec())), "a pending wake covers it");
     let batch = queue.take(OUTPUT_BUDGET);
-    assert_eq!((batch.bytes, batch.more, batch.closed), (b"ab".to_vec(), false, false));
+    assert_eq!((batch.bytes, batch.more, batch.closed), (b"ab".to_vec(), false, None));
     assert!(queue.push(PtyEvent::Output(b"c".to_vec())), "drained: the next output wakes again");
 }
 
@@ -153,9 +153,9 @@ fn s11_queue_wakes_once_until_drained() {
 fn s11_queue_takes_at_most_the_budget_and_closes_after_the_bytes() {
     let queue = OutputQueue::default();
     assert!(queue.push(PtyEvent::Output(b"12345".to_vec())));
-    assert!(!queue.push(PtyEvent::Closed));
+    assert!(!queue.push(PtyEvent::Closed(0)));
     let first = queue.take(3);
-    assert_eq!((first.bytes, first.more, first.closed), (b"123".to_vec(), true, false));
+    assert_eq!((first.bytes, first.more, first.closed), (b"123".to_vec(), true, None));
     let second = queue.take(3);
-    assert_eq!((second.bytes, second.more, second.closed), (b"45".to_vec(), false, true));
+    assert_eq!((second.bytes, second.more, second.closed), (b"45".to_vec(), false, Some(0)));
 }

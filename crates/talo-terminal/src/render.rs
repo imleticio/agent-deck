@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use cryoglyph::{
     Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
@@ -98,10 +98,13 @@ impl std::fmt::Debug for Fonts {
 impl Fonts {
     /// The system fonts with `family` at `size` points (S12).
     pub fn new(family: &str, size: f32) -> Fonts {
-        let system = FontSystem::new();
-        let family = resolve_family(&system, family).into();
+        // One for every terminal of the process: it has the list of all the installed fonts.
+        static SYSTEM: LazyLock<Arc<Mutex<FontSystem>>> =
+            LazyLock::new(|| Arc::new(Mutex::new(FontSystem::new())));
+        let system = SYSTEM.clone();
+        let family = resolve_family(&system.lock().unwrap(), family).into();
         Fonts {
-            system: Arc::new(Mutex::new(system)),
+            system,
             face: Face { family, size },
         }
     }

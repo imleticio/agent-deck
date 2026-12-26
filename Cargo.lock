@@ -3915,6 +3915,7 @@ dependencies = [
  "ghostty-vt",
  "iced",
  "iced_runtime",
+ "libc",
  "portable-pty",
 ]
 

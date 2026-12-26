@@ -26,6 +26,9 @@ pub const DEFAULT_BG: [u8; 3] = config::DEFAULT_BACKGROUND;
 /// (measured; narrower grids lose more per page, ~9,400 at 20 columns).
 pub const SCROLLBACK_LINES: usize = 10_500;
 
+/// What is kept of a title, which can have any length.
+const TITLE_CHARS: usize = 200;
+
 /// One visible row. `version` changes whenever the row is re-read, so the
 /// renderer only reshapes rows that changed.
 #[derive(Clone, Debug, Default)]
@@ -225,12 +228,19 @@ impl Term {
         self.terminal.vt_write(bytes);
         let mut reply = Vec::new();
         for event in self.terminal.events() {
-            // Bell, title, clipboard… are handled in later tasks.
+            // The title is read when it is shown; bell and clipboard are ignored.
             if let Event::PtyWrite(data) = event {
                 reply.extend_from_slice(&data);
             }
         }
         reply
+    }
+
+    /// The title that a program set with OSC 0 or 2, in one line; `None` without one.
+    pub fn title(&self) -> Option<String> {
+        let title: String = self.terminal.title().ok()?.chars().filter(|c| !c.is_control()).take(TITLE_CHARS).collect();
+        let title = title.trim();
+        (!title.is_empty()).then(|| title.to_owned())
     }
 
     /// Copies the rows that changed since the last call into `grid`.

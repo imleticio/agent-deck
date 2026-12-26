@@ -5,8 +5,7 @@ use std::path::PathBuf;
 
 use iced::widget::{button, column, container, row, text};
 use iced::{Center, Element, Fill, Task};
-use talo_terminal::config::{self as terminal_config, Paths};
-use talo_terminal::{EventKind, SessionOptions, TerminalSession, terminal_view};
+use talo_terminal::{EventKind, TerminalSession, terminal_view};
 
 use super::{At, Kind, TabId};
 use crate::{App, Message, paste_dialog, styles};
@@ -54,19 +53,11 @@ impl App {
     }
 
     fn start_terminal(&mut self, at: &At) -> Task<Message> {
-        let config = self
-            .terminal_config
-            .get_or_insert_with(|| terminal_config::load(&Paths::from_env()))
-            .clone();
-        let (mut session, output) = TerminalSession::spawn(SessionOptions {
-            cwd: at.folder.as_ref().map(PathBuf::from),
-            config,
-            ..SessionOptions::default()
-        });
+        let (mut session, started) = self.new_session(at.folder.as_ref().map(PathBuf::from));
         // Only a click or a key gives it the keyboard, not opening its thread.
         session.set_focused(false);
         self.side.terminals.insert(at.tab, session);
-        output.map(Message::Terminal)
+        started
     }
 
     /// Another shell in the place of one that ended.

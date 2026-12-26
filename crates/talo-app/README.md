@@ -479,9 +479,16 @@ black, almost black on white) that suits any background picture.
     open, counts as a working agent when the window closes, and closing its tab stops and deletes it. Those
     left by a quit are deleted at the next start. In the database it is a conversation with `side_of`, which
     no list of threads returns.
-- **Terminal**: Cmd+J shows or hides a terminal under the chat, in the conversation's repo (or
-  `$HOME`), which unfolds and folds. More of them fit in tabs of the [side panel](#side-panel). Each conversation keeps its own shell while the app runs, also when you switch to
-  another one. If the shell exits, Cmd+J twice starts a new one. Text is selected with the mouse and
+- **Terminals** (`terminals.rs`, #46): Cmd+J, or its button in the top bar, shows or hides a panel under the chat, which
+  unfolds and folds, with up to 4 terminals per thread, in the thread's folder (or `$HOME`). Dragging its top edge
+  changes its height, from 180 px to 75 % of the window. `Split right` (Cmd+D) opens another terminal at the right of the active
+  one, `New terminal` (Cmd+N) one under it, and `Close terminal` (Cmd+W) closes it; the line between two shares out
+  the space. Each has the name of its shell for a title, or the one its program sets (OSC 0 or 2), and with several the
+  one with the keyboard has a border. Closing one with a program in front asks first: `Close terminal?`,
+  `"npm" is still running and will be stopped.` With the last one the panel hides. A shell that exits leaves its screen, with
+  `Shell exited with code 0` and `Restart`; it never starts again by itself. With 4 the buttons that open more are off and
+  the shortcuts say `This thread already has 4 terminals`. Each thread keeps its terminals while the app runs, also
+  when you switch to another one. More of them fit in tabs of the [side panel](#side-panel). Text is selected with the mouse and
   copied and pasted with Cmd+C and Cmd+V
   ([#45](https://github.com/imleticio/agent-deck/issues/45)); programs that ask for the mouse get it,
   and Shift selects in them ([details](../talo-terminal/README.md#mouse-and-clipboard)). Pasting
@@ -495,10 +502,12 @@ black, almost black on white) that suits any background picture.
 | Enter | message field | sends |
 | Shift+Enter | message field | new line |
 | Esc | message field or window (not a focused terminal) | stops the reply if the message field is empty |
-| Cmd+N | anywhere | new thread (like the `New thread` row) |
+| Cmd+N | anywhere (not a focused terminal under the chat) | new thread (like the `New thread` row) |
+| Cmd+N, Cmd+D | a focused terminal under the chat | opens another one under it, or at its right |
+| Cmd+W | a focused terminal under the chat | closes it; asks if a program is running |
 | Cmd+O | anywhere | adds a project |
-| Cmd+J | anywhere | shows or hides the terminal |
-| Cmd+D | a thread or a new one | shows the diff in the side panel, or closes the panel if the diff is what it shows |
+| Cmd+J | anywhere | shows or hides the terminals |
+| Cmd+D | a thread or a new one (not a focused terminal under the chat) | shows the diff in the side panel, or closes the panel if the diff is what it shows |
 | Cmd+Option+B | a thread or a new one | shows or hides the side panel |
 | Cmd+B | anywhere | hides or shows the sidebar |
 | Cmd+, | anywhere | opens or closes Settings |
@@ -511,6 +520,7 @@ black, almost black on white) that suits any background picture.
 | Cmd+C | terminal | copies the selection (without one, nothing) |
 | Cmd+V | terminal | pastes |
 | Esc | `Paste 3 lines?` dialog | cancels the paste |
+| Esc | `Close terminal?` dialog | cancels it |
 | Enter, Esc | the title being renamed | saves it, cancels |
 | Esc | `Delete "<title>"?` or `Remove project` dialog | cancels it |
 | Cmd+Q | anywhere | closes the app; asks if agents are running |
@@ -577,9 +587,9 @@ terminal gives it the keyboard; a click elsewhere (message field, sidebar) takes
 - The stop button and Esc stop the reply of the open conversation only. To stop another one, open it.
 - A message sent from a draft opens its new conversation when it is created, even if you opened
   another chat meanwhile.
-- Each live terminal costs about 44 MB (its own font system and glyph atlas, see
-  `odd/tasks/hu-12-talo-terminal.md` L12). Terminals live until the app exits.
-- The terminal panel is shown or hidden for every conversation at once, with a fixed height.
+- Each terminal more costs about 2 MB, and what the GPU keeps of its glyphs: they share the fonts, which cost 8 MB once.
+  Terminals live until the app exits.
+- The panel of the terminals is shown or hidden for every thread at once. Its height and its splits are lost when the app closes.
 - The terminal has no search, no rectangular selection and no clickable links, and programs cannot
   write the clipboard (OSC 52).
 
