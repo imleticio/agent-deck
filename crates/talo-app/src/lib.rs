@@ -87,6 +87,7 @@ pub use requests::Approval;
 pub mod terminals;
 pub mod theme;
 pub mod thread_menu;
+mod words;
 
 /// The window's title.
 pub const TITLE: &str = "Talo";
@@ -158,6 +159,8 @@ pub struct Chat {
     /// The images of each message with some, by `sequence` (HU #48).
     pictures: HashMap<i64, Vec<attachments::Picture>>,
     live: live::Live,
+    /// How the words of its last reply arrive.
+    waves: words::Waves,
 }
 
 /// A message's markdown as last parsed, and how many bytes of its content that parse covers.
@@ -227,6 +230,7 @@ impl Chat {
             });
         }
         self.parse_markdown();
+        self.waves.begin(next + 1);
         self.sent();
     }
 
@@ -2061,6 +2065,7 @@ impl App {
         };
         // Nothing was parsed while it was not open.
         chat.parse_last();
+        chat.waves.settle();
         self.chat = Some(chat);
         let end = self.reading.open();
         let terminals = if self.panel.visible { self.show_terminals(false) } else { Task::none() };
@@ -2920,14 +2925,30 @@ impl App {
         item: usize,
         items: &'a [markdown::Item],
     ) -> Element<'a, Message> {
+        let written = chat.messages.get(message);
+        let wave = written.and_then(|written| {
+            let streams = written.status == MessageStatus::Streaming;
+            chat.waves.of(written.sequence, item, streams)
+        });
         let prose = Prose {
             palette: self.palette,
+            words: words::Count::new(wave),
             message,
             item,
             copied: self.reading_of(chat).copied(),
             blocks: Cell::new(0),
         };
-        container(markdown::view_with(items, markdown_settings(self.palette), &prose))
+        let settings = markdown_settings(self.palette);
+        let blocks = column(items.iter().enumerate().map(|(index, item)| {
+            let build = || markdown::item(&prose, settings, item, index);
+            match item {
+                markdown::Item::Paragraph(_) | markdown::Item::Heading(..) => build(),
+                _ => prose.words.block(build),
+            }
+        }))
+        .spacing(settings.spacing);
+        prose.words.end(self.moves());
+        container(blocks)
             .id("reply")
             .width(Fill)
             .into()
@@ -2963,6 +2984,7 @@ impl App {
             Body::Markdown(items) => self.prose_view(chat, index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         });
+        chat.waves.see(message.sequence);
         let body = if self.is_silent(chat, message) {
             let dots = motion::dots(p.muted_foreground, 14.0 * BODY_LINE, self.moves());
             container(motion::pop(dots, arrives(DOTS_AFTER))).id("silent").into()
@@ -3961,6 +3983,7 @@ struct Prose {
     item: usize,
     blocks: Cell<usize>,
     copied: Option<CopyKey>,
+    words: words::Count,
 }
 
 impl<'a> markdown::Viewer<'a, Message> for Prose {
@@ -3973,11 +3996,13 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         settings: markdown::Settings,
         text: &markdown::Text,
     ) -> Element<'a, Message> {
-        rich_text(fonts::spans(text, settings.style))
+        let spans = fonts::spans(text, settings.style);
+        let paragraph = rich_text(spans.clone())
             .size(settings.text_size)
             .line_height(BODY_LINE_HEIGHT)
-            .on_link_click(Self::on_link_click)
-            .into()
+            .on_link_click(Self::on_link_click);
+        let look = words::Look { size: settings.text_size, line_height: BODY_LINE_HEIGHT, font: None };
+        self.words.arriving(paragraph, &spans, look, false)
     }
 
     /// As iced draws it.
@@ -3997,10 +4022,12 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
             markdown::HeadingLevel::H6 => settings.h6_size,
         };
         let above = if index > 0 { settings.text_size.0 / 2.0 } else { 0.0 };
-        let heading = rich_text(fonts::spans(text, settings.style))
+        let spans = fonts::spans(text, settings.style);
+        let heading = rich_text(spans.clone())
             .size(size)
             .on_link_click(Self::on_link_click);
-        container(heading)
+        let look = words::Look { size, line_height: LineHeight::default(), font: None };
+        container(self.words.arriving(heading, &spans, look, false))
             .padding(Padding::ZERO.top(above))
             .into()
     }
@@ -4020,11 +4047,17 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         };
         let copy = copy_button(p, key, self.copied, || block_code(code).to_owned());
         let code = column(lines.iter().map(|line| {
-            rich_text(line.spans(settings.style))
+            let spans = line.spans(settings.style);
+            let look = words::Look {
+                size: settings.code_size,
+                line_height: LineHeight::Relative(1.6),
+                font: Some(settings.style.code_block_font),
+            };
+            let line = rich_text(spans.clone())
                 .font(settings.style.code_block_font)
-                .size(settings.code_size)
-                .line_height(LineHeight::Relative(1.6))
-                .into()
+                .size(look.size)
+                .line_height(look.line_height);
+            self.words.arriving(line, &spans, look, true)
         }));
         container(column![
             container(
