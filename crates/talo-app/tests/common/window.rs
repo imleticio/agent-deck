@@ -200,7 +200,12 @@ impl Window {
             } else {
                 tokio::time::sleep(Duration::from_millis(4)).await;
             }
-            let messages = self.frame(Point::new(-1.0, -1.0), &[]);
+            // What changes its size as it is drawn, as a reply that grows, is told in the next frame.
+            let nowhere = Point::new(-1.0, -1.0);
+            let mut messages = self.frame(nowhere, &[]);
+            if messages.is_empty() {
+                messages = self.frame(nowhere, &[]);
+            }
             if messages.is_empty() {
                 return;
             }
@@ -374,5 +379,22 @@ impl Operation for ReadScroll {
         if id == Some(&Id::new(talo_app::reading::SCROLL)) {
             self.0 = Some((translation.y, bounds.height, content.height));
         }
+    }
+}
+
+impl Window {
+    /// What is seen at `now`, in RGBA at twice the size of the window, and when the next frame is.
+    pub fn picture(&mut self, now: std::time::Instant) -> (Vec<u8>, Option<std::time::Instant>) {
+        let next = self.next_frame(now);
+        let theme = self.app.theme();
+        let cache = self.cache.take().expect("one frame at a time");
+        let mut screen =
+            UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+        let base = iced::theme::Base::base(&theme);
+        let style = iced::advanced::renderer::Style { text_color: base.text_color };
+        screen.draw(&mut self.renderer, &theme, &style, mouse::Cursor::Unavailable);
+        self.cache = Some(screen.into_cache());
+        let size = Size::new(self.size.width as u32 * 2, self.size.height as u32 * 2);
+        (Headless::screenshot(&mut self.renderer, size, 2.0, base.background_color), next)
     }
 }

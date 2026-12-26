@@ -131,8 +131,8 @@ black, almost black on white) that suits any background picture.
     to say there is no ring, and a folder that is gone has a gray one, dashed.
   - A click on a heading folds it. Folded, it has how many threads there are and their most urgent
     state. Everything is unfolded when the app starts.
-  - A thread is one line: what it is under says its folder, and the mark of its agent is only there when
-    it is not the usual one. Its time or state gives way to the actions while the pointer is on it.
+  - A thread is one line: the logo of its agent goes at its right end, after the state, and what it is under says
+    its folder. Its time or state gives way to the actions while the pointer is on it.
   - With the pointer on a project or a worktree, `Settle all` settles its threads that ended, if there are
     two or more: not the one that is open, nor those pinned, failed, at work or waiting for you.
     `Settled 3 threads` has `Undo` for them all.
@@ -266,6 +266,9 @@ black, almost black on white) that suits any background picture.
   the model. They are the thread's own, also after a restart, and count from its next message; a new thread
   starts with the last ones chosen. With `Claude default` no `--model` nor `--effort` is passed. If the
   models cannot be loaded, the panel says so, with `Retry`.
+- **A reply as it is written**: its new words go from blurred to sharp, one after the other. If the agent writes
+  faster, so do they, up to some 80 words a second: a long text told in one go does not appear at once. The reply grows
+  line by line with its words, and the scroll with it. A list, a table or a block of code comes down with its text. What a thread already had when it is opened does not move, nor does anything with less motion.
 - **Who wrote each reply**: over it, the logo of its agent and the model that wrote it (`Opus 5.5`), also
   after another model is chosen or a restart. It says `Claude` until Claude Code tells the model, and in
   the replies from before this version.
@@ -369,8 +372,7 @@ black, almost black on white) that suits any background picture.
   factor and variant on its own thread (after 150 ms without changes, one at a time), composited
   over `background` into one opaque image and kept (the last 4); idle, nothing is redrawn. In
   debug builds a full-window haze takes a few seconds to appear. While a new one renders (a
-  resize, a slider drag) the previous one of the same variant stays, stretched. Behind the messages
-  of a thread there is a shade of `background` at half, that fades at its sides, so that they can be read.
+  resize, a slider drag) the previous one of the same variant stays, stretched.
 - **Haze around** (#20): with the haze on and an image (whatever the scope and the chat), the sidebar shows Talo's
   glow of it (`blur(80px) saturate(1.6) brightness(0.85)` under three radial masks, at
   `min(0.42, empty × 1.25)`; over the glass it stays translucent) and the message field is translucent

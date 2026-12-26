@@ -87,6 +87,7 @@ pub use requests::Approval;
 pub mod terminals;
 pub mod theme;
 pub mod thread_menu;
+mod words;
 
 /// The window's title.
 pub const TITLE: &str = "Talo";
@@ -158,6 +159,8 @@ pub struct Chat {
     /// The images of each message with some, by `sequence` (HU #48).
     pictures: HashMap<i64, Vec<attachments::Picture>>,
     live: live::Live,
+    /// How the words of its last reply arrive.
+    waves: words::Waves,
 }
 
 /// A message's markdown as last parsed, and how many bytes of its content that parse covers.
@@ -227,6 +230,7 @@ impl Chat {
             });
         }
         self.parse_markdown();
+        self.waves.begin(next + 1);
         self.sent();
     }
 
@@ -2065,6 +2069,7 @@ impl App {
         };
         // Nothing was parsed while it was not open.
         chat.parse_last();
+        chat.waves.settle();
         self.chat = Some(chat);
         let end = self.reading.open();
         let terminals = if self.panel.visible { self.show_terminals(false) } else { Task::none() };
@@ -2381,7 +2386,7 @@ impl App {
         let awaited = key.is_some() && self.haze_failed.is_none();
         let haze = motion::backdrop(self.shown_haze(key).cloned(), awaited, self.moves());
         let haze = iced::widget::sensor(haze).on_resize(Message::CardResized);
-        let chat = iced::widget::stack![self.shade_view(), self.panel_view(), self.details_view(), self.undo_view()];
+        let chat = iced::widget::stack![self.panel_view(), self.details_view(), self.undo_view()];
         let sides = split::split(chat, self.side_view(), self.side_widths(), self.side_moves());
         let main = container(iced::widget::stack![haze, sides])
             .id("main")
@@ -2572,33 +2577,6 @@ impl App {
                 left: sidebar::SIDE,
             })
             .into()
-    }
-
-    /// Behind the messages, over the picture: it is darker (lighter in light) there and not at its sides, so
-    /// that the text is read on any picture.
-    fn shade_view(&self) -> Element<'_, Message> {
-        let shown = self.chat.is_some() && self.screen == Screen::Chat && self.has_haze();
-        if !shown {
-            return space().into();
-        }
-        let alpha = match self.mode {
-            theme::Mode::Dark => haze::linear_alpha(SHADE),
-            theme::Mode::Light => SHADE,
-        };
-        let shade = |alpha| iced::Color { a: alpha, ..self.palette.background };
-        let width = CHAT_WIDTH + 2.0 * SHADE_SIDE;
-        let side = SHADE_SIDE / width;
-        // The middle of each side: without it the edge is seen.
-        let fades = iced::gradient::Linear::new(iced::Degrees(90.0))
-            .add_stop(0.0, shade(0.0))
-            .add_stop(side * 0.5, shade(alpha * 0.35))
-            .add_stop(side, shade(alpha))
-            .add_stop(1.0 - side, shade(alpha))
-            .add_stop(1.0 - side * 0.5, shade(alpha * 0.35))
-            .add_stop(1.0, shade(0.0));
-        let column = container(space()).width(Fill).max_width(width).height(Fill);
-        let column = column.style(move |_| container::Style::default().background(fades));
-        self.beside_card(container(column).center_x(Fill).height(Fill))
     }
 
     /// The top bar, the chat, Settings or the banners, then the terminal panel (Cmd+J).
@@ -2969,14 +2947,30 @@ impl App {
         item: usize,
         items: &'a [markdown::Item],
     ) -> Element<'a, Message> {
+        let written = chat.messages.get(message);
+        let wave = written.and_then(|written| {
+            let streams = written.status == MessageStatus::Streaming;
+            chat.waves.of(written.sequence, item, streams)
+        });
         let prose = Prose {
             palette: self.palette,
+            words: words::Count::new(wave),
             message,
             item,
             copied: self.reading_of(chat).copied(),
             blocks: Cell::new(0),
         };
-        container(markdown::view_with(items, markdown_settings(self.palette), &prose))
+        let settings = markdown_settings(self.palette);
+        let blocks = column(items.iter().enumerate().map(|(index, item)| {
+            let build = || markdown::item(&prose, settings, item, index);
+            match item {
+                markdown::Item::Paragraph(_) | markdown::Item::Heading(..) => build(),
+                _ => prose.words.block(build),
+            }
+        }))
+        .spacing(settings.spacing);
+        prose.words.end(self.moves());
+        container(prose.words.growing(blocks))
             .id("reply")
             .width(Fill)
             .into()
@@ -3012,6 +3006,7 @@ impl App {
             Body::Markdown(items) => self.prose_view(chat, index, 0, items),
             Body::Plain(content) => text(content).size(14).line_height(BODY_LINE_HEIGHT).into(),
         });
+        chat.waves.see(message.sequence);
         let body = if self.is_silent(chat, message) {
             let dots = motion::dots(p.muted_foreground, 14.0 * BODY_LINE, self.moves());
             container(motion::pop(dots, arrives(DOTS_AFTER))).id("silent").into()
@@ -3936,10 +3931,6 @@ pub const CHAT_WIDTH: f32 = 736.0;
 /// At its sides, at least.
 const CHAT_SIDE: f32 = 24.0;
 
-/// How dark the picture is behind the messages, and in how much it fades at their sides.
-const SHADE: f32 = 0.5;
-const SHADE_SIDE: f32 = 140.0;
-
 /// What goes under a message: its status and its `Copy`.
 const FOOTER: f32 = 20.0;
 
@@ -4014,6 +4005,7 @@ struct Prose {
     item: usize,
     blocks: Cell<usize>,
     copied: Option<CopyKey>,
+    words: words::Count,
 }
 
 impl<'a> markdown::Viewer<'a, Message> for Prose {
@@ -4026,11 +4018,13 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         settings: markdown::Settings,
         text: &markdown::Text,
     ) -> Element<'a, Message> {
-        rich_text(fonts::spans(text, settings.style))
+        let spans = fonts::spans(text, settings.style);
+        let paragraph = rich_text(spans.clone())
             .size(settings.text_size)
             .line_height(BODY_LINE_HEIGHT)
-            .on_link_click(Self::on_link_click)
-            .into()
+            .on_link_click(Self::on_link_click);
+        let look = words::Look { size: settings.text_size, line_height: BODY_LINE_HEIGHT, font: None };
+        self.words.arriving(paragraph, &spans, look, false)
     }
 
     /// As iced draws it.
@@ -4050,10 +4044,12 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
             markdown::HeadingLevel::H6 => settings.h6_size,
         };
         let above = if index > 0 { settings.text_size.0 / 2.0 } else { 0.0 };
-        let heading = rich_text(fonts::spans(text, settings.style))
+        let spans = fonts::spans(text, settings.style);
+        let heading = rich_text(spans.clone())
             .size(size)
             .on_link_click(Self::on_link_click);
-        container(heading)
+        let look = words::Look { size, line_height: LineHeight::default(), font: None };
+        container(self.words.arriving(heading, &spans, look, false))
             .padding(Padding::ZERO.top(above))
             .into()
     }
@@ -4073,11 +4069,17 @@ impl<'a> markdown::Viewer<'a, Message> for Prose {
         };
         let copy = copy_button(p, key, self.copied, || block_code(code).to_owned());
         let code = column(lines.iter().map(|line| {
-            rich_text(line.spans(settings.style))
+            let spans = line.spans(settings.style);
+            let look = words::Look {
+                size: settings.code_size,
+                line_height: LineHeight::Relative(1.6),
+                font: Some(settings.style.code_block_font),
+            };
+            let line = rich_text(spans.clone())
                 .font(settings.style.code_block_font)
-                .size(settings.code_size)
-                .line_height(LineHeight::Relative(1.6))
-                .into()
+                .size(look.size)
+                .line_height(look.line_height);
+            self.words.arriving(line, &spans, look, true)
         }));
         container(column![
             container(
