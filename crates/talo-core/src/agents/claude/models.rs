@@ -7,7 +7,8 @@ use std::process::Stdio;
 use serde_json::Value;
 use tokio::time::timeout;
 
-use super::{CHECK_TIMEOUT, PROVIDER, command, protocol, write};
+use super::live::write;
+use super::{CHECK_TIMEOUT, PROVIDER, command, protocol};
 use crate::agents::{AgentModel, MODELS_UNKNOWN};
 use crate::errors::{AppError, AppResult};
 

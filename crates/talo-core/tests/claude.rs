@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use talo_core::agents::claude::ClaudeAdapter;
 use talo_core::agents::{
-    AgentAdapter, AgentEvent, AgentTask, Answer, PromptContext, Question, Subagent,
+    AgentAdapter, AgentEvent, AgentModelChoice, AgentTask, Answer, PermissionLevel, PromptContext,
+    Question, Subagent,
 };
 use talo_core::database::Database;
 use talo_core::errors::AppResult;
 use talo_core::models::{Message, MessageStatus};
 use talo_core::services::activity;
-use talo_core::services::agent::AgentService;
+use talo_core::services::agent::{AgentNotification, AgentService};
 use talo_core::services::persistence;
 use tempfile::{TempDir, tempdir};
 use tokio::sync::mpsc;
@@ -112,15 +113,20 @@ impl Setup {
 
     /// Waits until the turns started `count` processes, and gives them.
     async fn started(&self, count: usize) -> Vec<String> {
+        self.lines("pids", count).await
+    }
+
+    /// Waits until `file` has `count` lines, and gives them.
+    async fn lines(&self, file: &str, count: usize) -> Vec<String> {
         let started = async {
-            while self.read("pids").lines().count() < count {
+            while self.read(file).lines().count() < count {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
         tokio::time::timeout(Duration::from_secs(20), started)
             .await
             .expect("they start");
-        self.read("pids").lines().map(str::to_owned).collect()
+        self.read(file).lines().map(str::to_owned).collect()
     }
 
     /// Waits until every process the turns started is gone: the fake `claude` and its commands.
@@ -1098,6 +1104,222 @@ async fn hu31_ca7_nothing_is_approved_once_the_request_was_withdrawn_or_the_turn
     assert!(!setup.read("answers").contains("allow"), "{}", setup.read("answers"));
 }
 
+/// The processes that ran for the thread's messages, in order.
+fn processes(setup: &Setup) -> Vec<String> {
+    setup.read("pids").lines().map(str::to_owned).collect()
+}
+
+fn arguments(setup: &Setup) -> Vec<String> {
+    let log = setup.read("log");
+    log.lines().filter(|line| line.starts_with("args")).map(str::to_owned).collect()
+}
+
+fn model(id: &str) -> Option<AgentModelChoice> {
+    Some(AgentModelChoice {
+        provider_id: "claude".into(),
+        model_id: id.into(),
+        variant: None,
+    })
+}
+
+#[tokio::test]
+async fn the_next_messages_go_to_the_same_process() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    for text in ["hola", "tareas", "retoma"] {
+        let (reply, events) = setup.send(&id, text).await;
+        assert_eq!(reply.unwrap().status, MessageStatus::Completed);
+        let completed = events.iter().filter(|event| **event == AgentEvent::Completed);
+        assert_eq!(completed.count(), 1);
+    }
+    assert_eq!(processes(&setup).len(), 1);
+    assert_eq!(setup.read("prompts").lines().count(), 3);
+    // It cannot wake up by itself, nor leave something running.
+    assert!(setup.read("log").contains("env none 1 none 1"));
+
+    setup.service.shutdown(Duration::from_secs(10)).await;
+    setup.no_process_left(1).await;
+}
+
+#[tokio::test]
+async fn another_model_or_folder_starts_another_process_once_the_last_one_is_gone() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    setup.send(&id, "hola").await.0.unwrap();
+    let send = |choice, context| {
+        setup.service.send_with_context(id.clone(), "hola".into(), choice, context, |_| {})
+    };
+
+    send(model("sonnet"), setup.context()).await.unwrap();
+    send(model("sonnet"), None).await.unwrap();
+
+    let runs = arguments(&setup);
+    assert_eq!(runs.len(), 3);
+    assert!(runs[1].contains("--resume") && runs[1].contains("--model sonnet"));
+    let pids = processes(&setup);
+    for pid in &pids[..2] {
+        tokio::time::timeout(Duration::from_secs(1), gone(pid)).await.expect("it is gone");
+    }
+}
+
+/// It ended by itself, as if it crashed or were killed: the message goes on in a new one.
+#[tokio::test]
+async fn a_process_that_is_gone_is_replaced_and_the_message_is_not_lost() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    setup.send(&id, "hola").await.0.unwrap();
+    std::process::Command::new("/bin/kill").args(["-KILL", &processes(&setup)[0]]).status().unwrap();
+
+    let (reply, events) = setup.send(&id, "hola").await;
+
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    assert!(!events.iter().any(|event| matches!(event, AgentEvent::Error { .. })));
+    assert!(arguments(&setup)[1].contains("--resume"));
+}
+
+#[tokio::test]
+async fn a_process_that_failed_or_was_stopped_is_not_used_again() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (reply, _) = setup.send(&id, "login").await;
+    assert!(reply.is_err());
+    let (run, mut events) = setup.start(&id, "lento");
+    delta(&mut events).await;
+    setup.service.cancel(id.clone(), |_| {}).await.unwrap();
+    assert_eq!(run.await.unwrap().unwrap_err().kind, "cancelled");
+    setup.no_process_left(2).await;
+    setup.send(&id, "hola").await.0.unwrap();
+    assert_eq!(processes(&setup).len(), 3);
+}
+
+/// Nobody would see what it does, nor answer it.
+#[tokio::test]
+async fn a_process_that_goes_on_by_itself_is_ended() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let (reply, _) = setup.send(&id, "despierta").await;
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    setup.no_process_left(1).await;
+}
+
+#[tokio::test]
+async fn the_permission_level_of_each_message_holds_in_the_same_process() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    for level in [PermissionLevel::FullAccess, PermissionLevel::AskFirst, PermissionLevel::FullAccess] {
+        let context = PromptContext {
+            permission: Some(level),
+            ..setup.context().unwrap()
+        };
+        let (service, chat) = (setup.service.clone(), id.clone());
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let run = tokio::spawn(async move {
+            let emit = move |update: AgentNotification| {
+                let _ = sender.send(update.event);
+            };
+            service.send_with_context(chat, "permiso".into(), None, Some(context), emit).await
+        });
+        let asks = level == PermissionLevel::AskFirst;
+        if asks {
+            let (request, ..) = approval(&mut events).await;
+            setup.service.respond(id.clone(), request, false).await.unwrap();
+        }
+        let reply = run.await.unwrap().unwrap().content;
+        assert!(reply.ends_with(if asks { "negado" } else { "permitido" }), "{reply}");
+    }
+    assert_eq!(processes(&setup).len(), 1);
+}
+
+/// A service whose `claude` waits `limit` for the next message, and at most `count` of them.
+fn waiting(setup: &Setup, limit: Duration, count: usize) -> Arc<AgentService> {
+    let scratch = setup.data.path().join("scratch");
+    let claude = ClaudeAdapter::with_program(scratch, program(&setup.bin).into());
+    let claude = claude.waiting(limit, count);
+    Arc::new(AgentService::new(setup.db.clone(), Arc::new(claude)))
+}
+
+#[tokio::test]
+async fn an_unused_process_ends_after_a_while_and_only_a_few_wait() {
+    let mut setup = setup();
+    setup.service = waiting(&setup, Duration::from_millis(200), 9);
+    let id = setup.conversation().await;
+    setup.send(&id, "hola").await.0.unwrap();
+    setup.no_process_left(1).await;
+
+    setup.service = waiting(&setup, Duration::from_secs(600), 1);
+    let other = setup.conversation().await;
+    setup.send(&id, "hola").await.0.unwrap();
+    setup.send(&other, "hola").await.0.unwrap();
+    let pids = processes(&setup);
+    // The one that waited longest.
+    tokio::time::timeout(Duration::from_secs(5), gone(&pids[1])).await.expect("it ends");
+    setup.send(&other, "hola").await.0.unwrap();
+    assert_eq!(processes(&setup).len(), 3);
+}
+
+#[tokio::test]
+async fn a_deleted_thread_leaves_no_process() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    setup.send(&id, "hola").await.0.unwrap();
+    setup.service.delete_conversation(id).await.unwrap();
+    setup.no_process_left(1).await;
+}
+
+#[tokio::test]
+async fn a_prepared_process_takes_the_first_message() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    let prepare = || setup.service.prepare(id.clone(), None, setup.context());
+    prepare().await.unwrap();
+    prepare().await.unwrap();
+    setup.lines("ready", 1).await;
+    assert_eq!(setup.read("prompts"), "", "nothing is sent for me");
+
+    let (reply, _) = setup.send(&id, "hola").await;
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    prepare().await.unwrap();
+    setup.send(&id, "hola").await.0.unwrap();
+    assert_eq!(processes(&setup).len(), 1);
+
+    // Not beside one that works.
+    let (run, mut events) = setup.start(&id, "lento");
+    delta(&mut events).await;
+    prepare().await.unwrap();
+    setup.service.cancel(id.clone(), |_| {}).await.unwrap();
+    let _ = run.await.unwrap();
+    setup.no_process_left(1).await;
+}
+
+/// Sent while it still starts: there are never two in one session.
+#[tokio::test]
+async fn a_message_right_after_preparing_waits_for_that_process() {
+    let setup = setup();
+    let id = setup.conversation().await;
+    setup.service.prepare(id.clone(), None, setup.context()).await.unwrap();
+    setup.send(&id, "hola").await.0.unwrap();
+    assert_eq!(processes(&setup).len(), 1);
+}
+
+/// The session is gone: said once, as without preparing.
+#[tokio::test]
+async fn a_prepared_session_that_is_gone_starts_again_and_says_so() {
+    let mut setup = setup();
+    let id = setup.conversation().await;
+    setup.send(&id, "hola").await.0.unwrap();
+    let session = setup.service.get_session(id.clone()).await.unwrap().external_id;
+    setup.service.shutdown(Duration::from_secs(10)).await;
+    std::fs::remove_file(setup.bin.path().join(format!("session-{session}"))).unwrap();
+    setup.service = service(&setup.db, &setup.bin, &setup.data);
+    setup.service.prepare(id.clone(), None, setup.context()).await.unwrap();
+
+    let (reply, events) = setup.send(&id, "hola").await;
+
+    assert_eq!(reply.unwrap().content, "Hola mundo");
+    let told = events.iter().filter(|event| matches!(event, AgentEvent::Status { .. }));
+    assert_eq!(told.count(), 1);
+}
+
 /// `cargo test -p talo-core --test claude -- --ignored`: uses the real `claude` and your account.
 #[tokio::test]
 #[ignore = "uses the real Claude Code and its account"]
@@ -1189,4 +1411,34 @@ async fn hu31_real_claude_code_asks_and_says_who_does() {
     // It may add something to the command.
     let declined = |row: &String| row.starts_with("Declined · touch c.txt");
     assert!(rows.iter().any(declined), "{rows:?}");
+}
+
+/// How long the first text takes in a new process, in the one that waited, and in a prepared one.
+#[tokio::test]
+#[ignore = "talks to the real Claude Code"]
+async fn real_claude_code_answers_sooner_in_a_process_that_waits() {
+    let mut setup = setup();
+    let real = |setup: &Setup| {
+        let claude = ClaudeAdapter::new(setup.data.path().join("scratch"));
+        Arc::new(AgentService::new(setup.db.clone(), Arc::new(claude)))
+    };
+    setup.service = real(&setup);
+    let id = setup.conversation().await;
+    setup.send(&id, "Remember the word mango. Reply only: ok").await.0.unwrap();
+    for kind in ["waited", "new", "prepared", "waited", "new", "prepared"] {
+        if kind != "waited" {
+            setup.service.shutdown(Duration::from_secs(10)).await;
+            setup.service = real(&setup);
+        }
+        if kind == "prepared" {
+            setup.service.prepare(id.clone(), None, setup.context()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let sent = std::time::Instant::now();
+        let (run, mut events) = setup.start(&id, "Which word? Only the word.");
+        delta(&mut events).await;
+        println!("{kind}: {:?}", sent.elapsed());
+        let reply = run.await.unwrap().unwrap();
+        assert!(reply.content.to_lowercase().contains("mango"));
+    }
 }
