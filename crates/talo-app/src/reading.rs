@@ -140,8 +140,11 @@ impl Follow {
         // It may have been scrolled up again in the same frame, so it is not always at the end.
         let returned = (distance == 0.0 || up < 0.0) && std::mem::take(&mut self.returning);
         let climbing = self.climbed.is_some_and(|last| last.elapsed() < REST);
-        if up > 0.0 && distance > 0.0 {
-            self.up += up;
+        // A step up in the same frame that took it to the end: all it is away from there.
+        let was_at_end = last.is_some_and(|last| last.distance() == 0.0);
+        let carried = up < 0.0 && if resized { was_at_end } else { returned };
+        if distance > 0.0 && (up > 0.0 || carried) {
+            self.up += if carried { distance } else { up };
             self.climbed = Some(Instant::now());
         } else if !(returned || resized && climbing) && (up < 0.0 || distance == 0.0) {
             // A long reply grows many times between two steps up, and the end goes down with it: that is

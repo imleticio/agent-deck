@@ -555,3 +555,38 @@ async fn ca7_a_web_link_that_is_not_valid_says_why() {
         assert_eq!(opened(&thread), "");
     }
 }
+
+#[test]
+fn steps_up_in_the_same_frame_as_a_new_line_add_up_too() {
+    // The scrollable goes to its new end by itself, and the finger goes up 6 from there.
+    let mut follow = Follow::default();
+    let (view, mut content) = (400.0, 1000.0);
+    let _ = follow.moved(Position { offset: content - view, view, content });
+    for _ in 0..9 {
+        content += 35.0;
+        let _ = follow.moved(Position { offset: content - view - 6.0, view, content });
+        if !follow.following() {
+            break;
+        }
+        let _ = follow.moved(Position { offset: content - view, view, content });
+    }
+    assert!(!follow.following());
+}
+
+#[test]
+fn steps_up_in_the_same_frame_as_the_return_to_the_end_add_up_too() {
+    let mut follow = Follow::default();
+    let (view, mut content) = (400.0, 1000.0);
+    let mut offset = content - view;
+    let _ = follow.moved(Position { offset, view, content });
+    for _ in 0..9 {
+        // It grows below the visible part, which asks for the end, and that comes with the step.
+        content += 35.0;
+        if !follow.moved(Position { offset, view, content }) {
+            break;
+        }
+        offset = content - view - 6.0;
+        let _ = follow.moved(Position { offset, view, content });
+    }
+    assert!(!follow.following());
+}
