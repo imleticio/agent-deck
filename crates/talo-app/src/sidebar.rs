@@ -12,6 +12,7 @@ use talo_core::models::{Conversation, RunResult};
 use talo_core::services::agent::AgentNotification;
 use talo_core::services::thread_state::{Activity, State, arrange, first_line, timestamp};
 
+use crate::give_way;
 use crate::icons::{Icon, icon};
 use crate::motion;
 use crate::organize::{self, Place};
@@ -28,6 +29,11 @@ pub const NO_THREADS: &str = "No threads yet. Press Cmd+N to start one.";
 
 /// The place of a thread without a repo.
 pub const NO_REPOSITORY: &str = "No repository";
+
+/// What can be done with the thread under the pointer.
+pub const SETTLE_ROW: &str = "thread-settle";
+pub const PIN_ROW: &str = "thread-pin";
+pub const UNPIN_ROW: &str = "thread-unpin";
 
 /// The size of the tooltip with a whole request or error; what does not fit is in the thread.
 const TOOLTIP: iced::Size = iced::Size::new(480.0, 400.0);
@@ -463,23 +469,46 @@ impl App {
         row: impl Into<Element<'a, Message>>,
         actions: Vec<(&'static str, Message)>,
     ) -> Element<'a, Message> {
-        let p = self.palette;
-        let surface = self.sidebar_surface();
+        let style = |message| (styles::row_action(self.palette, self.sidebar_surface()), message);
         let actions = actions.into_iter().map(|(label, message)| {
-            button(text(label).size(11))
-                .padding([2, 6])
-                .style(styles::row_action(p, surface))
-                .on_press(message)
-                .into()
+            let (style, message) = style(message);
+            button(text(label).size(11)).padding([2, 6]).style(style).on_press(message).into()
         });
+        self.over_row(row, actions.collect())
+    }
+
+    /// The same with an icon for each, whose name is seen with the pointer on it.
+    pub(crate) fn with_icons<'a>(
+        &self,
+        row: impl Into<Element<'a, Message>>,
+        actions: Vec<IconAction>,
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let actions = actions.into_iter().map(|(id, mark, name, message)| {
+            let action = button(icon(mark, 12.0, p.sidebar_foreground))
+                .padding(4)
+                .style(styles::row_action(p, self.sidebar_surface()))
+                .on_press(message);
+            let name = container(text(name).size(12)).padding([4, 8]).style(styles::menu(p));
+            tooltip(container(action).id(id), name, tooltip::Position::Top).gap(4).into()
+        });
+        self.over_row(row, actions.collect())
+    }
+
+    fn over_row<'a>(
+        &self,
+        row: impl Into<Element<'a, Message>>,
+        actions: Vec<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
         let actions = container(iced::widget::Row::with_children(actions).spacing(4))
             .align_right(Fill)
             .padding([5, 6]);
         hover(row, actions)
     }
 
-    /// A row: the title and the state; the place and the mark of the agent; the request or the error. A
-    /// click opens the thread. Over it, `Pin` or `Unpin`, and `Settle` if nothing is pending.
+    /// A row: the title and the state; the place and the mark of the agent, unless what it is under says
+    /// it; the request or the error. A click opens the thread. Over it, `Pin` or `Unpin`, and `Settle` if
+    /// nothing is pending.
     pub(crate) fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
@@ -494,31 +523,41 @@ impl App {
         let icon = if thread.state == State::Idle { 3 } else { 0 };
         let chars = (title_chars + icon).saturating_sub(thread.label.chars().count());
         let title = line(&conversation.title, chars);
-        let place = line(&thread.place, title_chars).color(surface.text(p.muted_foreground, 0.75));
         let mark = self.agent_mark_view(conversation.agent_id.as_deref());
+        // By project, only another agent than the usual one is told apart.
+        let usual = self.agent_mark(None) == self.agent_mark(conversation.agent_id.as_deref());
+        let (other, place) = if self.by_project() {
+            (mark.filter(|_| !usual), None)
+        } else {
+            let place = line(&thread.place, title_chars).color(surface.text(p.muted_foreground, 0.75));
+            let place = container(place).width(Fill).clip(true);
+            (None, Some(row![place, mark].spacing(8).align_y(Center)))
+        };
         let title = if active { title.font(medium()) } else { title };
         let id = conversation.id.clone();
         let mut actions = vec![if thread.pinned {
-            (organize::UNPIN, Message::Organize(organize::Event::Unpin(id.clone())))
+            let unpin = Message::Organize(organize::Event::Unpin(id.clone()));
+            (UNPIN_ROW, Icon::Pin, organize::UNPIN, unpin)
         } else {
-            (organize::PIN, Message::Organize(organize::Event::Pin(id.clone())))
+            let pin = Message::Organize(organize::Event::Pin(id.clone()));
+            (PIN_ROW, Icon::Pin, organize::PIN, pin)
         }];
         if !thread.pending {
             let settle = Message::Organize(organize::Event::Settle(id.clone()));
-            actions.push((organize::SETTLE, settle));
+            actions.push((SETTLE_ROW, Icon::Check, organize::SETTLE, settle));
         }
         // Without a section that says it.
         let pin = thread.pinned && self.by_project();
         let pin = pin.then(|| crate::icons::icon(Icon::Pin, 11.0, p.muted_foreground));
+        let state = state_view(p, surface, thread.state, thread.label, self.moves());
+        // The actions come in its place.
+        let over = give_way::Over::default();
+        let state = give_way::end(state, over.clone());
         let mut content = column![
-            row![
-                pin,
-                container(title).width(Fill).clip(true),
-                state_view(p, surface, thread.state, thread.label, self.moves())
-            ]
+            row![pin, other, container(title).width(Fill).clip(true), state]
             .spacing(8)
             .align_y(Center),
-            row![container(place).width(Fill).clip(true), mark].spacing(8).align_y(Center),
+            place,
         ]
         .spacing(4);
         if let Some(detail) = thread.detail {
@@ -539,12 +578,15 @@ impl App {
         }
         let row = button(content)
             .width(Fill)
-            .padding(8)
+            .padding(if self.by_project() { [6, 8] } else { [8, 8] })
             .style(styles::list_item(p, surface, active))
             .on_press(Message::Open(id));
-        self.with_actions(row, actions)
+        self.with_icons(give_way::row(row, over), actions)
     }
 }
+
+/// The id of an action over a row, its icon, its name and what it does.
+pub(crate) type IconAction = (&'static str, Icon, &'static str, Message);
 
 /// The icon and the color of a state; `Idle` has none: it shows a time.
 pub fn state_mark(p: &theme::Palette, state: State) -> Option<(Icon, iced::Color)> {

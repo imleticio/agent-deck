@@ -12,7 +12,12 @@ use iced::Size;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::widget::text_editor::{Binding, KeyPress, Status};
 use iced::futures::StreamExt;
-use talo_app::organize::{Event, MOVE_TO_ACTIVE, PIN, SETTLE, UNDO, UNPIN};
+use iced_test::selector::id;
+use talo_app::by_project::SETTLE_ALL_HERE;
+use talo_app::popover::Key as Press;
+use talo_app::thread_menu::{Event as Menu, SETTLE_OPEN};
+use talo_app::sidebar::{PIN_ROW, SETTLE_ROW, UNPIN_ROW};
+use talo_app::organize::{Event, MOVE_TO_ACTIVE, UNDO};
 use talo_app::sidebar::ThreadRow;
 use talo_app::{App, Message, composer_binding, load_sidebar, shortcut};
 use talo_core::Core;
@@ -130,7 +135,7 @@ async fn ca1_ca2_the_issues_example() {
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("Active 2").is_some());
     // The first row is the login one.
-    window.press(SETTLE).await;
+    window.press(id(SETTLE_ROW)).await;
     assert!(window.visible("Active 1").is_some());
     assert!(window.visible("Settled 1").is_some());
     assert_eq!(
@@ -323,8 +328,8 @@ async fn ca3_what_works_or_waits_for_me_cannot_be_settled() {
         }
         let mut window = Window::open(app, SIZE).await;
         let before = list(&window.app);
-        assert!(window.visible(SETTLE).is_none(), "{before:?}");
-        assert!(window.visible(PIN).is_some());
+        assert!(window.visible(id(SETTLE_ROW)).is_none(), "{before:?}");
+        assert!(window.visible(id(PIN_ROW)).is_some());
         window.key(settle_key()).await;
         window
             .send(Message::Organize(Event::Settle(ids[0].clone())))
@@ -394,7 +399,7 @@ async fn ca4_an_agent_that_asks_puts_it_back() {
 async fn ca4_move_to_active_puts_it_back() {
     let (dir, app, _ids) = chats(&["A"]).await;
     let mut window = Window::open(app, SIZE).await;
-    window.press(SETTLE).await;
+    window.press(id(SETTLE_ROW)).await;
     // `Active 0` is not there.
     assert!(window.visible("Active 0").is_none());
     window.press("Settled 1").await;
@@ -417,7 +422,7 @@ async fn ca5_a_pinned_thread_goes_first_with_any_state_until_it_is_unpinned() {
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("Pinned 0").is_none());
     // The first row is C.
-    window.press(PIN).await;
+    window.press(id(PIN_ROW)).await;
     assert!(window.visible("Pinned 1").is_some());
     window.send(Message::Open(ids[0].clone())).await;
     window.key(pin_key()).await;
@@ -452,9 +457,9 @@ async fn ca5_a_pinned_thread_goes_first_with_any_state_until_it_is_unpinned() {
 async fn ca5_unpin_is_in_the_row_and_pinning_a_settled_thread_takes_it_out() {
     let (_dir, app, ids) = chats(&["A"]).await;
     let mut window = Window::open(app, SIZE).await;
-    window.press(PIN).await;
-    assert!(window.visible(PIN).is_none());
-    window.press(UNPIN).await;
+    window.press(id(PIN_ROW)).await;
+    assert!(window.visible(id(PIN_ROW)).is_none());
+    window.press(id(UNPIN_ROW)).await;
     assert_eq!(list(&window.app), ["Active: A | now"]);
     window.send(Message::Open(ids[0].clone())).await;
     window.key(settle_key()).await;
@@ -490,4 +495,66 @@ async fn ca5_what_cannot_be_stored_says_so_and_stays_until_the_app_closes() {
     assert_eq!(list(&app), ["Pinned: A | now"]);
     assert_eq!(app.sidebar_error(), Some(talo_app::background::NOT_SAVED));
     assert!(!app.is_busy());
+}
+
+/// What ended goes away at once, by project; what somebody has to look at stays.
+#[tokio::test]
+async fn s20_settle_all_puts_away_what_ended_and_can_be_undone() {
+    let (dir, mut app, ids) = chats(&["A", "B", "C", "Failed", "Pinned", "Open"]).await;
+    act(&mut app, Event::Pin(ids[4].clone())).await;
+    open(&mut app, &ids[3]).await;
+    drop(start(&mut app, "go"));
+    open(&mut app, &ids[5]).await;
+    let failed = Message::Finished { conversation_id: ids[3].clone(), error: Some("no".into()) };
+    let _ = app.update(failed);
+    let before = list(&app);
+    let mut window = Window::open(app, SIZE).await;
+    window.press(id(SETTLE_ALL_HERE)).await;
+    let mut settled: Vec<_> = window.app.threads().settled.iter().map(|row| row.conversation.title.clone()).collect();
+    settled.sort();
+    assert_eq!(settled, ["A", "B", "C"]);
+    assert_eq!(window.app.settled_notice().as_deref(), Some("Settled 3 threads"));
+    assert!(window.visible(id(SETTLE_ALL_HERE)).is_none(), "nothing else ended");
+    for id in &ids[..3] {
+        assert!(stored(&dir, id).await.settled_at.is_some());
+    }
+    window.press(UNDO).await;
+    assert_eq!(list(&window.app), before);
+    assert_eq!(stored(&dir, &ids[0]).await.settled_at, None);
+}
+
+#[tokio::test]
+async fn s20_the_open_thread_is_settled_and_put_back_from_the_bar() {
+    let (_dir, app, ids) = chats(&["A"]).await;
+    let mut window = Window::open(app, SIZE).await;
+    assert!(window.visible(id(SETTLE_OPEN)).is_none(), "a new one has nothing to settle");
+    window.send(Message::Open(ids[0].clone())).await;
+    window.press(id(SETTLE_OPEN)).await;
+    assert_eq!(list(&window.app), ["Settled: A | now"]);
+    window.press(id(SETTLE_OPEN)).await;
+    assert_eq!(list(&window.app), ["Active: A | now"]);
+    window.pick("Pin").await;
+    assert_eq!(list(&window.app), ["Pinned: A | now"]);
+    window.pick("Unpin").await;
+    assert_eq!(list(&window.app), ["Active: A | now"]);
+}
+
+#[tokio::test]
+async fn s20_the_menu_goes_with_the_keyboard_and_closes_with_its_thread() {
+    let (_dir, app, ids) = chats(&["A", "B"]).await;
+    let mut window = Window::open(app, SIZE).await;
+    window.send(Message::Open(ids[0].clone())).await;
+    let menu = |event| Message::ThreadMenu(event);
+    window.send(menu(Menu::Toggle)).await;
+    assert!(window.visible("Rename").is_some());
+    window.send(menu(Menu::Key(Press::Escape))).await;
+    assert!(window.visible("Rename").is_none());
+    window.send(menu(Menu::Toggle)).await;
+    window.send(Message::Open(ids[1].clone())).await;
+    assert!(window.visible("Rename").is_none());
+    window.send(menu(Menu::Toggle)).await;
+    // From the first to the last one.
+    window.send(menu(Menu::Key(Press::Up))).await;
+    window.send(menu(Menu::Key(Press::Enter))).await;
+    assert!(window.app.delete_question().is_some());
 }

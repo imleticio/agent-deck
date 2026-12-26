@@ -56,12 +56,69 @@ pub struct Change {
     pub into: usize,
 }
 
+/// Some text by its lines, and which of them end in `\r\n`; the last one has no end. As one text, a `\r`
+/// alone before a `\n` would be another thing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Piece {
+    lines: Vec<String>,
+    returns: Vec<bool>,
+}
+
+impl Piece {
+    fn new(text: &str) -> Self {
+        let (lines, returns) = split(text);
+        Self { lines, returns }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lines.len() == 1 && self.lines[0].is_empty()
+    }
+
+    fn last(&self) -> &str {
+        self.lines.last().map_or("", String::as_str)
+    }
+
+    /// Whether a word can begin after it.
+    fn ends_in_space(&self) -> bool {
+        if self.last().is_empty() { self.lines.len() > 1 } else { self.last().ends_with(char::is_whitespace) }
+    }
+
+    /// Where it ends, when it begins at `at`.
+    fn end(&self, at: Place) -> Place {
+        let lines = self.lines.len() - 1;
+        Place { line: at.line + lines, byte: self.last().len() + if lines == 0 { at.byte } else { 0 } }
+    }
+
+    /// With `next` after it.
+    fn join(&mut self, next: Piece) {
+        let last = self.lines.pop().unwrap_or_default();
+        self.returns.pop();
+        let first = self.lines.len();
+        self.lines.extend(next.lines);
+        self.returns.extend(next.returns);
+        self.lines[first].insert_str(0, &last);
+    }
+
+    fn text(&self) -> String {
+        let mut text = String::with_capacity(self.lines.iter().map(|line| line.len() + 2).sum());
+        for (index, line) in self.lines.iter().enumerate() {
+            if index > 0 {
+                text.push_str(if self.returns[index - 1] { "\r\n" } else { "\n" });
+            }
+            text.push_str(line);
+        }
+        text
+    }
+}
+
 /// Something done: at `at`, `out` became `into`.
 #[derive(Debug, Clone)]
 struct Step {
     at: Place,
-    out: String,
-    into: String,
+    out: Piece,
+    into: Piece,
+    /// Whether the file began with its mark, before and after.
+    marks: (bool, bool),
     /// What was selected before.
     before: (Place, Place),
     /// Letter by letter: the next one goes with it.
@@ -188,7 +245,7 @@ impl Code {
 
     pub fn copied(&self) -> Option<String> {
         let (from, to) = self.selected()?;
-        Some(self.slice(from, to))
+        Some(self.slice(from, to).text())
     }
 
     fn end(&self) -> Place {
@@ -208,30 +265,22 @@ impl Code {
     }
 
     /// The text between two places, with the ends of its lines as they are.
-    fn slice(&self, from: Place, to: Place) -> String {
-        if from.line == to.line {
-            return self.lines[from.line][from.byte..to.byte].to_owned();
-        }
-        let mut text = String::new();
-        for line in from.line..=to.line {
+    fn slice(&self, from: Place, to: Place) -> Piece {
+        let piece = |line: usize| {
             let start = if line == from.line { from.byte } else { 0 };
             let end = if line == to.line { to.byte } else { self.lines[line].len() };
-            text.push_str(&self.lines[line][start..end]);
-            if line < to.line {
-                text.push_str(if self.returns[line] { "\r\n" } else { "\n" });
-            }
-        }
-        text
+            self.lines[line][start..end].to_owned()
+        };
+        let mut returns = self.returns[from.line..=to.line].to_vec();
+        returns[to.line - from.line] = false;
+        Piece { lines: (from.line..=to.line).map(piece).collect(), returns }
     }
 
-    /// Puts `text` in the place of what is between two places; where it ends.
-    fn splice(&mut self, from: Place, to: Place, text: &str) -> (Place, Change) {
-        let (mut lines, mut returns) = split(text);
+    /// Puts `piece` in the place of what is between two places; where it ends.
+    fn splice(&mut self, from: Place, to: Place, piece: &Piece) -> (Place, Change) {
+        let end = piece.end(from);
+        let Piece { mut lines, mut returns } = piece.clone();
         let last = lines.len() - 1;
-        let end = Place {
-            line: from.line + last,
-            byte: lines[last].len() + if last == 0 { from.byte } else { 0 },
-        };
         lines[0].insert_str(0, &self.lines[from.line][..from.byte]);
         lines[last].push_str(&self.lines[to.line][to.byte..]);
         returns[last] = self.returns[to.line];
@@ -241,43 +290,48 @@ impl Code {
         (end, Change { line: from.line, out: to.line - from.line, into: last })
     }
 
-    fn place_after(at: Place, text: &str) -> Place {
-        match text.rfind('\n') {
-            Some(last) => {
-                Place { line: at.line + text.matches('\n').count(), byte: text.len() - last - 1 }
-            }
-            None => Place { byte: at.byte + text.len(), ..at },
-        }
-    }
-
     /// Changes the text in a way that can be undone.
     fn replace(&mut self, from: Place, to: Place, text: &str, typed: bool) -> Option<Change> {
+        self.put_piece(from, to, Piece::new(text), typed, self.mark)
+    }
+
+    /// The same, with or without the mark at the start of the file.
+    fn put_piece(
+        &mut self,
+        from: Place,
+        to: Place,
+        piece: Piece,
+        typed: bool,
+        mark: bool,
+    ) -> Option<Change> {
         let out = self.slice(from, to);
-        if out == text {
+        if out == piece && mark == self.mark {
             return None;
         }
+        let marks = (std::mem::replace(&mut self.mark, mark), mark);
         let before = (self.anchor, self.caret);
-        let (end, change) = self.splice(from, to, text);
+        let (end, change) = self.splice(from, to, &piece);
         (self.anchor, self.caret) = (end, end);
         self.redo.clear();
         let goes_on = |step: &Step| {
             typed && step.typed && !self.apart
                 // The words are undone one by one.
-                && !(text.starts_with(char::is_whitespace) && !step.into.ends_with(char::is_whitespace))
+                && !(piece.lines[0].starts_with(char::is_whitespace) && !step.into.ends_in_space())
         };
         match self.undo.last_mut().filter(|step| goes_on(step)) {
-            Some(step) if out.is_empty() && Self::place_after(step.at, &step.into) == from => {
-                step.into.push_str(text);
+            Some(step) if out.is_empty() && step.into.end(step.at) == from => {
+                step.into.join(piece);
             }
-            Some(step) if text.is_empty() && step.into.is_empty() && to == step.at => {
-                step.out.insert_str(0, &out);
+            Some(step) if piece.is_empty() && step.into.is_empty() && to == step.at => {
+                let after = std::mem::replace(&mut step.out, out);
+                step.out.join(after);
                 step.at = from;
             }
             _ => {
                 if self.undo.len() == STEPS {
                     self.undo.remove(0);
                 }
-                self.undo.push(Step { at: from, out, into: text.to_owned(), before, typed });
+                self.undo.push(Step { at: from, out, into: piece, marks, before, typed });
             }
         }
         self.apart = false;
@@ -288,7 +342,13 @@ impl Code {
     pub fn put(&mut self, raw: &str) -> Option<Change> {
         let caret = self.caret;
         let text = raw.strip_prefix(MARK).unwrap_or(raw);
-        let change = self.replace(Place::default(), self.end(), text, false);
+        let change = self.put_piece(
+            Place::default(),
+            self.end(),
+            Piece::new(text),
+            false,
+            raw.starts_with(MARK),
+        );
         self.caret = self.fit(caret);
         self.anchor = self.caret;
         change
@@ -296,7 +356,8 @@ impl Code {
 
     fn undo(&mut self) -> Option<Change> {
         let step = self.undo.pop()?;
-        let end = Self::place_after(step.at, &step.into);
+        self.mark = step.marks.0;
+        let end = step.into.end(step.at);
         let (_, change) = self.splice(step.at, end, &step.out);
         (self.anchor, self.caret) = step.before;
         self.redo.push(step);
@@ -306,7 +367,8 @@ impl Code {
 
     fn redo(&mut self) -> Option<Change> {
         let step = self.redo.pop()?;
-        let end = Self::place_after(step.at, &step.out);
+        self.mark = step.marks.1;
+        let end = step.out.end(step.at);
         let (end, change) = self.splice(step.at, end, &step.into);
         (self.anchor, self.caret) = (end, end);
         self.undo.push(step);
@@ -414,20 +476,18 @@ impl Code {
             -(spaces.min(if step == "\t" { 4 } else { step.len() }) as isize)
         };
         let by: Vec<isize> = self.lines[from.line..=last].iter().map(|line| moved(line)).collect();
-        let mut text = String::new();
-        for (line, by) in (from.line..=last).zip(&by) {
-            if *by > 0 {
-                text.push_str(&step);
-            }
-            text.push_str(&self.lines[line][by.min(&0).unsigned_abs()..]);
-            if line < last {
-                text.push_str(if self.returns[line] { "\r\n" } else { "\n" });
-            }
-        }
         let (anchor, caret) = (self.anchor, self.caret);
         let start = Place { line: from.line, byte: 0 };
         let end = Place { line: last, byte: self.lines[last].len() };
-        let change = self.replace(start, end, &text, false);
+        let mut piece = self.slice(start, end);
+        for (line, by) in piece.lines.iter_mut().zip(&by) {
+            if *by > 0 {
+                line.insert_str(0, &step);
+            } else {
+                line.drain(..by.unsigned_abs());
+            }
+        }
+        let change = self.put_piece(start, end, piece, false, self.mark);
         let place = |it: Place| match by.get(it.line - from.line) {
             Some(by) if it.byte > 0 => Place { byte: it.byte.saturating_add_signed(*by), ..it },
             _ => it,
@@ -667,5 +727,62 @@ mod tests {
         assert_eq!(code.put("a\nx"), None);
         code.edit(Edit::Undo);
         assert_eq!((code.raw().as_str(), code.caret()), ("a\nb\nc", at(2, 1)));
+    }
+
+    /// A `\r` alone is a letter: what comes after it does not make it the end of a line.
+    #[test]
+    fn s18_a_lone_return_stays_as_it_is() {
+        let mut code = Code::new("a\rb");
+        for edit in [go(0, 2), Edit::Enter, Edit::All, insert("x"), Edit::Undo, Edit::Undo] {
+            code.edit(edit);
+        }
+        assert_eq!(code.raw(), "a\rb");
+        code.edit(Edit::Redo);
+        assert_eq!((code.raw().as_str(), code.lines().len()), ("a\r\nb", 2));
+
+        // Any changes, all undone and done again.
+        let mut seed = 7_usize;
+        let mut any = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % below
+        };
+        for text in ["a\rb", "\r\r\n\r", "a\r\nb\rc\n", "\u{feff}\ré\n\n"] {
+            for _ in 0..300 {
+                let mut code = Code::new(text);
+                for _ in 0..12 {
+                    let place = at(any(4), any(4));
+                    code.edit(Edit::To { place, selects: any(2) == 0 });
+                    code.edit(match any(8) {
+                        0 => Edit::Enter,
+                        1 => insert("x\ny"),
+                        2 => Edit::Backspace(Reach::Letter),
+                        3 => Edit::Delete(Reach::Letter),
+                        4 => Edit::Indent,
+                        5 => Edit::Undo,
+                        6 => Edit::Redo,
+                        _ => insert("z"),
+                    });
+                }
+                while code.edit(Edit::Redo).is_some() {}
+                let last = code.raw();
+                while code.edit(Edit::Undo).is_some() {}
+                assert_eq!(code.raw(), text);
+                while code.edit(Edit::Redo).is_some() {}
+                assert_eq!(code.raw(), last);
+            }
+        }
+    }
+
+    #[test]
+    fn s18_the_mark_at_the_start_is_that_of_the_text_that_is_put() {
+        for (old, new) in [("a", "\u{feff}a"), ("\u{feff}a\n", "b"), ("\u{feff}a", "a")] {
+            let mut code = Code::new(old);
+            assert!(code.put(new).is_some());
+            assert_eq!(code.raw(), new);
+            code.edit(Edit::Undo);
+            assert_eq!(code.raw(), old);
+            code.edit(Edit::Redo);
+            assert_eq!(code.raw(), new);
+        }
     }
 }

@@ -9,6 +9,8 @@ use common::window::Window;
 use iced::Size;
 use iced::futures::StreamExt;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
+use iced_test::selector::id;
+use talo_app::thread_menu::MORE;
 use talo_app::delete_dialog::{BLOCKED, CANCEL, DELETE, Event, TERMINAL, body, title};
 use talo_app::{App, Message, load_sidebar, organize, rename};
 use talo_core::Core;
@@ -114,7 +116,7 @@ async fn ca7_only_the_delete_button_deletes_and_a_new_thread_opens() {
     assert_eq!(stored_messages(&dir), 4);
     type_text(&mut app, "not sent");
     let mut window = Window::open(app, SIZE).await;
-    window.press(DELETE).await;
+    window.pick(DELETE).await;
     assert_eq!(window.app.delete_question().as_deref(), Some(QUESTION));
     assert!(window.visible(QUESTION).is_some());
     assert!(window.visible(body("Claude").as_str()).is_some());
@@ -153,7 +155,7 @@ async fn ca7_only_the_delete_button_deletes_and_a_new_thread_opens() {
     assert_eq!(window.app.selected(), None);
     assert!(window.app.draft().is_some());
     assert_eq!(window.app.composer_text().trim_end(), "");
-    assert!(window.visible(DELETE).is_none(), "a draft has nothing to delete");
+    assert!(window.visible(id(MORE)).is_none(), "a draft has nothing to delete");
     assert!(!window.app.is_busy());
     assert_eq!(stored_messages(&dir), 2);
 
@@ -190,7 +192,7 @@ async fn ca8_delete_is_disabled_while_the_agent_works_or_waits() {
         }
         assert!(!app.can_delete());
         let mut window = Window::open(app, SIZE).await;
-        window.press(DELETE).await;
+        window.pick(DELETE).await;
         ask(&mut window).await;
         assert_eq!(window.app.delete_question(), None);
         assert_eq!(titles(&window.app), ["A"]);

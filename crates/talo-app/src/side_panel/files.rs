@@ -28,6 +28,7 @@ use self::widgets::{arrival, focus_if_free, keys};
 use super::{At, TabId};
 use crate::code_view::LINE;
 use crate::field_keys::field_keys;
+use crate::file_icons::file_icon;
 use crate::icons::{Icon, icon};
 use crate::split::{Widths, split};
 use crate::{App, Message, medium, motion, off_thread, styles, theme};
@@ -58,6 +59,8 @@ pub const DISCARD: &str = "Discard";
 pub const CHANGED: &str = "This file changed on disk";
 pub const RELOAD: &str = "Reload";
 pub const OVERWRITE: &str = "Overwrite";
+/// Over the files with changes that are not saved and that are not in the folder.
+pub const ONLY_HERE: &str = "Not saved, and no longer in the folder";
 const LOADING: &str = "Reading the files";
 
 /// Over this width of the panel, the tree and the file are side by side.
@@ -91,6 +94,8 @@ pub enum Event {
     Ready(TabId),
     Search(TabId, String),
     Found { tab: TabId, request: u64, search: Search },
+    /// Opens a file that is only here.
+    Open(TabId, String),
     /// A click on a line, by its place among those that are out.
     Press(TabId, usize),
     Key(TabId, Key),
@@ -724,6 +729,7 @@ impl App {
                 }
             }
             Event::Retry(tab) => return self.files_reload(tab),
+            Event::Open(tab, path) => return self.files_open(tab, path),
             Event::Ready(tab) => {
                 let is_free = !self.has_dialog() && !self.terminal_focused();
                 let wants = self.files_of(tab).is_some_and(|it| std::mem::take(&mut it.wants));
@@ -1288,7 +1294,11 @@ impl App {
         let moves = self.moves() && !self.side.is_dragged() && (folder.moves || self.side.moves);
         let (scene, view) = match (&folder.path, &folder.failed) {
             (None, _) => (0, self.files_note(NO_REPOSITORY, None)),
-            (_, Some(failure)) => (1, self.files_note(&failure.message, Some(tab))),
+            // What is not saved is seen even so.
+            (_, Some(failure)) if !(folder.shown && folder.viewer.as_ref().is_some_and(|it| it.unsaved)) => {
+                let note = self.files_note(&failure.message, Some(tab));
+                (1, column![self.files_only_here(tab, folder, moves), note].into())
+            }
             _ => (2, self.files_sides(tab, folder, moves)),
         };
         arrival(view, (tab, scene), p.background, moves)
@@ -1376,7 +1386,41 @@ impl App {
         });
         let list = arrival(list, (tab, scene), p.background, moves);
         let list = container(list).width(Fill).height(Fill);
-        column![container(field).padding(Padding::from([8, 8])), list, cut].into()
+        let only_here = self.files_only_here(tab, folder, moves);
+        column![container(field).padding(Padding::from([8, 8])), only_here, list, cut].into()
+    }
+
+    /// The files with changes that are not saved and that the tree does not have: this is the way to them.
+    fn files_only_here<'a>(&'a self, tab: TabId, folder: &'a Folder, moves: bool) -> Element<'a, Message> {
+        let p = self.palette;
+        let files = folder.files.as_ref().filter(|_| folder.failed.is_none());
+        let is_there = |path: &str| match files {
+            Some(files) => files.place(path).is_some(),
+            None => folder.failed.is_none(),
+        };
+        let lost: Vec<_> = self
+            .side
+            .files
+            .viewers()
+            .filter(|(place, viewer)| {
+                viewer.unsaved && folder.path.as_deref() == Some(*place) && !is_there(&viewer.path)
+            })
+            .map(|(_, viewer)| {
+                let path = text(&viewer.path).size(13).wrapping(text::Wrapping::None);
+                let line = row![file_icon(name_of(&viewer.path), 16.0, p), path].spacing(6);
+                button(line.align_y(Center))
+                    .width(Fill)
+                    .padding([5, 8])
+                    .clip(true)
+                    .style(styles::ghost(p))
+                    .on_press(message(Event::Open(tab, viewer.path.clone())))
+                    .into()
+            })
+            .collect();
+        let is_open = !lost.is_empty();
+        let title = container(text(ONLY_HERE).size(11).color(p.approval)).padding([4, 8]);
+        let lost = column![title, column(lost)].padding(Padding::from([0, 8]).bottom(8));
+        motion::unfold(lost, is_open, moves)
     }
 
     fn files_lines<'a>(

@@ -21,15 +21,15 @@ const SURFACE: f32 = 0.35;
 
 /// How it is there.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Look {
-    pub(super) open: bool,
+pub(crate) struct Look {
+    pub(crate) open: bool,
     /// Otherwise it is neither drawn nor pressed, and comes back as it was, without moving.
-    pub(super) there: bool,
+    pub(crate) there: bool,
     /// It also comes out if it is new.
-    pub(super) enters: bool,
-    pub(super) moves: bool,
+    pub(crate) enters: bool,
+    pub(crate) moves: bool,
     /// How far from its right end it comes out of; `None`: of its left end.
-    pub(super) from_right: Option<f32>,
+    pub(crate) from_right: Option<f32>,
 }
 
 struct Reveal<'a, Message> {
@@ -44,7 +44,7 @@ struct Shown {
 }
 
 /// `content` on `style`, whose background is a color.
-pub(super) fn reveal<'a, Message: 'a>(
+pub(crate) fn reveal<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     style: container::Style,
     look: Look,

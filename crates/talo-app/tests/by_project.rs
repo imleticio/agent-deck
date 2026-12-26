@@ -1182,7 +1182,7 @@ async fn the_pinned_the_settled_and_the_filter_are_there_by_project() {
     send(&mut app, Message::Organize(Organize::Pin(login))).await;
     assert_eq!(tree(&app)[2], "  fix-login ● 3: Fix login, Refactor auth");
     assert!(app.tree()[0].groups[1].threads[0].pinned);
-    assert!(shows(&app, "Unpin"));
+    assert!(Simulator::new(app.view()).find(iced_test::selector::id(talo_app::sidebar::UNPIN_ROW)).is_ok());
     send(&mut app, Message::Organize(Organize::Settle(auth.clone()))).await;
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("Refactor auth").is_none());
@@ -1199,4 +1199,15 @@ async fn the_pinned_the_settled_and_the_filter_are_there_by_project() {
     let pick = projects::Pick::Project(ids[1].clone());
     send(&mut app, Message::Projects(projects::Event::Pick(pick))).await;
     assert_eq!(tree(&app), ["web", "  main: Pricing"]);
+}
+
+/// What a thread is under already says where it is.
+#[tokio::test]
+async fn s20_a_thread_is_one_line_by_project() {
+    let (_place, app, _ids) = example().await;
+    let place = app.threads().active[0].place.clone();
+    let mut window = Window::open(app, SIZE).await;
+    assert!(window.visible(place.as_str()).is_none(), "{place}");
+    let [auth, login] = ["Refactor auth", "Fix login"].map(|title| window.visible(title).unwrap().y);
+    assert!((auth - login).abs() < 34.0, "{auth} {login}");
 }

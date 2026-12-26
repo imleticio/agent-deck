@@ -9,6 +9,8 @@ use crate::field_keys::is_not_its_own;
 
 /// Between the control and its menu.
 const GAP: f32 = 6.0;
+/// Between a menu that would not fit after its control and the side of the window.
+const SIDE: f32 = 8.0;
 
 /// What the keyboard does to an open menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,7 +209,7 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Menu<'_, '_, Messag
         } else {
             end
         };
-        let x = self.control.x.min(window.width - size.width).max(0.0);
+        let x = self.control.x.min(window.width - size.width - SIDE).max(0.0);
         menu.move_to(Point::new(x, y))
     }
 

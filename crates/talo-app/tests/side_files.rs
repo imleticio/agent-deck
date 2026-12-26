@@ -35,7 +35,8 @@ fn env() -> &'static Path {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: set once, before any test of this binary starts a Core.
         unsafe {
-            std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.path().display()));
+            let claude = common::claude::fake().display();
+            std::env::set_var("PATH", format!("{}:{claude}:/usr/bin:/bin", bin.path().display()));
             std::env::set_var("HOME", "/var/empty");
         }
         bin
@@ -686,6 +687,59 @@ async fn s18_the_app_closes_without_the_changes_if_it_is_told_to() {
     place.window.press(close_dialog::DISCARD).await;
     assert!(place.window.app.exiting());
     assert_eq!(place.on_disk("b2.txt"), "two");
+}
+
+/// `Close Without Saving` was for that time: the app stayed open, with an agent that failed meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_the_app_asks_again_after_it_stayed_open() {
+    let mut place = place(&FILES).await;
+    place.files().await;
+    place.edit("b2.txt", "two").await;
+    place.window.write("1").await;
+    let run = common::claude::start(&mut place.window.app, "muere");
+    place.window.send(Message::QuitRequested).await;
+    place.window.press(close_dialog::DISCARD).await;
+    assert!(!place.window.app.exiting(), "the agent works");
+    place.window.finish(run).await;
+    assert_eq!(place.window.app.composer_text().trim(), "muere");
+    place.window.send(Message::QuitRequested).await;
+    assert!(!place.window.app.exiting());
+    assert!(place.window.visible(close_dialog::unsaved_title(&["b2.txt"])).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s18_what_is_not_saved_of_a_file_that_is_gone_can_be_opened() {
+    let mut place = place(&FILES).await;
+    place.files().await;
+    place.edit("b2.txt", "two").await;
+    place.window.write("1").await;
+    place.rest().await;
+    place.tool("file-back").await;
+    assert!(place.window.visible(files::ONLY_HERE).is_none());
+    place.press("b10.txt").await;
+    fs::remove_file(place.repo.path().join("b2.txt")).unwrap();
+    place.window.send(Message::QuitRequested).await;
+    place.press(close_dialog::SAVE).await;
+    assert!(!place.window.app.exiting());
+    place.window.send(Message::WindowFocused(true)).await;
+    place.rest().await;
+    place.tool("file-back").await;
+    assert!(place.window.visible(files::ONLY_HERE).is_some());
+    place.press("b2.txt").await;
+    assert!(place.unsaved() && place.window.visible("1two").is_some());
+    assert!(place.window.visible(files::GONE).is_some());
+
+    // Also when the whole folder is gone, open or not.
+    let (repo, away) = (place.repo.path().to_owned(), place.repo.path().with_extension("away"));
+    fs::rename(&repo, &away).unwrap();
+    place.window.send(Message::WindowFocused(true)).await;
+    place.rest().await;
+    assert!(place.window.visible("1two").is_some());
+    place.tool("file-back").await;
+    assert!(place.window.visible("The repository folder is no longer available.").is_some());
+    place.press("b2.txt").await;
+    assert!(place.unsaved() && place.window.visible("1two").is_some());
+    fs::rename(&away, &repo).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

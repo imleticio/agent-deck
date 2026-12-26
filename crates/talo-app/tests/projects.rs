@@ -14,7 +14,8 @@ use common::window::Window;
 use iced::futures::StreamExt;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::{Point, Size, mouse};
-use talo_app::projects::{Control, Event, Pick, already_added, missing_folders, not_a_repository};
+use iced_test::selector::id;
+use talo_app::projects::{CHOOSE_FOLDER_HERE, Control, Event, Pick, REMOVE_HERE, already_added, missing_folders, not_a_repository};
 use talo_app::{App, Message, repository_label, shortcut};
 use talo_core::Core;
 use talo_core::models::Conversation;
@@ -275,7 +276,7 @@ async fn ca4_an_old_project_says_so_until_a_folder_is_chosen() {
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("My API").is_some());
     assert!(window.visible("No folder").is_some());
-    assert!(window.visible("Choose folder…").is_some());
+    assert!(window.visible(id(CHOOSE_FOLDER_HERE)).is_some());
     let mut app = window.app;
     assert_eq!(
         app.update(Message::Projects(Event::ChooseFolder(old.clone())))
@@ -304,7 +305,7 @@ async fn ca4_an_old_project_says_so_until_a_folder_is_chosen() {
     assert_eq!(listed(&app), ["My API: Old one, Fix login", "-: "]);
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("No folder").is_none());
-    assert!(window.visible("Choose folder…").is_none());
+    assert!(window.visible(id(CHOOSE_FOLDER_HERE)).is_none());
 }
 
 #[tokio::test]
@@ -606,7 +607,7 @@ async fn ca8_a_folder_that_is_gone_and_comes_back() {
     assert_eq!(app.selected_project(), None);
     let mut window = Window::open(app, SIZE).await;
     assert!(window.visible("Folder not found").is_some());
-    assert!(window.visible("Remove project").is_some());
+    assert!(window.visible(id(REMOVE_HERE)).is_some());
     window.press("Choose project").await;
     assert_eq!(
         window.app.project_options(),

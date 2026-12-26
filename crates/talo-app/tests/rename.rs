@@ -8,6 +8,8 @@ use common::window::Window;
 use iced::Size;
 use iced::futures::StreamExt;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
+use iced_test::selector::id;
+use talo_app::thread_menu::MORE;
 use talo_app::rename::{EMPTY, Event, RENAME};
 use talo_app::{App, Message, load_sidebar};
 use talo_core::Core;
@@ -68,7 +70,7 @@ async fn edit(window: &mut Window, text: &str) {
 async fn ca6_enter_saves_the_title_trimmed_without_moving_the_thread() {
     let (dir, mut window, ids) = window(&["Fix it", "Other"]).await;
     assert_eq!(titles(&window.app), ["Other", "Fix it"]);
-    window.press(RENAME).await;
+    window.pick(RENAME).await;
     assert_eq!(window.app.title_field(), Some("Fix it"));
     // The field has the keyboard and all of the title selected.
     for key in [" ", "L", "o", "g", "i", "n", " "] {
@@ -91,7 +93,7 @@ async fn ca6_enter_saves_the_title_trimmed_without_moving_the_thread() {
 #[tokio::test]
 async fn ca6_an_empty_title_says_so_and_is_not_saved() {
     let (_dir, mut window, _ids) = window(&["Fix it"]).await;
-    window.press(RENAME).await;
+    window.pick(RENAME).await;
     for nothing in ["   ", ""] {
         edit(&mut window, nothing).await;
         assert_eq!(window.app.title_error(), None);
@@ -117,7 +119,7 @@ async fn ca6_esc_keeps_the_title_and_does_not_stop_the_agent_which_can_go_on_mea
     for message in pull_until(&mut sending, |text| text.contains("Delta")).await {
         let _ = window.app.update(message);
     }
-    window.press(RENAME).await;
+    window.pick(RENAME).await;
     edit(&mut window, "Nope").await;
     // The field takes it.
     window.key(esc()).await;
@@ -130,7 +132,7 @@ async fn ca6_esc_keeps_the_title_and_does_not_stop_the_agent_which_can_go_on_mea
     assert_eq!(window.app.title_field(), None);
     assert!(window.app.is_running());
 
-    window.press(RENAME).await;
+    window.pick(RENAME).await;
     edit(&mut window, "Login redirect").await;
     window.key(enter()).await;
     assert_eq!(titles(&window.app), ["Login redirect"]);
@@ -153,7 +155,7 @@ async fn ca6_opening_something_else_leaves_the_title_as_it_was() {
         Message::OpenSettings,
     ] {
         window.send(Message::Open(ids[0].clone())).await;
-        window.press(RENAME).await;
+        window.pick(RENAME).await;
         edit(&mut window, "Nope").await;
         window.send(leave).await;
         assert_eq!(window.app.title_field(), None);
@@ -162,9 +164,9 @@ async fn ca6_opening_something_else_leaves_the_title_as_it_was() {
         assert_eq!(titles, ["A", "B"]);
     }
     // Neither a draft nor Settings have a thread to rename.
-    assert!(window.visible(RENAME).is_none());
+    assert!(window.visible(id(MORE)).is_none());
     window.send(Message::NewConversation).await;
-    assert!(window.visible(RENAME).is_none());
+    assert!(window.visible(id(MORE)).is_none());
 }
 
 #[tokio::test]
@@ -177,7 +179,7 @@ async fn ca6_an_error_shows_and_the_title_stays() {
              BEGIN SELECT RAISE(FAIL, 'no'); END;",
         )
         .unwrap();
-    window.press(RENAME).await;
+    window.pick(RENAME).await;
     edit(&mut window, "B").await;
     window.key(enter()).await;
     let error = window.app.title_error().expect("it says why");
@@ -226,7 +228,7 @@ fn command(letter: &str, code: key::Code, modifiers: Modifiers) -> keyboard::Eve
 #[tokio::test]
 async fn ca6_the_shortcuts_work_in_the_field_and_write_nothing() {
     let (_dir, mut window, _ids) = window(&["A"]).await;
-    window.press(RENAME).await;
+    window.pick(RENAME).await;
     let both = Modifiers::COMMAND | Modifiers::SHIFT;
     for (letter, code, modifiers) in [
         ("b", key::Code::KeyB, Modifiers::COMMAND),
@@ -255,7 +257,7 @@ async fn ca6_holding_esc_does_not_stop_the_agent() {
     for message in pull_until(&mut sending, |text| text.contains("Delta")).await {
         let _ = window.app.update(message);
     }
-    window.press(RENAME).await;
+    window.pick(RENAME).await;
     window.key(esc()).await;
     assert_eq!(window.app.title_field(), None);
     let mut held = esc();

@@ -33,7 +33,7 @@ mod scripts;
 pub use menus::{Menu, Pick};
 pub use scripts::{ADD_SCRIPT, Script};
 
-use reveal::{Look, reveal};
+pub(crate) use reveal::{Look, reveal};
 
 /// In a thread that was started without a folder.
 pub const NO_REPOSITORY: &str = "This thread has no repository";

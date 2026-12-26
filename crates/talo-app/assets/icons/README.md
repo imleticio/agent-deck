@@ -47,6 +47,7 @@ latest`, the threads' states, the agent's work and Claude's mark.
 | `minus.svg` | Lucide | zooms out, or nothing in it |
 | `trash-2.svg` | Lucide | deletes something small |
 | `square-pen.svg` | Lucide | edits something small |
+| `ellipsis.svg` | Lucide | what else can be done |
 | `square.svg` | Lucide | stop (drawn filled) |
 | `branch.svg` | Talo's `src/components/ui/branch-icon.tsx` | a branch |
 | `opencode-mark.svg` | Talo's `src/features/chat/opencode-mark.tsx` (OpenCode's logo) | a chat with an OpenCode session |

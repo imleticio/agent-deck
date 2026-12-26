@@ -63,6 +63,7 @@ fn every_variant() -> Vec<Icon> {
         Icon::Minus,
         Icon::Trash,
         Icon::Edit,
+        Icon::More,
     ];
     for icon in listed {
         match icon {
@@ -122,7 +123,8 @@ fn every_variant() -> Vec<Icon> {
             | Icon::Search
             | Icon::Minus
             | Icon::Trash
-            | Icon::Edit => {}
+            | Icon::Edit
+            | Icon::More => {}
         }
     }
     listed.to_vec()

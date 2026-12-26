@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use iced::keyboard::{self, key};
-use iced::widget::{button, container, operation, row, text, text_input};
+use iced::widget::{operation, row, text, text_input};
 use iced::{Center, Element, Task};
 use talo_core::Core;
 
@@ -202,16 +202,6 @@ impl App {
             view = view.push(text(error).size(12).color(p.destructive));
         }
         Some(view.into())
-    }
-
-    /// The buttons of the open thread, at the right end of the top bar.
-    pub(crate) fn thread_actions(&self) -> Element<'_, Message> {
-        let p = self.palette;
-        let rename = button(text(RENAME).size(12))
-            .padding([4, 8])
-            .style(styles::ghost(p))
-            .on_press(Message::Rename(Event::Start));
-        container(row![rename, self.delete_button()].spacing(4)).id("thread-actions").into()
     }
 }
 
