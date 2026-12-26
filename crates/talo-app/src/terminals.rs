@@ -9,7 +9,7 @@ use std::time::Instant;
 use iced::widget::pane_grid::{self, Axis, Pane, PaneGrid};
 use iced::widget::{button, column, container, mouse_area, row, rule, space, stack, text, tooltip};
 use iced::{Center, Element, Fill, Padding, Task, border, keyboard, mouse};
-use talo_terminal::config::{self as terminal_config, Paths};
+use talo_terminal::config::{self as terminal_config, Config, Paths};
 use talo_terminal::{EventKind, SessionId, SessionOptions, TerminalSession, terminal_view};
 
 use crate::icons::{Icon, icon};
@@ -134,10 +134,6 @@ impl Panel {
         self.threads.values_mut().flat_map(|thread| thread.panes.iter_mut().map(|(_, session)| session))
     }
 
-    pub(crate) fn has_question(&self) -> bool {
-        self.question.is_some()
-    }
-
     pub(crate) fn is_dragged(&self) -> bool {
         self.drag.is_some()
     }
@@ -219,9 +215,12 @@ impl App {
         self.fit_terminals(self.panel.height)
     }
 
-    /// The program of the question before closing a terminal, while it is asked.
+    /// The program of the question before closing a terminal, while it is seen.
     pub fn close_terminal_question(&self) -> Option<&str> {
-        Some(&self.panel.question.as_ref()?.program)
+        let question = self.panel.question.as_ref()?;
+        let shown = self.screen == Screen::Chat && self.error.is_none();
+        let mut sessions = self.panel_sessions().filter(|_| shown);
+        sessions.any(|session| session.id() == question.session).then_some(&question.program)
     }
 
     fn fit_terminals(&self, height: f32) -> f32 {
@@ -245,12 +244,16 @@ impl App {
         self.panel.threads.get_mut(&id)
     }
 
+    /// The font and the colors of every terminal, read once.
+    pub(crate) fn terminal_config(&mut self) -> Config {
+        self.terminal_config
+            .get_or_insert_with(|| terminal_config::load(&Paths::from_env()))
+            .clone()
+    }
+
     /// A shell in `folder`, or in `$HOME`.
     pub(crate) fn new_session(&mut self, folder: Option<PathBuf>) -> (TerminalSession, Task<Message>) {
-        let config = self
-            .terminal_config
-            .get_or_insert_with(|| terminal_config::load(&Paths::from_env()))
-            .clone();
+        let config = self.terminal_config();
         let (session, output) = TerminalSession::spawn(SessionOptions {
             cwd: folder,
             config,
@@ -279,7 +282,7 @@ impl App {
         for session in self.sessions_mut() {
             session.set_focused(false);
         }
-        Task::none()
+        self.focus_center()
     }
 
     /// Shows the terminals of the open thread, starting one if it has none; one that ended stays so.
@@ -419,7 +422,7 @@ impl App {
             self.panel.forget(&open);
         }
         self.panel.visible = false;
-        Task::none()
+        self.focus_center()
     }
 
     fn restart_in_panel(&mut self, id: SessionId) -> Task<Message> {
@@ -541,11 +544,10 @@ impl App {
     /// What a terminal of the panel asks, over the chat too.
     pub(crate) fn terminals_dialog(&self) -> Option<Element<'_, Message>> {
         let p = self.palette;
-        let mut sessions = self.panel_sessions().filter(|_| self.screen == Screen::Chat && self.error.is_none());
-        let Some(question) = &self.panel.question else {
-            return sessions.find_map(|session| paste_dialog::view(p, session));
+        let Some(program) = self.close_terminal_question() else {
+            let panel = self.panel_sessions().filter(|_| self.screen == Screen::Chat && self.error.is_none());
+            return panel.chain(self.center_session()).find_map(|session| paste_dialog::view(p, session));
         };
-        sessions.find(|session| session.id() == question.session)?;
         let choice = |label, event| {
             button(text(label).size(13)).padding([6, 14]).on_press(Message::Terminals(event))
         };
@@ -555,7 +557,7 @@ impl App {
             choice(CLOSE, Event::ConfirmClose).style(styles::danger(p)),
         ]
         .spacing(8);
-        Some(paste_dialog::card(p, QUESTION.to_owned(), running(&question.program), buttons.into()))
+        Some(paste_dialog::card(p, QUESTION.to_owned(), running(program), buttons.into()))
     }
 }
 

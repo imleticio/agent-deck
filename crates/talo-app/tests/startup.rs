@@ -47,6 +47,8 @@ async fn folders() -> (TempDir, PathBuf, PathBuf) {
         .execute_batch(
             "DROP INDEX conversations_side_of;
              ALTER TABLE conversations DROP COLUMN side_of;
+             ALTER TABLE conversations DROP COLUMN terminal_agent;
+             ALTER TABLE conversations DROP COLUMN terminal_end;
              DROP TABLE thread_links;
              DROP TABLE project_scripts;
              ALTER TABLE conversations DROP COLUMN seen_sequence;

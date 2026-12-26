@@ -36,6 +36,7 @@ use talo_terminal::TerminalSession;
 use talo_terminal::config::Config as TerminalConfig;
 
 pub mod activity;
+pub mod agent_terminals;
 pub mod attachments;
 pub mod viewer;
 pub mod background;
@@ -281,6 +282,9 @@ pub struct Draft {
     model: Option<Option<AgentModelChoice>>,
     /// The permission level picked in it; `None`: the default one of Settings.
     permission: Option<PermissionLevel>,
+    /// The agent that runs in a terminal in the place of a chat (HU #4), and since when it is chosen.
+    terminal: Option<String>,
+    terminal_since: Option<Instant>,
 }
 
 /// A git repo as talo-core resolves it: its root and its branch (or short revision, detached).
@@ -529,6 +533,8 @@ pub enum Message {
     Details(details::Event),
     /// A result that was seen is stored (or could not be).
     SeenStored,
+    /// The threads whose agent runs in a terminal (HU #4).
+    AgentTerminal(agent_terminals::Event),
     /// No agent is left running.
     AgentsStopped,
     /// The end of some reply was not heard of in [`LAST_WORDS`]: exit without it.
@@ -665,6 +671,7 @@ pub struct App {
     panel: terminals::Panel,
     /// Terminal font and colors, loaded when the first terminal starts.
     terminal_config: Option<TerminalConfig>,
+    agent_terminals: agent_terminals::AgentTerminals,
     /// Project that receives a new conversation: that of the open conversation or of the last
     /// clicked project header, whichever happened last. `None`: no project.
     selected_project: Option<String>,
@@ -823,6 +830,7 @@ impl App {
             picking_folder: false,
             panel: terminals::Panel::default(),
             terminal_config: None,
+            agent_terminals: Default::default(),
             selected_project: None,
             notice: None,
             error: None,
@@ -1080,6 +1088,7 @@ impl App {
             Message::Attach(event) => return self.attach_event(event),
             Message::Viewer(event) => return self.viewer_event(event),
             Message::Send => return self.send(),
+            Message::AgentTerminal(event) => return self.agent_event(event),
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
             Message::Escape if self.is_viewing() => {
                 return self.viewer_event(viewer::Event::Close);
@@ -1096,7 +1105,7 @@ impl App {
             Message::Escape if self.details.has_dialog() => {
                 return self.details_event(details::Event::Script(details::Script::Cancel));
             }
-            Message::Escape if self.panel.has_question() => {
+            Message::Escape if self.close_terminal_question().is_some() => {
                 return self.terminals_event(terminals::Event::CancelClose);
             }
             Message::Escape => {
@@ -1535,11 +1544,15 @@ impl App {
                 }
                 self.close = Some(close_dialog::Step::Stopping(self.working()));
                 let core = self.core.clone();
+                let terminals = off_thread(self.agent_terminals.stop_all());
                 return Task::perform(
                     async move {
-                        if let Some(core) = core {
-                            core.agents().shutdown(STOP_LIMIT).await;
-                        }
+                        let chats = async {
+                            if let Some(core) = core {
+                                core.agents().shutdown(STOP_LIMIT).await;
+                            }
+                        };
+                        iced::futures::join!(chats, terminals);
                     },
                     |()| Message::AgentsStopped,
                 );
@@ -1566,6 +1579,7 @@ impl App {
                 }
             }
             Message::AgentsStopped => {
+                self.agent_terminals.all_stopped();
                 if let Some(close_dialog::Step::Stopping(agents)) = self.close {
                     self.close = Some(close_dialog::Step::Stopped(agents));
                 }
@@ -1653,7 +1667,8 @@ impl App {
                 let session = self.sessions_mut().find(|session| session.id() == id);
                 let task = session.map(|session| session.update(event).map(Message::Terminal));
                 self.panel.follow_focus();
-                return task.unwrap_or_else(Task::none);
+                let ended = self.follow_agent(id);
+                return Task::batch(task.into_iter().chain(ended));
             }
         }
         Task::none()
@@ -1719,7 +1734,10 @@ impl App {
 
     /// The agents at work, with the one whose thread is being created.
     fn working(&self) -> usize {
-        self.running.len() + usize::from(self.creating.is_some()) + self.side.side_chat.creating()
+        self.running.len()
+            + usize::from(self.creating.is_some())
+            + self.side.side_chat.creating()
+            + self.agent_terminals.working()
     }
 
     /// Goes on with the closing, if there is one, when an agent ended or could not begin.
@@ -1828,6 +1846,7 @@ impl App {
             || self.choices.is_storing()
             || self.projects.is_storing()
             || self.details.is_storing()
+            || self.agent_terminals.is_storing()
     }
 
     /// Exits the app (iced's `exit`), once nothing is left to write.
@@ -2044,11 +2063,8 @@ impl App {
         chat.parse_last();
         self.chat = Some(chat);
         let end = self.reading.open();
-        if self.panel.visible {
-            Task::batch([end, self.show_terminals(false)])
-        } else {
-            end
-        }
+        let terminals = if self.panel.visible { self.show_terminals(false) } else { Task::none() };
+        Task::batch([end, terminals, self.focus_center()])
     }
 
     /// A terminal that is shown has the keyboard.
@@ -2059,12 +2075,13 @@ impl App {
     /// The open conversation's terminals and the one of the side panel, those that are shown.
     fn shown_terminals(&self) -> impl Iterator<Item = &TerminalSession> {
         let side = self.side_tab().and_then(|(tab, _)| self.side_terminal(tab));
-        self.panel_sessions().chain(side)
+        self.panel_sessions().chain(side).chain(self.center_session())
     }
 
     /// Every terminal, shown or not.
     fn sessions_mut(&mut self) -> impl Iterator<Item = &mut TerminalSession> {
-        self.panel.sessions_mut().chain(self.side.terminals.values_mut())
+        let agents = self.agent_terminals.sessions_mut();
+        self.panel.sessions_mut().chain(self.side.terminals.values_mut()).chain(agents)
     }
 
     /// The chats there are: the open one, those kept, and those beside a thread.
@@ -2142,6 +2159,7 @@ impl App {
                 repository_path: repository,
                 model: self.model().cloned(),
                 permission: self.permission().unwrap_or_default(),
+                terminal: None,
             };
             self.creating = Some(content);
             return Task::perform(
@@ -2572,6 +2590,7 @@ impl App {
         let center: Element<'_, Message> = match (&self.error, &self.chat, &self.draft) {
             (Some(error), _, _) => centered(banner_view(p, error)).into(),
             (None, _, _) if self.screen == Screen::Settings => self.settings_view(),
+            (None, Some(chat), _) if chat.conversation.terminal.is_some() => self.agent_view(chat, banners),
             (None, Some(chat), _) => self.chat_view(chat, banners),
             (None, None, Some(_)) => self.draft_view(banners),
             (None, None, None) => centered(
@@ -3045,18 +3064,17 @@ impl App {
         })
     }
 
+    /// `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
+    /// (light) over the haze; in dark, as an opacity for iced's linear blending.
+    fn composer_haze_fill(&self) -> f32 {
+        if self.mode == theme::Mode::Dark { haze::linear_alpha(0.18) } else { 0.72 }
+    }
+
     fn field_view<'a>(&self, view: Field<'a>) -> Element<'a, Message> {
         let p = self.palette;
-        // `.haze-pane[data-has-haze] .chat-composer`: `background` at 18 % (dark) or 72 %
-        // (light) over the haze; in dark, as an opacity for iced's linear blending.
         let haze = view.haze;
         let [field_id, card_id, place_id, action_id] = view.ids;
         let [start, end] = view.controls;
-        let composer_haze_fill = if self.mode == theme::Mode::Dark {
-            haze::linear_alpha(0.18)
-        } else {
-            0.72
-        };
         let mut field = iced::widget::text_editor(view.content)
             .id(field_id)
             .placeholder(view.placeholder)
@@ -3101,7 +3119,7 @@ impl App {
             .id(card_id)
             .padding(12)
             .width(Fill)
-            .style(styles::composer_card(p, haze.then_some(composer_haze_fill)))
+            .style(styles::composer_card(p, haze.then(|| self.composer_haze_fill())))
             .into()
     }
 
@@ -3171,6 +3189,11 @@ impl App {
         self.chat.as_ref().map(|chat| chat.conversation.id.as_str())
     }
 
+    /// Whether what is open is a thread of an agent of the terminal: it has no messages.
+    fn is_terminal(&self) -> bool {
+        self.chat.as_ref().is_some_and(|chat| chat.conversation.terminal.is_some())
+    }
+
     /// Whether the message field takes input: a conversation or a draft is open and the agent is
     /// available. It stays enabled while a run is in progress, so Esc in the field reaches `Stop`
     /// (an iced `text_editor` without `on_action` ignores every key) and the next message can be
@@ -3179,6 +3202,8 @@ impl App {
         self.core.is_some()
             && self.agent_error.is_none()
             && (self.chat.is_some() || self.draft.is_some())
+            && !self.is_terminal()
+            && self.chosen_terminal().is_none()
     }
 
     /// Why the last sidebar reload failed, shown as a banner until the next successful load.
@@ -3220,6 +3245,8 @@ impl App {
         self.core.is_some()
             && self.close.is_none()
             && self.agent_error.is_none()
+            && !self.is_terminal()
+            && self.chosen_terminal().is_none()
             && self.images_ready()
             && !self.is_switching()
             && match (&self.chat, &self.draft) {

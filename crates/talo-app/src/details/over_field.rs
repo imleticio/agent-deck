@@ -25,7 +25,11 @@ const NAME_CHARS: usize = 32;
 impl App {
     /// The message field with the row over it.
     pub(crate) fn field_with_place(&self) -> Element<'_, Message> {
-        column![self.place_view(), self.composer_view()].into()
+        let field = match self.chosen_terminal() {
+            Some(agent) => self.start_view(agent),
+            None => self.composer_view(),
+        };
+        column![self.place_view(), field].into()
     }
 
     /// The message field of a thread. The row stays with the new ones: as the first message is sent, it

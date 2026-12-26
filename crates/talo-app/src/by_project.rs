@@ -220,7 +220,7 @@ impl Group<'_> {
     fn ended(&self, open: Option<&str>) -> impl Iterator<Item = String> {
         let threads = self.threads.iter().filter(move |row| {
             let is_open = open == Some(row.conversation.id.as_str());
-            matches!(row.state, State::Idle | State::Done) && !row.pending && !row.pinned && !is_open
+            matches!(row.state, State::Idle | State::Exited | State::Done) && !row.pending && !row.pinned && !is_open
         });
         threads.map(|row| row.conversation.id.clone())
     }
@@ -254,7 +254,7 @@ fn most_urgent<'a, 'b: 'a>(
         .map(|row| (row.state, row.label.as_str()));
     threads
         .min_by_key(|(state, _)| *state)
-        .filter(|(state, _)| *state != State::Idle)
+        .filter(|(state, _)| *state < State::Exited)
 }
 
 /// What a worktree is called: its branch or its commit.

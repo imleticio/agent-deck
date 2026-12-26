@@ -29,6 +29,7 @@ fn conversation(id: &str, project_id: Option<&str>, updated_at: &str) -> Convers
         settled_at: None,
         model: None,
         permission: Default::default(),
+        terminal: None,
     }
 }
 

@@ -361,6 +361,14 @@ async fn ca5_a_program_in_front_asks_first() {
         assert_eq!(place.active().program_in_front().as_deref(), Some("sleep"));
         assert_eq!(place.focused(), [place.active().id()]);
     }
+    // Out of its thread it is not seen, so it takes no Esc.
+    place.cmd("w").await;
+    place.window.send(Message::NewConversation).await;
+    assert_eq!(place.app().close_terminal_question(), None);
+    place.window.send(Message::Open(place.threads[0].clone())).await;
+    assert_eq!(place.app().close_terminal_question(), None);
+    let title = place_of_active(&mut place);
+    place.window.click(title).await;
     place.cmd("w").await;
     place.window.press("Close".to_owned()).await;
     assert!(place.sessions().is_empty() && !place.app().terminal_visible());
