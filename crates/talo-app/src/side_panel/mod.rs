@@ -531,7 +531,7 @@ impl App {
             "terminal-toggle",
             Icon::PanelBottom,
             "Terminal (⌘J)",
-            self.chat.is_some() && self.terminal_visible,
+            self.chat.is_some() && self.panel.visible,
             self.chat.is_some().then_some(Message::ToggleTerminal),
         );
         let side = self.bar_button(

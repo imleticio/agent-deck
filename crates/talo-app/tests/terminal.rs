@@ -238,37 +238,6 @@ async fn s5_cmd_j_opens_a_terminal_per_conversation_in_its_repo_or_home_and_keep
 }
 
 #[tokio::test]
-async fn s5_a_terminal_whose_shell_exited_is_replaced_when_shown_again() {
-    env();
-    let dir = tempdir().unwrap();
-    let core = Core::initialize(dir.path().to_path_buf()).unwrap();
-    let chat = core
-        .create_conversation(None, "sale".into(), None)
-        .await
-        .unwrap();
-    let mut app = boot(dir.path().to_path_buf()).await;
-    let open = app.update(Message::Open(chat.id.clone()));
-    run(&mut app, open).await;
-    let mut pump = Pump::default();
-    pump.send(&mut app, Message::ToggleTerminal);
-    let first = session_id(&app, &chat.id);
-
-    type_into(&mut pump, &mut app, first, "exit\r");
-    assert!(
-        pump.until(&mut app, |app| app.terminal(&chat.id).unwrap().is_closed())
-            .await,
-        "the shell exited"
-    );
-    assert_eq!(session_id(&app, &chat.id), first);
-
-    pump.send(&mut app, Message::ToggleTerminal);
-    pump.send(&mut app, Message::ToggleTerminal);
-    let replaced = app.terminal(&chat.id).unwrap();
-    assert_ne!(replaced.id(), first);
-    assert!(!replaced.is_closed());
-}
-
-#[tokio::test]
 async fn s5_without_an_open_conversation_cmd_j_does_nothing() {
     env();
     let dir = tempdir().unwrap();

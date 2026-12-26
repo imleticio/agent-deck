@@ -319,7 +319,7 @@ async fn s12_the_terminal_under_the_messages_unfolds_and_folds() {
         let after = over(&mut window);
         if opens {
             assert!(before > middle && middle > after, "{before} {middle} {after}");
-            assert!(low - after > 280.0, "it is whole");
+            assert!((low - after - 280.0).abs() < 1.0, "it is whole: {}", low - after);
         } else {
             assert!(before < middle && middle < after, "{before} {middle} {after}");
             assert_eq!(after, low);
@@ -330,7 +330,7 @@ async fn s12_the_terminal_under_the_messages_unfolds_and_folds() {
     drop(window.app.update(less));
     drop(window.app.update(Message::ToggleTerminal));
     window.next_frame(std::time::Instant::now());
-    assert!(low - over(&mut window) > 280.0, "at once");
+    assert!((low - over(&mut window) - 280.0).abs() < 1.0, "at once");
 }
 
 #[tokio::test(flavor = "multi_thread")]

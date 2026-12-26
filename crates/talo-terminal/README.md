@@ -24,7 +24,11 @@ Ghostty's config, with overrides in the `[terminal]` section of `~/.config/agent
 - Focus: only a focused session gets keys. A new session is focused, so with several sessions,
   unfocus all but one with `set_focused(false)`. A click on a widget focuses its session and blurs the
   others. An unfocused terminal draws a hollow cursor.
-- `session.is_closed()`: the shell exited and all its output was shown.
+- `session.is_closed()`: the shell exited and all its output was shown. `exit_code()` says with what, and
+  `failed_to_start()` that it never ran.
+- `session.title()`: what the program set with OSC 0 or 2, or the name of the shell.
+- `session.program_in_front()`: the program that the shell waits for (`npm`), or `None` if it waits for a command.
+- Cmd+D, Cmd+N and Cmd+W do not get to the program: they are for the app.
 - `session.pending_paste() -> Option<&PastedText>`: a paste that waits for the user's answer. Show
   how many `lines()` it has and send `EventKind::ConfirmPaste` or `EventKind::CancelPaste` to the
   session. **An app that never answers leaves the terminal without keyboard** (only Esc works, and

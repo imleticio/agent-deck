@@ -45,10 +45,14 @@ Out of scope:
 
 ## Tasks
 
-- [ ] T1 (S3, S5, S6) talo-terminal: exit code, title, program in front, shared fonts. Inline.
-- [ ] T2 (S1-S8) talo-app: panel with splits, height, buttons, shortcuts, questions. Inline.
-- [ ] T3 READMEs, whole suite, memory measured.
+- [x] T1 (S3, S5, S6) talo-terminal: exit code, title, program in front, shared fonts. Inline. cd4dfce
+- [x] T2 (S1-S8) talo-app: panel with splits, height, buttons, shortcuts, questions. Inline.
+- [x] T3 READMEs, whole suite, memory measured.
 
 ## Log
 
 - L1 (2026-12-25, user, verbatim): "me gustaria hacer la #46 y la #4". #4 goes after, in its own document: it needs the exit code of this one.
+- Decisions: Cmd+N comes through the menu bar, so `NewConversation` and `ToggleDiff` are turned into splits when a terminal under the chat has the keyboard; a click on `New Thread` in the menu never is. The panel remembers its active terminal, because a click on one of its buttons takes the keyboard away. The buttons are only on the active terminal. The 280 px are of the whole panel (before, of the terminal alone).
+- Evidence: talo-terminal whole; talo-app `tests/terminals.rs` 13 (CA1 to CA8). Whole suite: four binaries at a time, 22 that start a fake `claude` or `gh` ran out of time; one at a time they pass, but `side_panel` S12, which counted on more than 280 px and was corrected. Seen in pictures without a window (one, four, question). Memory without GPU: 8 MB, 16 with one terminal, 22 with four.
+- By hand, pending: the real window (Cmd+N of the menu bar, dragging the edge, `stty size`).
+- Risk: item 3 for the exit event of talo-terminal (`PtyEvent::Closed` has a code), used only in this workspace; covered by its tests.
