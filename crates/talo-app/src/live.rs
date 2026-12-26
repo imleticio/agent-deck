@@ -52,6 +52,7 @@ impl Chat {
             work: Default::default(),
             error: None,
             markdown: Vec::new(),
+            pictures: Default::default(),
             live: Live::default(),
         }
     }

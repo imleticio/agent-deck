@@ -72,6 +72,8 @@ pub enum Icon {
     Pin,
     /// `Plus`: a new thread in a project.
     Plus,
+    /// `Image`: attach images.
+    Image,
     /// `SquareMenu`: the card with the details of a thread.
     Details,
     /// `PanelBottom`: the terminal under the chat.
@@ -130,7 +132,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in declaration order (`Icon::ALL[icon as usize] == icon`).
-    pub const ALL: [Icon; 56] = [
+    pub const ALL: [Icon; 57] = [
         Icon::PanelClose,
         Icon::PanelOpen,
         Icon::Chat,
@@ -160,6 +162,7 @@ impl Icon {
         Icon::GitHub,
         Icon::Pin,
         Icon::Plus,
+        Icon::Image,
         Icon::Details,
         Icon::PanelBottom,
         Icon::PanelRight,
@@ -238,6 +241,7 @@ fn file(icon: Icon) -> (&'static [u8], Look) {
         Icon::GitHub => (asset!("github-mark.svg"), Look::AsIs),
         Icon::Pin => (asset!("pin.svg"), Look::AsIs),
         Icon::Plus => (asset!("plus.svg"), Look::AsIs),
+        Icon::Image => (asset!("image.svg"), Look::AsIs),
         Icon::Details => (asset!("square-menu.svg"), sidebar),
         Icon::PanelBottom => (asset!("panel-bottom.svg"), sidebar),
         Icon::PanelRight => (asset!("panel-right.svg"), sidebar),

@@ -2,10 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 use crate::agents::{AgentEvent, AgentTask, Answer, Question, QuestionOption, Subagent};
 use crate::errors::{AppError, AppResult};
+use crate::services::images::Image;
 
 /// The tool Claude asks the user with. Its answers go in its input.
 const ASK_TOOL: &str = "AskUserQuestion";
@@ -533,7 +536,17 @@ pub(super) fn interrupt() -> Value {
            "request": {"subtype": "interrupt"}})
 }
 
-pub(super) fn user(content: &str) -> Value {
+pub(super) fn user(content: &str, images: &[Image]) -> Value {
+    let content = if images.is_empty() {
+        json!(content)
+    } else {
+        let image = |image: &Image| {
+            json!({"type": "image", "source": {"type": "base64", "media_type": image.media_type(),
+                   "data": BASE64_STANDARD.encode(image.bytes())}})
+        };
+        let blocks = images.iter().map(image);
+        blocks.chain([json!({"type": "text", "text": content})]).collect()
+    };
     json!({"type": "user", "message": {"role": "user", "content": content},
            "parent_tool_use_id": null})
 }

@@ -30,11 +30,14 @@ use talo_core::models::{
     Conversation, Message as ChatMessage, MessageRole, MessageStatus, NewConversation, Project,
 };
 use talo_core::services::agent::{AgentNotification, STOP_LIMIT};
+use talo_core::services::images::Image;
 use talo_core::services::turns::ThreadSnapshot;
 use talo_terminal::config::{self as terminal_config, Config as TerminalConfig, Paths};
 use talo_terminal::{SessionOptions, TerminalSession, terminal_view};
 
 pub mod activity;
+pub mod attachments;
+pub mod viewer;
 pub mod background;
 pub mod by_project;
 pub mod failed_copy;
@@ -58,6 +61,7 @@ mod occlusion;
 pub mod organize;
 pub mod popover;
 pub mod paste_dialog;
+mod pasteboard;
 mod plain_svg;
 pub mod project_tile;
 pub mod projects;
@@ -147,6 +151,8 @@ pub struct Chat {
     pub error: Option<String>,
     /// The parsed markdown of each message, by index (see [`Chat::body`]).
     markdown: Vec<Parsed>,
+    /// The images of each message with some, by `sequence` (HU #48).
+    pictures: HashMap<i64, Vec<attachments::Picture>>,
     live: live::Live,
 }
 
@@ -197,8 +203,10 @@ impl Chat {
     }
 
     /// Adds my message and the empty reply, at once; storage replaces them when the run ends.
-    fn post(&mut self, content: &str) {
+    fn post(&mut self, content: &str, pictures: Vec<attachments::Picture>) {
         let next = self.messages.last().map_or(1, |message| message.sequence + 1);
+        // One that failed may have left its own there.
+        self.pictures.insert(next, pictures);
         let mine = (0, MessageRole::User, content, MessageStatus::Completed);
         let reply = (1, MessageRole::Assistant, "", MessageStatus::Streaming);
         for (offset, role, content, status) in [mine, reply] {
@@ -345,6 +353,10 @@ pub enum Message {
     },
     /// An action in the message field.
     Edit(text_editor::Action),
+    /// About the images of a message (HU #48).
+    Attach(attachments::Event),
+    /// About the image seen large.
+    Viewer(viewer::Event),
     /// Enter or the send button.
     Send,
     /// The stop button: stops the reply of the open conversation.
@@ -560,6 +572,10 @@ struct Field<'a> {
     creating: bool,
     /// When the last message was sent.
     sent: Option<Instant>,
+    /// Whether pasting images attaches them.
+    attaches: bool,
+    /// What goes over the field.
+    above: Option<Element<'a, Message>>,
     /// What goes before the button, at the start and at the end of its line.
     controls: [Option<Element<'a, Message>>; 2],
 }
@@ -593,8 +609,8 @@ pub fn conversation_title(text: &str) -> String {
 
 /// A run in progress.
 struct Run {
-    /// The text sent, given back if the send fails.
-    sent: String,
+    /// What was sent, given back if the send fails.
+    sent: attachments::Outgoing,
     started: SystemTime,
     /// The id of its reply, once the agent starts.
     reply: Option<String>,
@@ -609,7 +625,7 @@ pub struct App {
     /// The draft, shown when no conversation is open (at startup and after `New thread`).
     draft: Option<Draft>,
     /// The draft's first message while its conversation is created (given back if it fails).
-    creating: Option<String>,
+    creating: Option<attachments::Outgoing>,
     /// The message field of what is open: a conversation or the draft.
     composer: text_editor::Content,
     /// Where the message field of a new thread is.
@@ -617,6 +633,10 @@ pub struct App {
     /// The unsent text of what is not open, by conversation id (`None`: the draft). No entry:
     /// nothing typed. Kept while the app runs.
     unsent: HashMap<Option<String>, text_editor::Content>,
+    /// The images not sent, of what is open and of the rest.
+    attachments: attachments::Attachments,
+    /// The image seen large.
+    viewer: Option<viewer::Viewer>,
     /// How many loads of its messages each conversation has in flight; none is sent meanwhile,
     /// since a late load would replace the message and its streaming reply.
     loading: HashMap<String, usize>,
@@ -786,6 +806,8 @@ impl App {
             field_place: motion::Place::default(),
             composer: text_editor::Content::new(),
             unsent: HashMap::new(),
+            attachments: Default::default(),
+            viewer: None,
             loading: HashMap::new(),
             running: HashMap::new(),
             scratch: None,
@@ -1028,14 +1050,28 @@ impl App {
                 let running = self.running.contains_key(&conversation_id);
                 if let Some(chat) = self.chat_mut(&conversation_id) {
                     match result {
-                        Ok(thread) => chat.load(thread, running),
+                        Ok(mut thread) => {
+                            let images = std::mem::take(&mut thread.images);
+                            chat.load(thread, running);
+                            return chat.load_pictures(images);
+                        }
                         Err(error) => chat.load_failed(error),
                     }
                 }
             }
-            Message::Edit(action) => self.composer.perform(action),
+            Message::Edit(action) => {
+                if action.is_edit() {
+                    self.attachments.clear_notices();
+                }
+                self.composer.perform(action);
+            }
+            Message::Attach(event) => return self.attach_event(event),
+            Message::Viewer(event) => return self.viewer_event(event),
             Message::Send => return self.send(),
             Message::Escape if self.close.is_some() => return self.handle(Message::CancelClose),
+            Message::Escape if self.is_viewing() => {
+                return self.viewer_event(viewer::Event::Close);
+            }
             Message::Escape if self.choices.is_open() => return self.close_menu(),
             Message::Escape if self.projects.is_open() => self.projects.close(),
             Message::Escape if self.asks_to_publish() => self.cancel_publishing(),
@@ -1107,7 +1143,7 @@ impl App {
                 let seen = self.see().unwrap_or_else(Task::none);
                 let close = self.agent_ended(failed);
                 if let (Some(_), Some(sent)) = (&error, sent) {
-                    self.give_back(Some(&conversation_id), &sent.sent);
+                    self.give_back(Some(&conversation_id), sent.sent);
                 }
                 let error = error.map(|error| format!("Could not send the message: {error}"));
                 if let Some(chat) = self.chat_mut(&conversation_id) {
@@ -1243,6 +1279,12 @@ impl App {
                 };
                 // The message was sent from the draft, so its conversation opens and runs it,
                 // with anything typed in the draft meanwhile.
+                let images = if self.chat.is_none() {
+                    self.attachments.take()
+                } else {
+                    self.attachments.take_kept(&None)
+                };
+                self.attachments.keep(Some(conversation.id.clone()), images);
                 let typed = if self.chat.is_none() {
                     Some(std::mem::take(&mut self.composer))
                 } else {
@@ -1268,7 +1310,7 @@ impl App {
             Message::ConversationCreated(Err(error)) => {
                 self.notice = Some(format!("Could not create the thread: {error}"));
                 if let Some(sent) = self.creating.take() {
-                    self.give_back(None, &sent);
+                    self.give_back(None, sent);
                 }
                 return self.agent_ended(true);
             }
@@ -1741,6 +1783,7 @@ impl App {
             || self.deletion.has_dialog()
             || self.projects.has_dialog()
             || self.details.has_dialog()
+            || self.is_viewing()
     }
 
     /// AppKit may put them back without another size: after a panel of its own, or in another screen.
@@ -1888,9 +1931,10 @@ impl App {
         self.keep_unsent();
         self.leave_chat();
         self.composer = self.unsent.remove(&None).unwrap_or_default();
+        self.attachments.show(&None);
         self.notice = None;
         let draft = self.draft.get_or_insert_default();
-        if !draft.chosen && self.composer.text().trim().is_empty() {
+        if !draft.chosen && self.composer.text().trim().is_empty() && self.attachments.is_empty() {
             *draft = Draft::default();
             return self.suggest_repository();
         }
@@ -1901,6 +1945,8 @@ impl App {
     /// Keeps what is typed in the message field for when its conversation or the draft is shown
     /// again; the field is left empty.
     fn keep_unsent(&mut self) {
+        let images = self.attachments.take();
+        self.attachments.keep(self.selected().map(str::to_owned), images);
         let typed = std::mem::take(&mut self.composer);
         if !typed.text().trim().is_empty() {
             self.unsent
@@ -1908,9 +1954,10 @@ impl App {
         }
     }
 
-    /// Gives a text that could not be sent back to the message field it came from (`None`: the
+    /// Gives what could not be sent back to the message field it came from (`None`: the
     /// draft's), open or not, unless something else was typed there meanwhile.
-    fn give_back(&mut self, conversation_id: Option<&str>, sent: &str) {
+    fn give_back(&mut self, conversation_id: Option<&str>, sent: attachments::Outgoing) {
+        self.give_back_images(conversation_id, sent.images);
         let field = if self.selected() == conversation_id {
             &mut self.composer
         } else if let Some(id) = conversation_id.filter(|id| self.is_side(id)) {
@@ -1925,7 +1972,7 @@ impl App {
                 .or_default()
         };
         if field.text().trim().is_empty() {
-            *field = text_editor::Content::with_text(sent);
+            *field = text_editor::Content::with_text(&sent.text);
         }
     }
 
@@ -1978,6 +2025,7 @@ impl App {
             .unsent
             .remove(&Some(conversation.id.clone()))
             .unwrap_or_default();
+        self.attachments.show(&Some(conversation.id.clone()));
         self.leave_chat();
         let mut chat = match self.background.remove(&conversation.id) {
             Some(chat) => Chat {
@@ -2119,13 +2167,17 @@ impl App {
             return Task::none();
         }
         self.composer = text_editor::Content::new();
+        let content = attachments::Outgoing {
+            text: content,
+            images: self.attachments.take(),
+        };
         if let (Some(core), Some(draft)) = (self.core.clone(), self.draft()) {
             // The draft's first message creates its conversation, then runs in it.
             let project_id = self.selected_project.clone();
             let repository = draft.repository.as_ref().map(|repo| repo.path.clone());
             let new = NewConversation {
                 project_id,
-                title: conversation_title(&content),
+                title: conversation_title(&content.text),
                 repository_path: repository,
                 model: self.model().cloned(),
                 permission: self.permission().unwrap_or_default(),
@@ -2139,17 +2191,17 @@ impl App {
         self.run_in_chat(content)
     }
 
-    /// Sends `content` in the open conversation.
-    fn run_in_chat(&mut self, content: String) -> Task<Message> {
+    /// Sends `sent` in the open conversation.
+    fn run_in_chat(&mut self, sent: attachments::Outgoing) -> Task<Message> {
         match self.selected().map(str::to_owned) {
-            Some(id) => self.run_in(&id, content),
+            Some(id) => self.run_in(&id, sent),
             None => Task::none(),
         }
     }
 
-    /// Sends `content` in `id`, the open conversation or one beside a thread: my message and the empty
+    /// Sends `sent` in `id`, the open conversation or one beside a thread: my message and the empty
     /// reply show at once.
-    fn run_in(&mut self, id: &str, content: String) -> Task<Message> {
+    fn run_in(&mut self, id: &str, sent: attachments::Outgoing) -> Task<Message> {
         let core = self.core.clone();
         let (Some(core), Some(chat)) = (core, self.chat_mut(id)) else {
             return Task::none();
@@ -2158,14 +2210,15 @@ impl App {
         let directory = chat.conversation.repository_path.clone();
         let model = chat.conversation.model.clone();
         let permission = chat.conversation.permission;
-        chat.post(&content);
+        chat.post(&sent.text, sent.pictures());
         let end = match self.side.side_chat.reading_mut(&id) {
             Some(reading) => reading.go_to_end(),
             None => self.reading.go_to_end(),
         };
         self.now = SystemTime::now();
+        let (content, images) = (sent.text.clone(), sent.images());
         let run = Run {
-            sent: content.clone(),
+            sent,
             started: self.now,
             reply: None,
         };
@@ -2174,7 +2227,7 @@ impl App {
             self.attention.started(&id);
         }
         let put_back = self.put_back(&id);
-        let run = Task::stream(run_agent(core, id, content, model, permission, directory));
+        let run = Task::stream(run_agent(core, id, (content, images), model, permission, directory));
         Task::batch([end, run].into_iter().chain(put_back))
     }
 
@@ -2201,6 +2254,9 @@ impl App {
             iced::window::Event::Rescaled(scale) => Some(Message::ScaleFactor(scale)),
             iced::window::Event::Focused => Some(Message::WindowFocused(true)),
             iced::window::Event::Unfocused => Some(Message::WindowFocused(false)),
+            iced::window::Event::FileDropped(file) => {
+                Some(Message::Attach(attachments::Event::Dropped(file)))
+            }
             _ => None,
         }));
         subscriptions.push(iced::window::events().filter_map(|(id, event)| match event {
@@ -2363,7 +2419,8 @@ impl App {
             })
             .or_else(|| self.delete_view())
             .or_else(|| self.removal_view())
-            .or_else(|| self.script_dialog_view());
+            .or_else(|| self.script_dialog_view())
+            .or_else(|| self.viewer_view());
         paste_dialog::over(content.into(), dialog)
     }
 
@@ -2940,14 +2997,7 @@ impl App {
             Body::Bubble(content) => row![
                 // The bubble takes 4 of 5 parts of the column at most, whatever its width.
                 space().width(Length::FillPortion(1)),
-                container(
-                    container(motion::entrance(
-                        container(text(content).size(14).line_height(BODY_LINE_HEIGHT)).padding(12),
-                        styles::bubble(p),
-                        chat.entrance(index).filter(|_| self.moves()),
-                    ))
-                    .id("bubble")
-                )
+                container(self.mine_view(chat, index, content))
                 .align_right(Length::FillPortion(4)),
             ]
             .into(),
@@ -2994,9 +3044,24 @@ impl App {
         iced::widget::hover(whole, container(copy).align_right(Fill).align_bottom(Fill))
     }
 
+    /// What I said, in its bubble, under its images; it flies whole from the field.
+    fn mine_view<'a>(&self, chat: &'a Chat, index: usize, content: &'a str) -> Element<'a, Message> {
+        let p = self.palette;
+        let start = chat.entrance(index).filter(|_| self.moves());
+        let said = container(text(content).size(14).line_height(BODY_LINE_HEIGHT)).padding(12);
+        let Some(pictures) = self.pictures_view(chat, index) else {
+            let said = motion::entrance(said, styles::bubble(p), start);
+            return container(said).id("bubble").into();
+        };
+        let said = said.id("bubble").style(|_| styles::bubble(p));
+        let whole = column![pictures, said].spacing(6).align_x(iced::Right);
+        motion::entrance(whole, container::Style::default(), start)
+    }
+
     /// A card with the field on top (2 lines, up to 208 px, then it scrolls) and, below, the permission
     /// level on the left and on the right the model and the round send button, which is a red stop button while the reply runs.
     fn composer_view(&self) -> Element<'_, Message> {
+        let start = row![self.attach_button(), self.level_view()].spacing(8).align_y(Center);
         self.field_view(Field {
             content: &self.composer,
             ids: [FIELD, "composer", "composer-field", "composer-action"],
@@ -3007,7 +3072,9 @@ impl App {
             action: self.composer_action(),
             creating: self.creating.is_some() && self.chat.is_none(),
             sent: self.chat.as_ref().and_then(Chat::sent_at),
-            controls: [self.level_view(), self.model_view()],
+            attaches: true,
+            above: Some(self.attached_view()),
+            controls: [Some(start.into()), self.model_view()],
         })
     }
 
@@ -3032,7 +3099,7 @@ impl App {
             .min_height(view.lines * 14.0 * BODY_LINE)
             .max_height(208)
             .style(styles::composer(p, haze))
-            .key_binding(composer_binding);
+            .key_binding(if view.attaches { composer_binding } else { text_binding });
         if view.enabled {
             field = field.on_action(Message::Edit);
         }
@@ -3062,7 +3129,8 @@ impl App {
         };
         let action = container(action.padding(0).on_press_maybe(on_press)).id(action_id);
         let field = container(field_keys::message_field(field)).id(place_id);
-        container(column![field, row![start, space::horizontal(), end, action].spacing(8).align_y(Center)].spacing(8))
+        let controls = row![start, space::horizontal(), end, action].spacing(8).align_y(Center);
+        container(column![view.above, column![field, controls].spacing(8)])
             .id(card_id)
             .padding(12)
             .width(Fill)
@@ -3188,13 +3256,14 @@ impl App {
             .is_some_and(|id| self.running.contains_key(id))
     }
 
-    /// Whether a message can be sent now: the app does not ask about closing, the agent is
+    /// Whether a message can be sent now: its images are read and the agent sees them, the app does not ask about closing, the agent is
     /// available, and a conversation is open, not running and with its messages loaded, or a draft is open and its conversation is not
     /// being created.
     pub fn can_send(&self) -> bool {
         self.core.is_some()
             && self.close.is_none()
             && self.agent_error.is_none()
+            && self.images_ready()
             && !self.is_switching()
             && match (&self.chat, &self.draft) {
                 (Some(chat), _) => {
@@ -3522,10 +3591,21 @@ fn command_shortcut(
     }
 }
 
+/// As [`text_binding`], and Cmd+V attaches the images in the clipboard, if it has some.
+pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
+    let pastes = matches!(press.status, text_editor::Status::Focused { .. })
+        && press.modifiers == keyboard::Modifiers::COMMAND
+        && press.key.to_latin(press.physical_key) == Some('v');
+    if pastes && !pasteboard::images().is_empty() {
+        return Some(Binding::Custom(Message::Attach(attachments::Event::Paste)));
+    }
+    text_binding(press)
+}
+
 /// Key bindings of the message field: Enter sends, Shift+Enter breaks the line (the default
 /// binding), Esc is [`Message::Escape`], Cmd+N opens a new draft, Cmd+J the terminal, Cmd+B the sidebar
 /// (every [`command_shortcut`]).
-pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
+fn text_binding(press: KeyPress) -> Option<Binding<Message>> {
     if matches!(press.status, text_editor::Status::Focused { .. }) {
         if let Some(message) = command_shortcut(&press.key, press.physical_key, press.modifiers) {
             return Some(Binding::Custom(message));
@@ -3551,7 +3631,7 @@ pub fn composer_binding(press: KeyPress) -> Option<Binding<Message>> {
 fn run_agent(
     core: Core,
     conversation_id: String,
-    content: String,
+    (content, images): (String, Vec<Image>),
     model: Option<AgentModelChoice>,
     permission: PermissionLevel,
     directory: Option<String>,
@@ -3575,6 +3655,7 @@ fn run_agent(
             // What is on screen counts, whatever is stored yet.
             let context = PromptContext {
                 directory,
+                images,
                 permission: Some(permission),
                 ..PromptContext::default()
             };

@@ -14,6 +14,7 @@ use iced::{Center, Element, Fill, Padding, Task};
 use talo_core::models::{Conversation, MessageRole};
 
 use super::{At, Kind, TabId};
+use crate::attachments::Outgoing;
 use crate::icons::{Icon, icon};
 use crate::reading::Reading;
 use crate::{
@@ -196,7 +197,7 @@ impl App {
         side.error = None;
         if let Some(chat) = &side.chat {
             let id = chat.conversation.id.clone();
-            return self.run_in(&id, content);
+            return self.run_in(&id, Outgoing::text(content));
         }
         side.creating = Some(content);
         let thread = side.thread.clone();
@@ -233,7 +234,7 @@ impl App {
                 }
                 let id = conversation.id.clone();
                 side.chat = Some(Chat::new(*conversation));
-                self.run_in(&id, content)
+                self.run_in(&id, Outgoing::text(content))
             }
             Err(error) => {
                 side.error = Some(format!("Could not start it: {error}"));
@@ -492,6 +493,8 @@ impl App {
             action,
             creating: side.creating.is_some(),
             sent: chat.and_then(Chat::sent_at),
+            attaches: false,
+            above: None,
             controls: [None, None],
         }));
         let view = column![messages, centered(bottom)].spacing(12);
