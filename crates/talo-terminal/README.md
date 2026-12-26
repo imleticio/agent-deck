@@ -17,6 +17,7 @@ Ghostty's config, with overrides in the `[terminal]` section of `~/.config/agent
   every session. Run the task it returns: it also reads and writes the clipboard.
 - `SessionOptions`: `shell` (default `$SHELL`), `args` (default `-l`), `cwd`, `cols`/`rows` (the grid
   until the widget is laid out) and `config`.
+  - `environment` sets (`set`) and takes away (`removed`) variables of what runs.
   - `cwd: None` starts in `$HOME`. A leading `~` is expanded to `$HOME`.
   - If `cwd` is not a directory, the shell does not start and the widget shows
     `The folder does not exist: <path>`.
@@ -26,6 +27,8 @@ Ghostty's config, with overrides in the `[terminal]` section of `~/.config/agent
   others. An unfocused terminal draws a hollow cursor.
 - `session.is_closed()`: the shell exited and all its output was shown. `exit_code()` says with what, and
   `failed_to_start()` that it never ran.
+- `session.stopper()`: a handle for another thread. `stop(grace)` sends SIGTERM to the process group and,
+  if it is still there after `grace`, SIGKILL. It blocks until then.
 - `session.title()`: what the program set with OSC 0 or 2, or the name of the shell.
 - `session.program_in_front()`: the program that the shell waits for (`npm`), or `None` if it waits for a command.
 - Cmd+D, Cmd+N and Cmd+W do not get to the program: they are for the app.

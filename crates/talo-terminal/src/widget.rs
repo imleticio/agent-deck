@@ -22,7 +22,7 @@ use crate::config::Config;
 use crate::keys::{self, Shortcut};
 use crate::paste::PastedText;
 use crate::pointer::{MouseAction, MouseInput, Surface};
-use crate::pty::{OUTPUT_BUDGET, OutputQueue, user_shell};
+use crate::pty::{Environment, OUTPUT_BUDGET, OutputQueue, Stopper, user_shell};
 use crate::render::{CellSize, Fonts, TermPrimitive};
 use crate::session::Session;
 use crate::term::{Grid, WheelTarget};
@@ -47,6 +47,8 @@ pub struct SessionOptions {
     /// The shell's working directory; `None` is `$HOME`. A leading `~` is
     /// `$HOME`.
     pub cwd: Option<PathBuf>,
+    /// What it gets besides the environment of this process.
+    pub environment: Environment,
     /// The grid until the widget reports its size.
     pub cols: u16,
     pub rows: u16,
@@ -61,6 +63,7 @@ impl Default for SessionOptions {
             shell: user_shell(),
             args: vec!["-l".to_string()],
             cwd: None,
+            environment: Environment::default(),
             cols: 80,
             rows: 24,
             config: Config::default(),
@@ -143,7 +146,7 @@ impl TerminalSession {
         let args: Vec<&str> = options.args.iter().map(String::as_str).collect();
         let (cols, rows) = (options.cols, options.rows);
         let cwd = options.cwd.as_deref();
-        let mut session = Session::start_in(&options.shell, &args, cwd, cols, rows, config, move |event| {
+        let mut session = Session::start_in(&options.shell, &args, cwd, &options.environment, cols, rows, config, move |event| {
             if queue.push(event) {
                 let _ = tx.unbounded_send(());
             }
@@ -211,6 +214,11 @@ impl TerminalSession {
     /// itself waits for a command. It asks the system, so do not call it to draw.
     pub fn program_in_front(&self) -> Option<String> {
         self.session.program_in_front()
+    }
+
+    /// What ends its program from another thread; `None`: it could not start.
+    pub fn stopper(&self) -> Option<Stopper> {
+        self.session.stopper()
     }
 
     /// Whether the session gets keys. A new session is focused; with

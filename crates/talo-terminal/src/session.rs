@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::keys;
 use crate::paste::PastedText;
 use crate::pointer::{MouseInput, Surface};
-use crate::pty::{Pty, PtyEvent};
+use crate::pty::{Environment, Pty, PtyEvent, Stopper};
 use crate::term::{Grid, Term, WheelTarget};
 use ghostty_vt::key::{Action, Key, Mods};
 use ghostty_vt::terminal::ScrollViewport;
@@ -48,7 +48,7 @@ impl Session {
         config: &Config,
         on_event: impl FnMut(PtyEvent) + Send + 'static,
     ) -> Session {
-        Session::start_in(program, args, None, cols, rows, config, on_event)
+        Session::start_in(program, args, None, &Environment::default(), cols, rows, config, on_event)
     }
 
     /// [`Session::start_with_config`] in the directory `cwd`; `None` is
@@ -59,6 +59,7 @@ impl Session {
         program: &str,
         args: &[&str],
         cwd: Option<&Path>,
+        environment: &Environment,
         cols: u16,
         rows: u16,
         config: &Config,
@@ -78,7 +79,7 @@ impl Session {
                 let message = format!("The folder does not exist: {}", given.display());
                 session.term.feed(message.as_bytes());
             }
-            _ => match Pty::spawn_in(program, args, dir.as_deref(), cols, rows, on_event) {
+            _ => match Pty::spawn_in(program, args, dir.as_deref(), environment, cols, rows, on_event) {
                 Ok(pty) => session.pty = Some(pty),
                 Err(err) => {
                     session.term.feed(err.to_string().as_bytes());
@@ -172,6 +173,11 @@ impl Session {
     /// The program that the shell waits for, as [`Pty::program_in_front`].
     pub fn program_in_front(&self) -> Option<String> {
         self.pty.as_ref()?.program_in_front()
+    }
+
+    /// What ends its program from another thread.
+    pub fn stopper(&self) -> Option<Stopper> {
+        Some(self.pty.as_ref()?.stopper())
     }
 
     /// The title a program gave the terminal (OSC 0 or 2), if it has one.
