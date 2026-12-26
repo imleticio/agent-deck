@@ -39,6 +39,10 @@ command = ["sh", "-c", "echo last words; exit 1"]
 [agents.deaf]
 command = ["sh", "-c", "trap '' TERM; echo ready; while :; do sleep 0.05; done"]
 
+[agents.broken]
+name = "Broken"
+command = ["broken"]
+
 [agents.gone]
 name = "Gone"
 command = ["gone-hu4"]
@@ -58,6 +62,9 @@ fn env() {
             fs::write(&file, AGENT).unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let broken = home.path().join("broken");
+        fs::write(&broken, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: set once, inside the OnceLock, before any test of this binary starts a program.
         unsafe {
             std::env::set_var("SHELL", "/bin/sh");
@@ -180,7 +187,7 @@ async fn ca1_ca2_start_creates_the_thread_with_its_terminal() {
     place.window.send(Message::Choices(Choice::Toggle(Control::Model))).await;
     let options = place.app().menu_options();
     // Without the one that is wrong, that is told (CA4).
-    assert!(options.ends_with(&["Claude Code", "Codex", "Gemini", "Fails", "deaf", "Gone"].map(String::from)));
+    assert!(options.ends_with(&["Claude Code", "Codex", "Gemini", "Fails", "deaf", "Broken", "Gone"].map(String::from)));
     assert_eq!(place.window.count(agent_terminals::GROUP), 1);
     let warning = "Invalid agent \"aider\" in config.toml: command must be a non-empty list of strings";
     assert_eq!(place.window.count(warning), 1);
@@ -463,4 +470,21 @@ async fn ca7_one_that_starts_under_the_question_leaves_it_the_keyboard() {
     place.window.finish(run).await;
     assert_ne!(place.session().id(), before);
     assert!(!place.session().is_focused());
+}
+
+#[tokio::test]
+async fn ca6_one_that_cannot_run_is_failed_also_later() {
+    let mut place = place().await;
+    place.start("broken").await;
+    place.until(|place| place.row().0 == State::Failed).await;
+    place.window.wait(Duration::from_millis(200)).await;
+
+    let app = boot(place.data.path().to_path_buf()).await;
+    let mut place = Place { window: Window::open(app, SIZE).await, ..place };
+    assert_eq!(place.row().0, State::Failed);
+    // The question calls it by its name, though nothing read the agents before.
+    let thread = place.rows()[0].conversation.id.clone();
+    place.window.send(Message::Open(thread)).await;
+    place.window.send(Message::Delete(delete_dialog::Event::Ask)).await;
+    assert!(place.sees(&delete_dialog::body("Broken")));
 }

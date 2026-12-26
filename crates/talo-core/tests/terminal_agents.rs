@@ -93,6 +93,24 @@ fn ca4_a_file_that_is_not_toml_leaves_the_usual_ones() {
         catalog.warnings,
         ["Could not read the agents of config.toml: line 3 is not valid TOML"]
     );
+    // An error at the start of its line.
+    let catalog = Catalog::parse("[terminal]\nfont-size = 12\n= 1\n");
+    assert_eq!(
+        catalog.warnings,
+        ["Could not read the agents of config.toml: line 3 is not valid TOML"]
+    );
+}
+
+#[test]
+fn ca4_a_file_that_cannot_be_read_is_said_and_one_that_is_not_there_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    assert_eq!(Catalog::load(&file), Catalog::default());
+    std::fs::write(&file, b"[agents.codex]\ncommand = [\"\xff\"]").unwrap();
+    let catalog = Catalog::load(&file);
+    assert_eq!(names(&catalog), ["Claude Code", "Codex", "Gemini"]);
+    assert_eq!(catalog.warnings.len(), 1);
+    assert!(catalog.warnings[0].starts_with("Could not read config.toml: "), "{:?}", catalog.warnings);
 }
 
 #[test]

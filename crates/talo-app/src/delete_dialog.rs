@@ -139,6 +139,8 @@ impl App {
                 if !self.can_delete() || self.deletion.has_dialog() || self.close.is_some() {
                     return Task::none();
                 }
+                // For the name of the agent of a terminal.
+                self.agent_terminals.load();
                 let (Some(core), Some(chat)) = (&self.core, &self.chat) else {
                     return Task::none();
                 };

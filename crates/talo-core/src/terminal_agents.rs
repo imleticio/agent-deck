@@ -62,7 +62,10 @@ impl Catalog {
     pub fn load(file: &Path) -> Self {
         match std::fs::read_to_string(file) {
             Ok(text) => Self::parse(&text),
-            Err(_) => Self::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => {
+                Self { warnings: vec![format!("Could not read config.toml: {error}")], ..Self::default() }
+            }
         }
     }
 
@@ -71,7 +74,7 @@ impl Catalog {
         let document = match text.parse::<DocumentMut>() {
             Ok(document) => document,
             Err(error) => {
-                let line = error.span().map_or(1, |span| text[..span.start].lines().count().max(1));
+                let line = error.span().map_or(1, |span| text[..span.start].matches('\n').count() + 1);
                 let why = format!("Could not read the agents of config.toml: line {line} is not valid TOML");
                 catalog.warnings.push(why);
                 return catalog;

@@ -28,7 +28,7 @@ Ghostty's config, with overrides in the `[terminal]` section of `~/.config/agent
 - `session.is_closed()`: the shell exited and all its output was shown. `exit_code()` says with what, and
   `failed_to_start()` that it never ran.
 - `session.stopper()`: a handle for another thread. `stop(grace)` sends SIGTERM to the process group and,
-  if it is still there after `grace`, SIGKILL. It blocks until then.
+  if it is still there after `grace`, SIGKILL. It blocks until it ended, at most 2 seconds more.
 - `session.title()`: what the program set with OSC 0 or 2, or the name of the shell.
 - `session.program_in_front()`: the program that the shell waits for (`npm`), or `None` if it waits for a command.
 - Cmd+D, Cmd+N and Cmd+W do not get to the program: they are for the app.

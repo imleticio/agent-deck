@@ -123,6 +123,8 @@ type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
 const EXIT_LOOK: Duration = Duration::from_millis(5);
 /// The same while it is being stopped, which may take seconds.
 const STOP_LOOK: Duration = Duration::from_millis(20);
+/// How long the end of a program that got SIGKILL is waited for.
+const LAST_WAIT: Duration = Duration::from_secs(2);
 
 /// The user's shell: `$SHELL`, or `/bin/sh` when it is unset.
 pub fn user_shell() -> String {
@@ -292,13 +294,18 @@ pub struct Stopper(SharedChild);
 
 impl Stopper {
     /// Asks them to end (SIGTERM) and, if the program goes on for `grace`, ends them (SIGKILL).
-    /// Returns once it ended. Blocking.
+    /// Returns once it ended, or `LAST_WAIT` after the second: one stuck in the system ends when it
+    /// can. Blocking.
     pub fn stop(&self, grace: Duration) {
         let limit = Instant::now() + grace;
         let mut killed = false;
         self.signal(libc::SIGTERM);
         while self.runs() {
-            if !killed && Instant::now() >= limit {
+            let now = Instant::now();
+            if killed && now >= limit + LAST_WAIT {
+                return;
+            }
+            if !killed && now >= limit {
                 killed = true;
                 self.signal(libc::SIGKILL);
             }
