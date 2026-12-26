@@ -82,23 +82,60 @@ async fn a_line_that_is_there_is_whole_while_the_next_one_comes() {
     let (_dir, mut window) = thread("").await;
     says(&mut window, TEXT.split("\n\n").next().unwrap()).await;
     let now = Instant::now();
-    let reply = window.visible(id("reply")).unwrap();
     // The first line has the inline code, whose background goes a bit under it.
     let row = SIZE.width as usize * 2 * 4;
-    let first = reply.y as usize * 2 * row..(reply.y + 25.0) as usize * 2 * row;
     let (coming, _) = window.picture(now + Duration::from_millis(1600));
+    let reply = window.visible(id("reply")).unwrap();
+    let first = reply.y as usize * 2 * row..(reply.y + 25.0) as usize * 2 * row;
     let (end, _) = window.picture(now + LATER);
     assert!(coming != end, "the second line still comes");
     assert!(coming[first.clone()] == end[first]);
 }
 
+/// A reply longer than the window, told in one go, as Claude does now and then.
+fn burst() -> String {
+    let line = "The panel opens beside the thread and keeps its width after the app is closed. ".repeat(4);
+    (1..=12).map(|part| format!("## Part {part}\n\n{line}\n\n- One {line}\n- Two\n\n")).collect()
+}
+
 #[tokio::test]
-async fn the_text_takes_its_place_at_once() {
-    let (_whole, mut whole) = thread(TEXT).await;
+async fn a_long_text_told_at_once_takes_its_place_line_by_line() {
+    let text = burst();
+    let (_whole, mut whole) = thread(&text).await;
+    let (_, _, full) = whole.scrolled();
     let (_dir, mut window) = thread("").await;
-    says(&mut window, TEXT).await;
-    let place = window.visible(id("reply")).unwrap();
-    assert_eq!(place, whole.visible(id("reply")).unwrap());
+    says(&mut window, &text).await;
+    let now = Instant::now();
+    let mut heights = Vec::new();
+    for step in 0..6 {
+        window.next_frame(now + Duration::from_millis(400) * step);
+        heights.push(window.scrolled().2);
+    }
+    assert!(heights.is_sorted() && heights[1] < heights[5], "{heights:?}");
+    assert!(heights[5] < full * 0.6, "not all at once: {heights:?} of {full}");
+    window.next_frame(now + Duration::from_secs(60));
+    assert_eq!(window.scrolled().2, full);
+    assert!(!goes_on(&mut window, now + Duration::from_secs(60)));
+}
+
+#[tokio::test]
+async fn a_long_text_goes_on_arriving_after_its_reply_ends() {
+    let text = burst();
+    let (_whole, mut whole) = thread(&text).await;
+    let (_, _, full) = whole.scrolled();
+    let (_dir, mut window) = thread("").await;
+    says(&mut window, &text).await;
+    let now = Instant::now();
+    window.next_frame(now + Duration::from_millis(400));
+    let chat = window.app.chat().unwrap();
+    let conversation_id = chat.conversation.id.clone();
+    let mut messages = chat.messages.clone();
+    messages.last_mut().unwrap().status = MessageStatus::Completed;
+    let _ = window.app.update(Message::Finished { conversation_id: conversation_id.clone(), error: None });
+    let _ = window.app.update(Message::MessagesLoaded { conversation_id, result: Ok(messages.into()) });
+    assert!(goes_on(&mut window, now + Duration::from_millis(450)));
+    let height = window.scrolled().2;
+    assert!(height < full * 0.6, "{height} of {full}");
 }
 
 #[tokio::test]

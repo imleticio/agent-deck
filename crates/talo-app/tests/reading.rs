@@ -110,6 +110,11 @@ impl Thread {
         let text = "\n\nanother line".repeat(count);
         self.event(AgentEvent::Delta { text }).await;
         self.window.send(Message::FlushMarkdown).await;
+        // Its words arrive, and the reply grows with them.
+        while self.window.moves() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.window.wait(Duration::from_millis(1)).await;
+        }
     }
 
     fn jump_shown(&mut self) -> bool {
@@ -249,6 +254,25 @@ async fn ca3_scrolling_to_the_end_by_hand_follows_again() {
     assert!(!thread.jump_shown());
     thread.write(20).await;
     assert!(thread.window.at_end());
+}
+
+#[tokio::test]
+async fn ca2_a_long_text_that_arrives_lets_go_of_who_scrolls_up() {
+    let mut thread = long_thread(40).await;
+    let text = "\n\nanother line".repeat(200);
+    thread.event(AgentEvent::Delta { text }).await;
+    thread.window.send(Message::FlushMarkdown).await;
+    // As a finger on the trackpad: small steps, one after the other.
+    for _ in 0..15 {
+        thread.window.wheel(6.0).await;
+    }
+    assert!(thread.jump_shown());
+    let (place, _, height) = thread.window.scrolled();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    thread.window.wait(Duration::from_millis(1)).await;
+    let (still, _, more) = thread.window.scrolled();
+    assert!(more > height, "it goes on arriving");
+    assert_eq!(still, place);
 }
 
 #[tokio::test]

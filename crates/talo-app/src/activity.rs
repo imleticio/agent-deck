@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use iced::widget::{button, column, container, markdown, row, scrollable, text};
+use iced::widget::{button, column, container, markdown, row, scrollable, space, text};
 use iced::{Center, Element, Fill, Padding, Task, font};
 use talo_core::models::{Message as ChatMessage, MessageStatus};
 use talo_core::services::activity::{self, Detail, Entry, Kind, Row, State};
@@ -265,6 +265,8 @@ impl App {
             Entry::Text { item, text: source } => {
                 let content = match chat.work.texts.get(&key(turn, Some(item))) {
                     Some(parsed) => self.prose_view(chat, message, item, &parsed.items),
+                    // It is parsed in a moment, and its words arrive then.
+                    None if turn.is_running() => space().into(),
                     None => text(source).size(14).into(),
                 };
                 container(content).id(format!("text-{item}")).into()

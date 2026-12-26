@@ -26,9 +26,11 @@ use crate::motion::{SHORT_FRAME, eased_out};
 const ARRIVAL: Duration = Duration::from_millis(800);
 /// From one word to the next.
 const STEP: Duration = Duration::from_millis(45);
-/// The last word starts at most this long after its text came: a fast agent makes the wave faster, so it
-/// never holds the reading back.
+/// With more words waiting than those that start in this time, the wave goes faster.
 const LAG: Duration = Duration::from_millis(1200);
+/// From one word to the next at the fastest: an agent may tell a long text in one go, and it must not
+/// appear at once.
+const FASTEST: Duration = Duration::from_millis(12);
 /// Words that arrive this close are drawn as one.
 const TOGETHER: Duration = Duration::from_millis(30);
 /// How far the blur of a word reaches as it starts.
@@ -48,6 +50,12 @@ pub(crate) struct Wave {
     total: Option<usize>,
     /// When each of the last ones starts, in order; those before them are there.
     starts: VecDeque<Instant>,
+    /// How much of the height of the text is taken while it grows; `None`: all of it.
+    taken: Option<f32>,
+    /// The height it had when it was last laid out.
+    height: f32,
+    /// The end of the last line or block that began, in the window.
+    reach: f32,
 }
 
 impl Wave {
@@ -64,6 +72,7 @@ impl Wave {
             self.starts.pop_front();
         }
         if !moves {
+            self.taken = None;
             return self.starts.clear();
         }
         // What was written changed, as when a mark closes: the words that go are the last ones.
@@ -72,10 +81,14 @@ impl Wave {
         if new == 0 {
             return;
         }
-        let last = self.starts.back().copied();
-        let from = last.map_or(now, |last| (last + STEP).max(now)).min(now + LAG);
-        let step = STEP.min((now + LAG - from) / new as u32);
-        self.starts.extend((0..new as u32).map(|word| from + step * word));
+        // Those that wait take the new pace too.
+        let began = self.starts.partition_point(|start| *start <= now);
+        let waiting = (self.starts.len() - began + new) as u32;
+        self.starts.truncate(began);
+        let step = (LAG / waiting).clamp(FASTEST, STEP);
+        let from = self.starts.back().map_or(now, |last| (*last + step).max(now));
+        self.taken = self.taken.or(Some(self.height));
+        self.starts.extend((0..waiting).map(|word| from + step * word));
     }
 
     /// How many words are there for sure, without looking at the time.
@@ -86,6 +99,11 @@ impl Wave {
     /// When word `index` starts; `None` if it is there.
     fn start(&self, index: usize) -> Option<Instant> {
         self.starts.get(index.checked_sub(self.settled())?).copied()
+    }
+
+    /// Something of the text that ends at `end` in the window began.
+    fn reaches(&mut self, end: f32) {
+        self.reach = self.reach.max(end);
     }
 
     /// When a block whose first word is `first` starts. One at the end without words yet, as a list
@@ -198,7 +216,8 @@ impl Count {
         let content = build();
         match &self.wave {
             Some(wave) if first >= wave.borrow().settled() => {
-                Element::new(Unrolling { content, first, wave: wave.clone() })
+                let words = self.words.get() - first;
+                Element::new(Unrolling { content, first, words, wave: wave.clone() })
             }
             _ => content,
         }
@@ -208,6 +227,18 @@ impl Count {
     pub(crate) fn end(&self, moves: bool) {
         if let Some(wave) = &self.wave {
             wave.borrow_mut().grow(self.words.get(), Instant::now(), moves);
+        }
+    }
+
+    /// The whole text, which takes its place as its words arrive. After [`Count::end`].
+    pub(crate) fn growing<'a, Message: 'a>(
+        &self,
+        content: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let content = content.into();
+        match &self.wave {
+            Some(wave) => Element::new(Growing { content, wave: wave.clone() }),
+            None => content,
         }
     }
 }
@@ -370,7 +401,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Arriving<'_, Message> {
         viewport: &Rectangle,
     ) {
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            tree.state.downcast_mut::<State>().now = Some(*now);
+            let state = tree.state.downcast_mut::<State>();
+            state.now = Some(*now);
+            let began = |piece: &Piece| self.start(piece).is_none_or(|start| start <= *now);
+            let lines = self.pieces.iter().rposition(began).map(|last| state.paragraph.span_bounds(last));
+            if let Some(line) = lines.as_ref().and_then(|lines| lines.last()) {
+                self.wave.borrow_mut().reaches(layout.bounds().y + line.y + line.height);
+            }
             if self.goes_on(*now) && layout.bounds().intersects(viewport) {
                 shell.request_redraw_at(*now + SHORT_FRAME);
             }
@@ -471,8 +508,9 @@ const UNROLL: Duration = Duration::from_millis(500);
 
 struct Unrolling<'a, Message> {
     content: Element<'a, Message>,
-    /// The place of its first word in the text.
+    /// The place of its first word in the text, and how many it has.
     first: usize,
+    words: usize,
     wave: Rc<RefCell<Wave>>,
 }
 
@@ -480,6 +518,16 @@ struct Unrolling<'a, Message> {
 struct Down(f32);
 
 impl<Message> Unrolling<'_, Message> {
+    /// Whether its last word began at `now`; without words, whether it did.
+    fn began(&self, now: Instant) -> bool {
+        let wave = self.wave.borrow();
+        let start = match self.words {
+            0 => wave.block_start(self.first),
+            words => wave.start(self.first + words - 1),
+        };
+        start.is_none_or(|start| start <= now)
+    }
+
     /// How much of it is seen at `now`, from 0 to 1.
     fn done(&self, now: Instant) -> f32 {
         let Some(start) = self.wave.borrow().block_start(self.first) else {
@@ -546,6 +594,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Unrolling<'_, Message> {
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             let down = tree.state.downcast_mut::<Down>();
             down.0 = down.0.max(self.done(*now));
+            if self.began(*now) {
+                let bounds = layout.bounds();
+                self.wave.borrow_mut().reaches(bounds.y + bounds.height);
+            }
             if down.0 < 1.0 && layout.bounds().intersects(viewport) {
                 shell.request_redraw_at(*now + SHORT_FRAME);
             }
@@ -602,6 +654,139 @@ impl<Message> Widget<Message, Theme, Renderer> for Unrolling<'_, Message> {
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
         let content = self.content.as_widget_mut();
         content.overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
+/// A text that is as high as the lines that began, so what follows it, as the scroll, goes with its
+/// words and not ahead of them.
+struct Growing<'a, Message> {
+    content: Element<'a, Message>,
+    wave: Rc<RefCell<Wave>>,
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Growing<'_, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<iced::Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let content = self.content.as_widget_mut();
+        let content = content.layout(&mut tree.children[0], renderer, limits);
+        let whole = content.size();
+        let mut wave = self.wave.borrow_mut();
+        let height = wave.taken.map_or(whole.height, |taken| taken.min(whole.height));
+        wave.height = height;
+        layout::Node::with_children(Size { height, ..whole }, vec![content])
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let content = self.content.as_widget_mut();
+        content.operate(&mut tree.children[0], layout.child(0), renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let top = layout.bounds().y;
+        self.wave.borrow_mut().reach = top;
+        let content = self.content.as_widget_mut();
+        let tree = &mut tree.children[0];
+        content.update(tree, event, layout.child(0), cursor, renderer, clipboard, shell, viewport);
+        let Event::Window(window::Event::RedrawRequested(now)) = event else {
+            return;
+        };
+        let mut wave = self.wave.borrow_mut();
+        let Some(taken) = wave.taken else {
+            return;
+        };
+        let next = wave.starts.iter().find(|start| *start > now).copied();
+        // What was there does not tell its end, so it never goes back.
+        wave.taken = next.map(|_| taken.max(wave.reach - top));
+        if wave.taken != Some(taken) {
+            shell.invalidate_layout();
+            // What follows its height sees it in the next frame.
+            shell.request_redraw_at(*now + SHORT_FRAME);
+        }
+        if let Some(next) = next {
+            shell.request_redraw_at(next.max(*now + SHORT_FRAME));
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let content = self.content.as_widget();
+        content.mouse_interaction(&tree.children[0], layout.child(0), cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let content = self.content.as_widget();
+        let draw = |renderer: &mut Renderer, seen: &Rectangle| {
+            content.draw(&tree.children[0], renderer, theme, style, layout.child(0), cursor, seen);
+        };
+        let bounds = layout.bounds();
+        if self.wave.borrow().taken.is_none() || layout.child(0).bounds().height <= bounds.height {
+            return draw(renderer, viewport);
+        }
+        // Only its end is cut: the blur goes a bit out of the other sides.
+        let bottom = bounds.y + bounds.height + BLUR;
+        let seen = Rectangle { height: (bottom - viewport.y).max(0.0), ..*viewport };
+        if let Some(seen) = seen.intersection(viewport) {
+            renderer.with_layer(seen, |renderer| draw(renderer, &seen));
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let content = self.content.as_widget_mut();
+        content.overlay(&mut tree.children[0], layout.child(0), renderer, viewport, translation)
     }
 }
 
@@ -686,13 +871,28 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_agent_is_never_far_ahead_of_its_words() {
+    fn a_fast_agent_makes_the_wave_faster_but_never_sudden() {
+        let now = Instant::now();
+        let last = |words: usize| {
+            let mut wave = Wave::new();
+            wave.grow(words, now, true);
+            assert!(wave.starts.iter().is_sorted());
+            wave.starts.back().unwrap().duration_since(now)
+        };
+        assert_eq!(last(11), STEP * 10);
+        assert!(last(60) <= LAG);
+        assert_eq!(last(501), FASTEST * 500, "told in one go");
+    }
+
+    #[test]
+    fn a_steady_agent_is_never_far_ahead_of_its_words() {
         let start = Instant::now();
         let mut wave = Wave::new();
-        for flush in 1..100 {
+        // As Claude Code tells it: some 60 words a second.
+        for flush in 1..400 {
             let now = start + Duration::from_millis(50) * flush;
-            wave.grow(200 * flush as usize, now, true);
-            assert!(*wave.starts.back().unwrap() <= now + LAG);
+            wave.grow(3 * flush as usize, now, true);
+            assert!(*wave.starts.back().unwrap() <= now + LAG + STEP);
             assert!(wave.starts.iter().is_sorted());
         }
     }

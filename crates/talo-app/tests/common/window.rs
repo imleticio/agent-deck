@@ -200,7 +200,12 @@ impl Window {
             } else {
                 tokio::time::sleep(Duration::from_millis(4)).await;
             }
-            let messages = self.frame(Point::new(-1.0, -1.0), &[]);
+            // What changes its size as it is drawn, as a reply that grows, is told in the next frame.
+            let nowhere = Point::new(-1.0, -1.0);
+            let mut messages = self.frame(nowhere, &[]);
+            if messages.is_empty() {
+                messages = self.frame(nowhere, &[]);
+            }
             if messages.is_empty() {
                 return;
             }

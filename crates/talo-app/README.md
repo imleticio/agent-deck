@@ -267,8 +267,8 @@ black, almost black on white) that suits any background picture.
   starts with the last ones chosen. With `Claude default` no `--model` nor `--effort` is passed. If the
   models cannot be loaded, the panel says so, with `Retry`.
 - **A reply as it is written**: its new words go from blurred to sharp, one after the other. If the agent writes
-  faster, so do they: the last one starts at most 1.2 s after its text came. A list, a table or a block of code comes
-  down with its text. What a thread already had when it is opened does not move, nor does anything with less motion.
+  faster, so do they, up to some 80 words a second: a long text told in one go does not appear at once. The reply grows
+  line by line with its words, and the scroll with it. A list, a table or a block of code comes down with its text. What a thread already had when it is opened does not move, nor does anything with less motion.
 - **Who wrote each reply**: over it, the logo of its agent and the model that wrote it (`Opus 5.5`), also
   after another model is chosen or a restart. It says `Claude` until Claude Code tells the model, and in
   the replies from before this version.

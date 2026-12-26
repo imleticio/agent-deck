@@ -2948,7 +2948,7 @@ impl App {
         }))
         .spacing(settings.spacing);
         prose.words.end(self.moves());
-        container(blocks)
+        container(prose.words.growing(blocks))
             .id("reply")
             .width(Fill)
             .into()
