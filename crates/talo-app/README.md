@@ -131,7 +131,7 @@ black, almost black on white) that suits any background picture.
     to say there is no ring, and a folder that is gone has a gray one, dashed.
   - A click on a heading folds it. Folded, it has how many threads there are and their most urgent
     state. Everything is unfolded when the app starts.
-  - A thread is one line: the logo of its agent goes before the title, and what it is under says
+  - A thread is one line: the logo of its agent goes at its right end, after the state, and what it is under says
     its folder. Its time or state gives way to the actions while the pointer is on it.
   - With the pointer on a project or a worktree, `Settle all` settles its threads that ended, if there are
     two or more: not the one that is open, nor those pinned, failed, at work or waiting for you.

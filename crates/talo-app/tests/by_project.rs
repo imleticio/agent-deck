@@ -1214,7 +1214,7 @@ async fn s20_a_thread_is_one_line_by_project() {
 
 /// Also of the usual agent.
 #[tokio::test]
-async fn a_thread_has_the_logo_of_its_agent_by_project() {
+async fn a_thread_has_the_logo_of_its_agent_at_its_right_end_by_project() {
     let (_place, app, _ids) = example().await;
     let mut window = Window::open(app, SIZE).await;
     let title = window.visible("Fix login").unwrap();
@@ -1224,9 +1224,13 @@ async fn a_thread_has_the_logo_of_its_agent_by_project() {
         [(pixel[0], red), (pixel[1], green), (pixel[2], blue)].iter().all(|(a, b)| a.abs_diff(*b) < 12)
     };
     let width = SIZE.width as usize * 2;
-    let logo = (title.y as usize * 2..(title.y + title.height) as usize * 2)
-        .flat_map(|y| (0..title.x as usize * 2).map(move |x| (y * width + x) * 4))
-        .filter(|at| near(&picture[*at..at + 4]))
-        .count();
-    assert!(logo > 20, "{logo}");
+    let logo = |from: f32, to: f32| {
+        (title.y as usize * 2..(title.y + title.height) as usize * 2)
+            .flat_map(|y| (from as usize * 2..to as usize * 2).map(move |x| (y * width + x) * 4))
+            .filter(|at| near(&picture[*at..at + 4]))
+            .count()
+    };
+    let sidebar = window.app.sidebar_width().unwrap();
+    assert_eq!(logo(0.0, title.x), 0, "not before the title");
+    assert!(logo(sidebar - 40.0, sidebar) > 20, "at the end");
 }

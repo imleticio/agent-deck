@@ -507,8 +507,9 @@ impl App {
         hover(row, actions)
     }
 
-    /// A row: the mark of the agent, the title and the state; the place, unless what it is under says it; the request or the error. A click opens the thread. Over it, `Pin` or `Unpin`, and `Settle` if
-    /// nothing is pending.
+    /// A row: the title, the state and, at its right end, the mark of the agent, which is under them if the
+    /// place is; the request or the error. A click opens the thread. Over it, `Pin` or `Unpin`, and `Settle`
+    /// if nothing is pending.
     pub(crate) fn thread_view<'a>(&self, thread: ThreadRow<'a>, title_chars: usize) -> Element<'a, Message> {
         let p = self.palette;
         let surface = self.sidebar_surface();
@@ -519,7 +520,7 @@ impl App {
                 .size(12)
                 .wrapping(text::Wrapping::None)
         };
-        // `title_chars` counts an icon before the title: here it is the one of the state, or the agent's.
+        // `title_chars` counts an icon beside the title: here it is the one of the state, or the agent's.
         let icon = if state_mark(p, thread.state).is_none() && !self.by_project() { 3 } else { 0 };
         let chars = (title_chars + icon).saturating_sub(thread.label.chars().count());
         let title = line(&conversation.title, chars);
@@ -554,9 +555,9 @@ impl App {
         let state = state_view(p, surface, thread.state, thread.label, self.moves());
         // The actions come in its place.
         let over = give_way::Over::default();
-        let state = give_way::end(state, over.clone());
+        let state = give_way::end(row![state, mark].spacing(8).align_y(Center), over.clone());
         let mut content = column![
-            row![pin, mark, container(title).width(Fill).clip(true), state]
+            row![pin, container(title).width(Fill).clip(true), state]
             .spacing(8)
             .align_y(Center),
             place,
